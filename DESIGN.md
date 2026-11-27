@@ -372,7 +372,7 @@ How OpenECS's standard plugins and first-party Lua plugins are built. They follo
 - A search (5) above the list shows only the types whose title, name, plugin or plugin's description matches it, with their sections open; Up and Down choose among them while it has the keys, and Return opens the chosen one.
 - The panel's saved state is the chosen type and the plugins whose sections are closed.
 - It is built with ui (5): the types are a list of sections, whose `onActivate` opens the type.
-- The plugin also gives the panel type `panels.blank`, titled "Blank", which holds a place in the layout, such as a split's other side, until a panel goes there. It has no state and no keys. It draws with ui (5): the theme's `panel` colour, and in its middle a hint in `textDim`, "Open a panel here from the panel list.", which wraps. The list shows it with the other types.
+- The plugin also gives the panel type `panels.spacer`, titled "Spacer": a plain panel that fills a place in the layout, such as a split's other side. It has no state and no keys. It draws with ui (5), in the theme's `panel` colour alone. The list shows it with the other types.
 
 ## 15. gpu
 
