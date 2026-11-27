@@ -80,8 +80,8 @@ local styles = {
   bar = { padding = 4, gap = 4, background = "tabRow", stretch = true },
 }
 
--- how long, in seconds, the pointer rests on an element before its tooltip shows, and how long the tooltip stays;
--- a panel hears nothing when the pointer leaves it, so a tooltip goes by itself too
+-- how long, in seconds, the pointer rests on an element before its tooltip shows, and how long it stays at most, as the pointer may
+-- rest on it until the user reads it
 local TOOLTIP_DELAY, TOOLTIP_TIME = 0.5, 5
 
 -- the elements that take the pointer
@@ -5192,7 +5192,7 @@ local function handleEvent(panel, event)
 
   textScale = state.scale
 
-  -- a tooltip goes when anything but a move happens, and follows the pointer onto other elements
+  -- a tooltip goes when anything but a move happens, such as the pointer leaving the panel, and follows the pointer onto other elements
   if event.type == "pointerMove" then
     followTooltip(panel, state, (event.x or 0) / state.scale, (event.y or 0) / state.scale)
   else
@@ -5246,6 +5246,16 @@ local function handleEvent(panel, event)
       panel:redraw()
       return true
     end
+  elseif event.type == "pointerLeave" then
+    -- the pointer left the panel: no element is under it, and its tooltip went above
+    state.pointerX, state.pointerY = nil, nil
+
+    if state.hover then
+      state.hover = nil
+      panel:redraw()
+    end
+
+    return true
   elseif event.type == "unfocused" or event.type == "hidden" then
     stopEditing(panel, state)
   end
