@@ -3,7 +3,7 @@
 -- console.editor, which opens the file there in the user's code editor. An entry equal to the one before it stacks on it.
 -- Each entry has a source, such as what a tool's program prints or a plugin whose log line it is: the core's event ecs.logged
 -- brings every line of the log. Each panel's Show dropdown shows the entries from a level up, from the setting console.show at
--- first, and its checkboxes some sources only.
+-- first, and its checkboxes some sources only. A console that is not shown counts the entries it would show in a badge after its title.
 
 local ecs = require("ecs")
 local ui = require("ui")
@@ -13,9 +13,11 @@ local STYLES = ui.styles()
 local LIMIT = 2000
 -- the levels that the Show dropdown offers, from the highest, each showing the entries of its level and the levels above
 local LEVELS = { "error", "warn", "info", "debug" }
-local NAMES = { "Errors", "Warnings and up", "Info and up", "Everything" }
+local NAMES = { "Error", "Warning", "Info", "Debug" }
 local RANKS = { error = 1, warn = 2, info = 3, debug = 4 }
 local COLORS = { debug = "textDim", warn = "warning", error = "error" }
+-- the colour of a console's badge, by the worst level of the entries it counts; info's and debug's is the text colour
+local BADGE_COLORS = { warn = "warning", error = "error" }
 
 ---@class console.Entry
 ---@field text string what was added, which may hold many lines
@@ -47,9 +49,9 @@ ecs.setting.declare({
 ecs.setting.declare({
   name = "show",
   type = "choice",
-  description = "The level that a new console's Show dropdown shows the entries from; a console keeps its own choice",
+  description = "The level that a new console's Show dropdown shows the entries from, with the levels above it; a console keeps its own choice",
   choices = NAMES,
-  default = "Warnings and up",
+  default = "Warning",
 })
 
 local warned = false -- the user was told that the code editor did not start
@@ -59,6 +61,22 @@ local function redraw()
   for panel, state in pairs(panels) do
     state.follow = true
     panel:redraw()
+  end
+end
+
+-- the badge after a console's title: how many of the entries it shows came since it was last shown, in the colour of the worst of them
+local function showBadge(state)
+  state.panel:setBadge(state.unseen > 0 and tostring(state.unseen) or nil, state.unseen > 0 and BADGE_COLORS[state.worst] or nil)
+end
+
+-- counts an entry in the badge of each console that is not shown and would show it
+local function countUnseen(level, source)
+  for _, state in pairs(panels) do
+    if not state.visible and RANKS[level] <= RANKS[state.show] and not state.hiddenSources[source] then
+      state.worst = (state.unseen == 0 or RANKS[level] < RANKS[state.worst]) and level or state.worst
+      state.unseen += 1
+      showBadge(state)
+    end
   end
 end
 
@@ -166,6 +184,7 @@ function add(text, level, links, source, time)
     entries[#entries + 1] = { text = text, level = level, source = source, time = time, count = 1, file = file, line = tonumber(number), links = links }
   end
   added += 1
+  countUnseen(level, source)
   while #entries > LIMIT do
     table.remove(entries, 1)
   end
@@ -262,7 +281,7 @@ end
 
 -- a new panel shows from the level of the setting console.show, and a restored one from its own
 function Console.create(panel, saved)
-  local state = setmetatable({ panel = panel, follow = true, show = "warn", hiddenSources = {} }, Console)
+  local state = setmetatable({ panel = panel, follow = true, show = "warn", hiddenSources = {}, visible = false, unseen = 0 }, Console)
   for i, name in ipairs(NAMES) do
     if ecs.setting.get("console.show") == name then
       state.show = LEVELS[i]
@@ -327,7 +346,7 @@ function Console:draw(surface)
   end
   -- the search shows only the entries that hold each word typed
   local header = {}
-  header[#header + 1] = ui.search(self.search or "", { width = 200, placeholder = "Search entries", onChange = function(text)
+  header[#header + 1] = ui.search(self.search or "", { width = 200, placeholder = "Search logs", onChange = function(text)
     self.search = text ~= "" and text or nil
   end })
   header[#header + 1] = ui.space()
@@ -339,7 +358,7 @@ function Console:draw(surface)
   end
   header[#header + 1] = ui.text("Show", { style = STYLES.note })
   header[#header + 1] = ui.dropdown(RANKS[self.show], choices, {
-    id = "show", width = 200, tooltip = "Show the entries of this level and the levels above", onSelect = function(choice)
+    id = "show", width = 200, tooltip = "Show the entries of this level and the levels above it: Error shows errors, Warning warnings and errors, Info info too, and Debug every entry", onSelect = function(choice)
       self.show = LEVELS[choice]
     end,
   })
@@ -382,6 +401,12 @@ function Console:draw(surface)
 end
 
 function Console:event(event)
+  -- a console that shows clears its badge; one that is hidden counts the entries that come
+  if event.type == "shown" or event.type == "hidden" then
+    self.visible = event.type == "shown"
+    self.unseen = self.visible and 0 or self.unseen
+    showBadge(self)
+  end
   ui.event(self.panel, event)
 end
 
@@ -429,6 +454,15 @@ ecs.service.register({
     end
   end },
 })
+
+-- a badge in a colour of the theme takes the theme's new colour
+ecs.event.subscribe("ecs.settingChanged", function(_, changed)
+  if changed.name:match("^ecs%.color") then
+    for _, state in pairs(panels) do
+      showBadge(state)
+    end
+  end
+end)
 
 -- the console's default key; presets and the user's settings can change it
 ecs.key.bind("console.log", "Ctrl+C", "console.copy")
