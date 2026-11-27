@@ -347,7 +347,8 @@ How OpenECS's standard plugins and first-party Lua plugins are built. They follo
 - The settings are a ui list (5), in a section for each owner, under the window's title; a click on a section's heading closes or opens it, and Up and Down go through the settings of the open sections. Choosing a setting with the keys scrolls it into view, and a press chooses the setting under it, while its control gets the press too.
 - A search (5) under the title shows only the settings whose name, description, owner or value matches it, with their sections open; Up and Down choose among them while it has the keys.
 - The window reads the settings again on `ecs.settingChanged` and `ecs.pluginsChanged`, so a value that another plugin sets, and the settings of a plugin that is enabled, show at once.
-- The panel's saved state is the chosen setting and the owners whose sections are closed.
+- `settings.show(name)` opens the window as `settings.open` does, at the setting of that full name, such as `"console.show"`: it clears the search and opens the setting's section, so the setting shows, chooses it, scrolls the list to it and gives the list the keys. A tool links to a setting so, such as from a message that names it. A name that no plugin declared is a misuse. A new window has no layout before its first draw, so the list scrolls at its second, which the window asks for at once.
+- The panel's saved state is the chosen setting and the owners whose sections are closed. It also says whether the chosen setting's row shows whole in the list, `inView`, which a test reads.
 
 ## 13. The launcher
 
