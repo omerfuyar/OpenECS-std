@@ -472,7 +472,7 @@ services.next = forWindow(function(window)
 end)
 
 ecs.service.register({
-  open = { sig = "void()", doc = "Open the settings", fn = services.open },
+  open = { sig = "void()", doc = "Open Settings", fn = services.open },
   previous = {
     sig = "void(handle<ecs.panel> panel)",
     doc = "Change the chosen setting one step back\n"

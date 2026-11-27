@@ -396,7 +396,7 @@ local function open()
 end
 
 ecs.service.register({
-  open = { sig = "void()", doc = "Open the key list", fn = open },
+  open = { sig = "void()", doc = "Open Keys", fn = open },
 })
 
 -- its key after the prefix, and its entry in the title bar's menu Tools

@@ -270,7 +270,7 @@ function services.open()
 end
 
 ecs.service.register({
-  open = { sig = "void()", doc = "Open the panel list", fn = services.open },
+  open = { sig = "void()", doc = "Open Panels", fn = services.open },
 })
 
 -- its key after the prefix, and its entry in the title bar's menu Tools

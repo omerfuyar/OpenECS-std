@@ -510,7 +510,7 @@ ecs.service.register({
     doc = "Give a history's records and how many are done\n@param history The history\n@return Its name, its records, each a label and tags, the oldest first, and position",
     fn = services.state,
   },
-  show = { sig = "void()", doc = "Open the History panel, or focus the open one", fn = services.show },
+  show = { sig = "void()", doc = "Open History", fn = services.show },
 })
 
 -- its key after the prefix, and its entry in the title bar's menu Tools
