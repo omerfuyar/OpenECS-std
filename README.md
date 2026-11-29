@@ -1,6 +1,6 @@
 # OpenECS-std
 
-The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS), and its first-party plugins and presets:
+The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS):
 
 - **draw:** draws shapes, lines, triangles, images, turned or tinted, and text into other plugins' panels.
 - **mixer:** plays sounds, many at once.
@@ -33,27 +33,8 @@ The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS), and its
 - **viewer:** shows a file as what it is: an image, a sound or a text.
 - **console:** a log that plugins add lines to, whose lines that name a file open it in a code editor.
 
-OpenECS ships them: this repository is a submodule of OpenECS, in its `std/` folder.
+OpenECS ships all std plugins. This repository is a submodule of OpenECS, in its `std/` folder.
 
-## Building and testing
+## See also
 
-Build and test inside a checkout of OpenECS, as OpenECS's README.md says:
-
-```shell
-git clone --recursive https://github.com/omerfuyar/OpenECS.git
-cd OpenECS
-gcc shuild.c -o shuild.ignore -O3
-./shuild.ignore -t
-```
-
-`-t` builds in Debug with the examples, and runs every example's test. OpenECS's README.md says how to run them on Wayland.
-
-OpenECS's build compiles and runs `shuild.c` from `std/`, which builds these plugins, unless OpenECS's build is given `--no-std`. The examples of [OpenECS-examples](https://github.com/omerfuyar/OpenECS-examples) are the tests: `-t` runs each example's test, and each plugin has an example.
-
-Each plugin needs nothing but OpenECS: the libraries it uses are compiled into it. The build writes a `.luarc.json` here that names the `include/` of OpenECS's build, with the plugin interface and the plugins' definition files, so an editor with LuaLS completes and checks the Lua plugins.
-
-## Releases
-
-This repository is released with OpenECS, at the same time and with the same version. Each release has a description in `.github/release-notes/`.
-
-Each release also has these plugins built for Linux and Windows, with OpenECS of the same version: `plugins/`, `presets/` and the plugins' definition files in `include/`. Unpack it into an OpenECS folder of that version.
+[Testing](https://github.com/omerfuyar/OpenECS#testing) section of OpenECS README.md
