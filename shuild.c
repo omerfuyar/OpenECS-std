@@ -661,7 +661,7 @@ static void BuildPlugin(const char *path, const char *name)
     // the files a plugin reads from its libraries, such as syntax's highlight queries
     const PluginNeeds *needs = FindNeeds(name);
 
-    for (usz i = 0; needs != NULL && needs->copies[i] != NULL && needs->copies[i + 1] != NULL; i += 2)
+    for (usz i = 0; needs->copies[i] != NULL && needs->copies[i + 1] != NULL; i += 2)
     {
         SHU_UtilCopyFile(SHU_UtilFormat("dependencies/%s", needs->copies[i]), SHU_UtilFormat("%s%s", output, needs->copies[i + 1]));
     }

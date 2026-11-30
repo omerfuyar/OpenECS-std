@@ -584,7 +584,6 @@ local function showPrefixKeys(value)
     anchor = {
       x = math.max(-place.x, place.windowWidth - place.x - (boxWidth + 2 * margin) * scale),
       y = math.max(-place.y, place.windowHeight - place.y - (boxHeight + 2 * margin) * scale),
-      width = 0,
       height = 0,
     },
     width = boxWidth + 2 * margin,
