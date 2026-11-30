@@ -295,6 +295,8 @@ static const char *FsFolder(const char *name)
 
 #pragma region Watches
 
+#ifndef _WIN32
+// Windows' watch reads no entries, so only the others free them
 static void FsFreeEntries(FsEntry *entries)
 {
     for (usz i = 0; i < arrlenu(entries); i++)
@@ -304,6 +306,7 @@ static void FsFreeEntries(FsEntry *entries)
 
     arrfree(entries);
 }
+#endif
 
 #ifdef _WIN32
 /// @brief A UTF-8 path as Windows' wide characters, or nullptr; SDL_free frees it.

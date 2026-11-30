@@ -84,9 +84,9 @@ How OpenECS's standard plugins and first-party Lua plugins are built. They follo
 
 ### 1.4 How panels draw
 
-- The standard plugins draw on the CPU, into the pixels surface of the panel that calls it (OpenECS DESIGN 5.1): 32-bit ARGB pixels with premultiplied alpha. The core then uploads the surface to a texture and shows it with SDL's GPU renderer, with the core's own interface over it (OpenECS DESIGN 5.3). gpu is the one that draws on the GPU, into GPU surfaces (15).
+- A panel draws on the CPU, into its pixels surface (OpenECS DESIGN 5.1): 32-bit ARGB pixels with premultiplied alpha. The core then uploads the surface to a texture and shows it with SDL's GPU renderer, with the core's own interface over it (OpenECS DESIGN 5.3).
 - draw (2) is the one plugin that writes those pixels: shapes, images and text. textgrid (4) and ui (5) draw through draw, so a font or a way of blending is in one place.
-- A panel that draws with the GPU instead uses a GPU surface and the sdl plugin's device (OpenECS DESIGN 5.4); no standard plugin does yet.
+- A panel that draws on the GPU instead has a GPU surface (OpenECS DESIGN 5.4), and gpu (15) draws into it, with the functions draw has for pixels. ui puts its panels on the GPU by default (5).
 
 ## 2. draw
 
