@@ -1390,7 +1390,7 @@ local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step valid clickable open up alpha placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
-  .. "onClick onChange onSubmit onSelect onActivate onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag"):gmatch("%S+") do
+  .. "anchor onClick onChange onSubmit onSelect onActivate onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag"):gmatch("%S+") do
   PROPS[name] = true
 end
 
@@ -2611,6 +2611,10 @@ function measure(node, state, room)
 
     for index, item in pairs(kept and node.items or {}) do
       keepItemHeight(kept, index, item.layout.naturalHeight)
+    end
+
+    if kept and (node.anchor == "start" or node.anchor == "end") then
+      state.anchored[node] = true
     end
     local padding = paddingOf(node)
     width, height = across + 2 * padding, along + 2 * padding
@@ -5583,6 +5587,91 @@ do
   end
 end
 
+-- A list with anchor keeps its place when its items change, as a browser's scroll anchoring does: at its anchor's edge, "start" or
+-- "end", it stays there, so new items there show, and anywhere else the item at the top of its view stays where it was. A scroll of
+-- the user's since the last show wins. Whether a list moved, so the panel is arranged again
+function inside.anchorLists(state)
+  state.anchors = state.anchors or {}
+  local moved = false
+
+  for list in pairs(state.anchored) do
+    local was, layout = state.anchors[list.id], list.layout
+    local farthest = math.max(0, (layout.contentHeight or 0) - layout.height)
+
+    if was and was.offset == layout.offset and not was.atEdge then
+      local item = was.item and findById(list, was.item)
+      local offset = item and clamp(layout.offset + item.layout.y - was.y, 0, farthest) or layout.offset
+
+      if offset ~= layout.offset then
+        state.scroll[list.id], moved = offset, true
+      end
+    elseif was and was.offset == layout.offset and was.atEdge and list.anchor == "end" and layout.offset ~= farthest then
+      state.scroll[list.id], moved = farthest, true
+    end
+  end
+
+  return moved
+end
+
+-- what each list with anchor shows after a show: its offset, whether it is at its anchor's edge, and the item at the top of its view
+function inside.keepAnchors(state)
+  for list in pairs(state.anchored) do
+    local layout = list.layout
+    local farthest = math.max(0, (layout.contentHeight or 0) - layout.height)
+    local atEdge = list.anchor == "end" and layout.offset >= farthest - 0.5 or list.anchor == "start" and layout.offset <= 0.5
+    local top, topIndex
+
+    for index, item in pairs(list.items) do
+      if item.layout.y + item.layout.height > layout.y and (not topIndex or index < topIndex) then
+        top, topIndex = item, index
+      end
+    end
+
+    state.anchors[list.id] = { offset = layout.offset, atEdge = atEdge, item = top and top.id, index = topIndex, y = top and top.layout.y }
+  end
+end
+
+-- the item that a list with anchor keeps in place, while it is scrolled away from its anchor's edge and the user did not scroll it since
+function services.anchored(panel, id)
+  local state = panelState(panel)
+  local was = state.anchors and state.anchors[id]
+
+  if was and not was.atEdge and was.item and (state.scroll[id] or 0) == was.offset then
+    return was.item
+  end
+end
+
+-- the item that ui.anchored named is the list's item of a number now, as items came or went before it: the list's offset and the
+-- heights it keeps move with it, so a long list builds the items around it, which ui.range gives
+function services.anchorMoved(panel, id, index)
+  local state = panelState(panel)
+  local was = state.anchors and state.anchors[id]
+
+  if not services.anchored(panel, id) or type(index) ~= "number" or index < 1 or index == was.index then
+    return
+  end
+
+  local kept = listKept(state, id)
+  local shift = index - was.index
+  local before = itemSpan(kept, was.index, 0)
+  local heights = {}
+
+  for i, height in pairs(kept.heights) do
+    if i + shift >= 1 then
+      heights[i + shift] = height
+    end
+  end
+
+  kept.heights, kept.known, kept.total = heights, 0, 0
+
+  for _, height in pairs(heights) do
+    kept.known, kept.total = kept.known + 1, kept.total + height
+  end
+
+  state.scroll[id] = math.max(0, was.offset + itemSpan(kept, index, 0) - before)
+  was.offset, was.index = state.scroll[id], index
+end
+
 -- keeps each scroll element's offset as the layout kept it, from 0 to as far as its content goes, and the height of each list's view
 local function keepScrollOffsets(node, state)
   if node.type == "scroll" then
@@ -5634,8 +5723,17 @@ function services.show(panel, surface, root)
   state.ids = state.ids or {}
   clearTable(state.ids)
   assignIds(root, state.ids)
+  state.anchored = state.anchored or {}
+  clearTable(state.anchored)
   measure(root, state, width)
   arrange(root, 0, 0, width, height, state)
+
+  -- a list with anchor keeps its place among items that came or went, so it is placed again where it was
+  if inside.anchorLists(state) then
+    arrange(root, 0, 0, width, height, state)
+  end
+
+  inside.keepAnchors(state)
   state.scrolls = {}
   keepScrollOffsets(root, state)
   state.height = height
@@ -6076,7 +6174,7 @@ local TAKES = {
 local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step valid clickable alpha placeholder dialog pattern results folders count first wrapMark maxLines gutter onActivate onOpen onSort "
+  .. "sort ascending vertical wrap label look min max step valid clickable alpha placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onActivate onOpen onSort "
   .. "onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
 end
@@ -6314,6 +6412,22 @@ ecs.service.register({
         .. "@param id The id of a field, a key element or a list, tree or table in the last layout, or else in the next one, such as an element"
         .. " that shows from the next draw; another id does nothing",
     fn = services.edit,
+  },
+  anchored = {
+    sig = "value(handle<ecs.panel> panel, string list)",
+    doc = "Give the item that a list with anchor keeps in place: the one at the top of its view, while it is scrolled away from its anchor's edge\n"
+        .. "@param panel The panel that shows the list\n"
+        .. "@param list The list's id\n"
+        .. "@return The item's id, or nil while the list is at its edge, or the user scrolled it since the last show",
+    fn = services.anchored,
+  },
+  anchorMoved = {
+    sig = "void(handle<ecs.panel> panel, string list, int index)",
+    doc = "Say that the item that ui.anchored named is now the long list's item of a number, as items came or went before it, so the list moves with it; call it before ui.range\n"
+        .. "@param panel The panel that shows the list\n"
+        .. "@param list The list's id\n"
+        .. "@param index The item's number now, from 1",
+    fn = services.anchorMoved,
   },
   range = {
     sig = "void(handle<ecs.panel> panel, string list, int count, out int first, out int last)",
