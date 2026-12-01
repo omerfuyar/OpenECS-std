@@ -221,6 +221,7 @@ typedef struct Ui
     ECSPlugin plugin;
     UiFunctions functions;
     ECSPanel panel;
+    ECSPopup popup;               // the popup that Ui_OpenPopup's View describes now, in place of the panel, or nullptr
     ECSValue *root;               // a list that holds the element that UI_SHOW shows
     ECSValue *children[UI_DEPTH]; // the children of each open container, the innermost last
     usz depth;
@@ -618,6 +619,7 @@ static inline void Ui_Begin(Ui *ui, ECSPanel panel)
 {
     Ui_current = ui;
     ui->panel = panel;
+    ui->popup = nullptr;
     ui->depth = 1;
     ui->failed = ECSValue_Create(&ui->root) != SHUResult_Ok;
 
@@ -636,7 +638,14 @@ static inline void Ui_End(ECSSurface *surface)
 
     if (!ui->failed && ECSValue_GetListCount(ui->root) > 0)
     {
-        ui->functions.showDescription(ui->panel, surface, ECSValue_GetListItem(ui->root, 0));
+        if (ui->popup != nullptr)
+        {
+            ui->functions.popupShow(ui->popup, surface, ECSValue_GetListItem(ui->root, 0));
+        }
+        else
+        {
+            ui->functions.showDescription(ui->panel, surface, ECSValue_GetListItem(ui->root, 0));
+        }
     }
     else if (ui->failed)
     {
@@ -655,13 +664,14 @@ static inline const ECSValue *Ui_Take(const char *id, const char *callback)
         return nullptr;
     }
 
-    const ECSValue *taken = Ui_current->functions.take(Ui_current->panel, id, callback);
+    const ECSValue *taken = Ui_current->popup != nullptr ? Ui_current->functions.popupTake(Ui_current->popup, id, callback) : Ui_current->functions.take(Ui_current->panel, id, callback);
     return ECSValue_GetType(taken) == ECSValueType_Table ? taken : nullptr;
 }
 
-/// @brief Gives a panel's event to ui, which runs what the elements it reaches do; call it from the panel's Event.
+/// @brief Gives a panel's or a popup's event to ui, which runs what the elements it reaches do.
+/// @param popup The popup that Ui_OpenPopup opened, or nullptr for the panel.
 /// @return Whether an element took the event.
-static inline bool Ui_Event(Ui *ui, ECSPanel panel, const ECSPanelEvent *event)
+static inline bool Ui__Event(Ui *ui, ECSPanel panel, ECSPopup popup, const ECSPanelEvent *event)
 {
     static const char *const TYPES[] = {"pointerDown", "pointerUp", "pointerMove", "wheel", "keyDown", "keyUp", "focused", "unfocused", "shown", "hidden", "resized", "drop", "text", "dragOver", "dragLeave"};
     ECSValue *table = nullptr;
@@ -726,10 +736,17 @@ static inline bool Ui_Event(Ui *ui, ECSPanel panel, const ECSPanelEvent *event)
     Ui_SetBool(table, "alt", (event->modifiers & ECSModifier_Alt) != 0);
     Ui_SetBool(table, "super", (event->modifiers & ECSModifier_Super) != 0);
 
-    bool taken = !ui->failed && ui->functions.event(panel, table);
+    bool taken = !ui->failed && (popup != nullptr ? ui->functions.popupEvent(popup, table) : ui->functions.event(panel, table));
     ECSValue_Destroy(&table);
     Ui_current = current;
     return taken;
+}
+
+/// @brief Gives a panel's event to ui, which runs what the elements it reaches do; call it from the panel's Event.
+/// @return Whether an element took the event.
+static inline bool Ui_Event(Ui *ui, ECSPanel panel, const ECSPanelEvent *event)
+{
+    return Ui__Event(ui, panel, nullptr, event);
 }
 
 /// @brief An entry of a menu, as ui.MenuEntry is: a label that onClick runs, a submenu of entries, or a line between entries. A list of entries
@@ -1529,6 +1546,107 @@ static inline const ECSPanelTypeDesc *Ui_PanelType(Ui *ui, const UiPanelTypeDesc
     type->completed.SaveState = desc->type.SaveState != nullptr ? Ui__PanelSaveState : nullptr;
     type->completed.Save = desc->type.Save != nullptr ? Ui__PanelSave : nullptr;
     return &type->completed;
+}
+
+/// @brief A popup that shows ui's elements, which Ui_OpenPopup opens below an anchor of a panel, as Lua's ui.popup does.
+typedef struct UiPopupDesc
+{
+    f32 anchorX;                                           // the left edge of what it opens below, in the panel's surface pixels
+    f32 anchorY;                                           // its top
+    f32 anchorHeight;                                      // its height
+    f32 width;                                             // in layout units
+    f32 height;                                            // in layout units
+    void (*View)(void *user, ECSSurface *surface);         // describes the popup's elements with the macros, at each draw
+    void (*Event)(void *user, const ECSPanelEvent *event); // gets the events that ui did not take, or nullptr
+    void (*Closed)(void *user);                            // runs when the popup closes, after ui forgets it, or nullptr
+    const char *edit;                                      // the id of the element that gets the keys at the first show, such as a field, which then takes typed text, or nullptr
+    void *user;                                            // what the functions get
+} UiPopupDesc;
+
+/// @brief A popup that Ui_OpenPopup opened: its description and the Ui it shows with. Its Closed function frees it.
+typedef struct Ui__Popup
+{
+    UiPopupDesc desc;
+    Ui *ui;
+    ECSPopup popup;
+} Ui__Popup;
+
+static inline void Ui__PopupDraw(void *data, ECSSurface *surface)
+{
+    Ui__Popup *made = data;
+    Ui *ui = made->ui;
+    Ui_Begin(ui, nullptr);
+    ui->popup = made->popup;
+    made->desc.View(made->desc.user, surface);
+    Ui_End(surface);
+}
+
+static inline void Ui__PopupEvent(void *data, const ECSPanelEvent *event)
+{
+    Ui__Popup *made = data;
+
+    if (!Ui__Event(made->ui, nullptr, made->popup, event) && made->desc.Event != nullptr)
+    {
+        made->desc.Event(made->desc.user, event);
+    }
+}
+
+static inline void Ui__PopupClosed(void *data)
+{
+    Ui__Popup *made = data;
+    made->ui->functions.popupForget(made->popup);
+
+    if (made->desc.Closed != nullptr)
+    {
+        made->desc.Closed(made->desc.user);
+    }
+
+    free(made);
+}
+
+/// @brief Opens a popup below an anchor of a panel that shows elements, as Lua's ui.popup does: its Draw shows what View describes, its
+/// Event gives each event to ui first, and Escape or a press outside it closes it. It is a menu, which takes the keys while it is the newest.
+/// ECSPopup_Redraw, ECSPopup_SetSize and ECSPopup_Close act on it. Main thread only.
+/// @param ui The plugin's Ui, which Ui_Init prepared.
+/// @param panel The panel it belongs to, which may be any shown panel; the anchor is in its surface pixels.
+/// @param desc The popup; the core and ui copy what they keep.
+/// @param retPopup Gets the popup, or nullptr if it did not open.
+/// @return SHUResult_Ok, SHUResult_ErrAllocation, or what ECSPopup_Open gives, such as an error when the panel is not shown.
+static inline SHUWUR SHUResult Ui_OpenPopup(Ui *ui, ECSPanel panel, const UiPopupDesc *desc, ECSPopup *retPopup)
+{
+    *retPopup = nullptr;
+    Ui__Popup *made = desc->View != nullptr ? calloc(1, sizeof(Ui__Popup)) : nullptr;
+
+    if (made == nullptr)
+    {
+        return desc->View == nullptr ? SHUResult_ErrAssertion : SHUResult_ErrAllocation;
+    }
+
+    *made = (Ui__Popup){.desc = *desc, .ui = ui};
+    const ECSPopupDesc popup = {
+        .type = ECSPopupType_Menu,
+        .anchorX = desc->anchorX,
+        .anchorY = desc->anchorY,
+        .anchorHeight = desc->anchorHeight,
+        .width = desc->width,
+        .height = desc->height,
+        .Draw = Ui__PopupDraw,
+        .Event = Ui__PopupEvent,
+        .Closed = Ui__PopupClosed,
+        .data = made,
+    };
+    SHUResult result = ECSPopup_Open(panel, &made->popup, &popup);
+
+    if (result != SHUResult_Ok)
+    {
+        free(made);
+        return result;
+    }
+
+    // the element's id is copied by ui, so the description may be gone after the call
+    ui->functions.hostPopup(made->popup, desc->edit != nullptr ? desc->edit : "");
+    *retPopup = made->popup;
+    return SHUResult_Ok;
 }
 
 #pragma endregion Panel types
