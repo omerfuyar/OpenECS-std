@@ -22,7 +22,7 @@ local panels = {} ---@type table<ecs.Panel, table>
 ---@field rename? fun(from: string, to: string): boolean?, string? renames or moves a file in place of the panel
 ---@field delete? fun(path: string): boolean? deletes a file in place of the panel
 ---@field deleteNote? fun(path: string): string? a text for the question before a file is deleted, such as the files that name it
----@field icon? fun(path: string): {image: string?, label: string?, color: string?}? a file's icon in the grid: an image by its path in the folder, or a badge's label and colour
+---@field icon? fun(path: string, folder: boolean): {image: string?, icon: string?, label: string?, color: string?}? a file's or a folder's icon in the grid, folder true for a folder: an image by its path in the folder, or one of ui's icons, its label and its colour
 local handlers = {}
 local menu
 
@@ -449,29 +449,35 @@ function Files:choose(id)
 end
 
 local IMAGES = { png = true, jpg = true, jpeg = true, bmp = true, tga = true, gif = true, svg = true }
+-- the pictures of the kinds of files that the panel knows by their endings; another file is a page with its ending on it
+local KINDS = {
+  ogg = "fileSound", wav = "fileSound", mp3 = "fileSound", flac = "fileSound",
+  ttf = "fileFont", otf = "fileFont",
+  txt = "fileText", md = "fileText",
+  json = "fileData", csv = "fileData",
+  lua = "fileCode", c = "fileCode", h = "fileCode", glsl = "fileCode",
+}
 local TILE = 84
 local ICON = 48
 local TREE_WIDTH = 160 -- the tree's width at first, in layout units
 local DIVIDER = 6 -- the divider's width
 local NARROWEST = 60 -- the narrowest that a drag of the divider leaves the tree, and the grid
 
--- a file's icon in the grid: the tool's, a picture of an image, or a badge of the file's ending, in a colour of its own
+-- a file's icon in the grid: the tool's, a picture of an image, or a picture of its kind, a folder in the accent colour; a file of a kind
+-- that the panel does not know is a page with its ending on it
 local function icon(path, dir)
-  local given = handlers.icon and handlers.icon(path)
-  if type(given) == "table" and given.image then
-    return ui.image(folder .. given.image, { width = ICON, height = ICON })
+  local given = handlers.icon and handlers.icon(path, dir == true)
+  given = type(given) == "table" and given or {}
+  if given.image then
+    return ui.image(folder .. given.image, { width = ICON, height = ICON }), "image"
   end
   local ending = (path:match("%.(%w+)$") or ""):lower()
-  if not given and IMAGES[ending] then
-    return ui.image(folder .. path, { width = ICON, height = ICON })
+  if not given.icon and not dir and IMAGES[ending] then
+    return ui.image(folder .. path, { width = ICON, height = ICON }), "image"
   end
-  local label = type(given) == "table" and given.label or dir and "DIR" or ending ~= "" and ending:upper():sub(1, 4) or "FILE"
-  local color = type(given) == "table" and given.color or dir and "accent" or "button"
-  return ui.column({ width = ICON, height = ICON, background = color, align = "center", padding = 4 }, {
-    ui.space(),
-    ui.text(label, { size = 12, color = dir and "background" or "text" }),
-    ui.space(),
-  })
+  local name = given.icon or dir and "folder" or KINDS[ending] or "file"
+  local label = given.label or name == "file" and ending:upper():sub(1, 4) or nil
+  return ui.icon(name, { width = ICON, height = ICON, label = label, color = given.color or dir and "accent" or "textDim" }), name
 end
 
 -- the tree of the folder's folders, the folder itself at its top; a double click on one, or Return, shows it in the grid
@@ -531,7 +537,7 @@ function Files:grid()
     end })
   end
   local tiles = {}
-  self.tiles = {}
+  self.tiles, self.icons = {}, {}
   local entries = {}
   if self.search then
     entries = found(dir:sub(1, -2), self.search, {})
@@ -544,6 +550,8 @@ function Files:grid()
   for _, entry in ipairs(entries) do
     local id = entry.id
     self.tiles[#self.tiles + 1] = id
+    local picture, pictureName = icon(id, entry.children ~= nil)
+    self.icons[id] = pictureName
     tiles[#tiles + 1] = ui.column({
       id = "tile:" .. id, width = TILE, padding = 4, gap = 4, align = "center", tooltip = id,
       background = self.selected == id and "selected" or nil, hoverBackground = "tab",
@@ -558,7 +566,7 @@ function Files:grid()
         self:dropFiles(value, entry.children and id .. "/" or dir)
       end,
     }, {
-      icon(id, entry.children ~= nil),
+      picture,
       ui.text(entry.label, { size = 12, maxLines = 2 }),
     })
   end
@@ -739,9 +747,10 @@ function Files:event(event)
   ui.event(self.panel, event)
 end
 
+-- what a restored panel takes back, and the pictures of the grid's tiles by their paths, which a test reads
 function Files:saveState()
   return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, treeShown = self.treeShown,
-    treeWidth = self.treeWidth, treeChosen = self.treeChosen }
+    treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = self.icons }
 end
 
 function Files:destroy()
