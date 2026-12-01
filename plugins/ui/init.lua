@@ -3848,7 +3848,8 @@ local function openDropdown(panel, state, node)
   -- a popup no taller than the room above or below the dropdown in its window, whichever is larger: it shows `limit` rows from
   -- after `skip`, and the wheel and the keys scroll it
   local skip, limit = 0, math.huge
-  local place = panel.place
+  -- a dropdown in a popup does not know where the popup is in its window, and shows every row
+  local place = not state.popup and panel.place or nil
 
   if place and place.windowHeight > 0 then
     local below = place.windowHeight - place.y - (box.y + box.height) * scale
@@ -5108,6 +5109,11 @@ end
 -- starts waiting to show the tooltip of the element under the pointer, unless it shows already;
 -- the pointer rests before a tooltip shows, so each move starts the wait again
 local function followTooltip(panel, state, x, y)
+  -- a popup's elements show no tooltips: a tooltip opened from a popup would show beside it, not at the pointer
+  if state.popup then
+    return
+  end
+
   local node = find(state.root, x, y, function(candidate)
     return candidate.tooltip ~= nil or candidate.keys ~= nil or candidate.tooltips ~= nil
   end)
@@ -5323,7 +5329,8 @@ local function handlePointerMove(panel, state, x, y, shift)
     if list and list.onDrag then
       local dataType, value = list.onDrag(itemDrag.index)
 
-      if dataType then
+      -- a popup's elements drag nothing: the core drags from a panel only
+      if dataType and not state.popup then
         state.pressed = nil
         panel:startDrag(dataType, value)
         return true
@@ -5826,6 +5833,11 @@ end
 
 function services.show(panel, surface, root)
   local state = panelState(panel)
+
+  -- a popup's elements are inside its own background and frame, as ui's other popups are
+  if state.popup then
+    root = elements.column({ background = "overlay", border = "frame", grow = 1 }, { root })
+  end
   local width, height = surface.width / surface.scale, surface.height / surface.scale
   state.scale = surface.scale
   textScale = surface.scale
@@ -6021,6 +6033,52 @@ function services.forget(panel)
   end
 
   panels[panel] = nil
+end
+
+-- opens a popup below an anchor of a panel, as a panel's openPopup does, that shows elements as a panel of ui.panelType does: its draw shows
+-- what desc.view gives, its event gives each event to ui first and desc.event the events ui did not take, and desc.closed runs when it closes,
+-- after ui forgets it. It is a menu, so it takes the keys while it is the newest, Escape closes it, and a press outside it too; desc.edit
+-- names the element that gets the keys at its first show, such as a field, which then takes typed text (5). The popup is the host of its
+-- elements, in place of a panel: ui's functions that take a panel take it as popupEdit, popupTake and the others do
+function services.popup(panel, desc)
+  ecs.check(type(desc) == "table" and type(desc.view) == "function", "ui.popup needs view, a function that gives the popup's elements.")
+  local popup, message
+  popup, message = panel:openPopup({
+    type = "menu",
+    anchor = desc.anchor,
+    width = desc.width,
+    height = desc.height,
+    draw = function(surface)
+      services.show(popup, surface, desc.view(surface))
+    end,
+    event = function(event)
+      if not handleEvent(popup, event) and desc.event then
+        desc.event(event)
+      end
+    end,
+    closed = function()
+      services.forget(popup)
+
+      if desc.closed then
+        desc.closed()
+      end
+    end,
+  })
+
+  if popup then
+    services.hostPopup(popup, desc.edit)
+  end
+
+  return popup, message
+end
+
+-- marks a popup as the host of ui's elements, as ui.popup and Ui_OpenPopup open it, and gives an element of it the keys at its first show
+function services.hostPopup(popup, edit)
+  panelState(popup).popup = true
+
+  if edit and edit ~= "" then
+    services.edit(popup, edit)
+  end
 end
 
 -- completes a panel type's description with ui's part: its draw shows what view gives, its event gives each event to ui first and the
@@ -6464,6 +6522,70 @@ ecs.service.register({
     sig = "void(handle<ecs.panel> panel)",
     doc = "Forget a panel's state\n"
         .. "@param panel The panel, as its destroy gets it",
+    fn = services.forget,
+  },
+  popup = {
+    sig = "handle<ecs.popup>(handle<ecs.panel> panel, value<ui.PopupDesc> desc)",
+    doc = "Open a popup below an anchor of a panel that shows elements, as a panel of ui.panelType does: a menu, which takes the keys while it is the newest, "
+        .. "and which Escape or a press outside it closes; from C, Ui_OpenPopup of ui's header does the same\n"
+        .. "@param panel The panel it belongs to, which may be any shown panel; the anchor is in its surface pixels\n"
+        .. "@param desc Its anchor, width and height, as a panel's openPopup takes them; view(surface), which gives its elements at each draw; "
+        .. "event(event), which gets the events ui did not take; closed(), which runs when it closes; and edit, the id of the element that gets the keys "
+        .. "at its first show, such as a field (ui.PopupDesc)\n"
+        .. "@return The popup, which redraw, setSize and close act on; nil if the panel is not shown",
+    fn = services.popup,
+  },
+  hostPopup = {
+    sig = "void(handle<ecs.popup> popup, string edit)",
+    doc = "Make a popup the host of ui's elements, as ui.popup does; ui.h's Ui_OpenPopup calls it for a popup that it opened in C\n"
+        .. "@param popup The popup\n"
+        .. "@param edit The id of the element that gets the keys at its first show, or an empty text for none",
+    fn = services.hostPopup,
+  },
+  popupShow = {
+    sig = "void(handle<ecs.popup> popup, handle<ecs.surface> surface, value<ui.Description> root)",
+    doc = "Build the elements of a description and show them in a popup, as showDescription does in a panel; ui.h's Ui_OpenPopup calls it\n"
+        .. "@param popup The popup, as its draw gets it\n"
+        .. "@param surface The popup's surface\n"
+        .. "@param root The description of the element that takes the whole surface (ui.Description)",
+    fn = services.showDescription,
+  },
+  popupEvent = {
+    sig = "bool(handle<ecs.popup> popup, value<ecs.PanelEvent> event)",
+    doc = "Handle a popup's event, as event does a panel's\n"
+        .. "@param popup The popup, as its event gets it\n"
+        .. "@param event The event\n"
+        .. "@return True if ui handled the event",
+    fn = handleEvent,
+  },
+  popupTake = {
+    sig = "value<ui.Taken?>(handle<ecs.popup> popup, string id, string callback)",
+    doc = "Take what a callback of a described element of a popup got since the last draw, as take does in a panel\n"
+        .. "@param popup The popup that showed the description\n"
+        .. "@param id The described element's id\n"
+        .. "@param callback The callback's name, such as \"onClick\"\n"
+        .. "@return What the callback got; nil if it did not run or was taken already",
+    fn = services.take,
+  },
+  popupEdit = {
+    sig = "void(handle<ecs.popup> popup, string id)",
+    doc = "Give an element of a popup the keys, as edit does in a panel\n"
+        .. "@param popup The popup that shows the element\n"
+        .. "@param id The id of a field, a key element or a list",
+    fn = services.edit,
+  },
+  popupRect = {
+    sig = "value<ui.Rect?>(handle<ecs.popup> popup, string id)",
+    doc = "Give the rectangle of an element of a popup in the last layout, as rect does in a panel\n"
+        .. "@param popup The popup that showed the element\n"
+        .. "@param id The element's id\n"
+        .. "@return The rectangle, in layout units, or nil if no element has the id or the popup was not shown yet",
+    fn = services.rect,
+  },
+  popupForget = {
+    sig = "void(handle<ecs.popup> popup)",
+    doc = "Forget a popup's state; ui.h's Ui_OpenPopup calls it when the popup closes\n"
+        .. "@param popup The popup, as its closed function gets it",
     fn = services.forget,
   },
   panelType = {

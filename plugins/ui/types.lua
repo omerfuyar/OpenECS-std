@@ -258,6 +258,16 @@
 ---@field event? fun(state: any, event: ecs.PanelEvent) Gets the events that ui did not take.
 ---@field destroy? fun(state: any) Runs after ui forgets the panel.
 
+---A popup that shows ui's elements, which ui.popup opens below an anchor of a panel.
+---@class ui.PopupDesc
+---@field anchor? { x: number, y: number, height: number } The left edge, the top and the height of what it opens below, in the panel's surface pixels.
+---@field width number In layout units.
+---@field height number In layout units.
+---@field view fun(surface: ecs.Surface): ui.Element Gives the popup's elements, which ui shows, at each draw.
+---@field event? fun(event: ecs.PanelEvent) Gets the events that ui did not take.
+---@field closed? fun() Runs when the popup closes, after ui forgets it.
+---@field edit? string The id of the element that gets the keys at the first show, such as a field, which then takes typed text.
+
 ---An element as a plugin in C describes it, which ui.showDescription builds with the element function of its type.
 ---@class ui.Description
 ---@field type string The element's type, which names its function, such as "column" or "button".
