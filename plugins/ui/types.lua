@@ -284,4 +284,4 @@
 ---@field keys? string The keys that run the same, shown at the entry's right, such as "Ctrl+D".
 ---@field enabled? boolean False shows the entry dimmed, and it does not run; true if missing.
 ---@field onClick? fun() Runs when the entry is clicked, or chosen with Return; the menu closes first.
----@field entries? ui.MenuEntry[] A submenu's entries, which open in place of the menu's; the entry has no onClick then.
+---@field entries? ui.MenuEntry[] A submenu's entries, which open beside the menu; the entry has no onClick then.

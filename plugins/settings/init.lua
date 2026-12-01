@@ -346,6 +346,16 @@ function Settings:view()
     end,
   }, sections)
 
+  -- a setting that settings.show named is scrolled to once the list has a layout: the first draw of a new window lays it out, and the next scrolls
+  if self.revealing then
+    if ui.rect(self.panel, "list") then
+      ui.revealItem(self.panel, "list", self.selected)
+      self.revealing = nil
+    else
+      self.panel:redraw()
+    end
+  end
+
   return ui.column({ style = STYLES.view }, {
     ui.text("Settings", { style = STYLES.title }),
     ui.search(self.query, {
@@ -398,7 +408,11 @@ function Settings:saveState()
   end
 
   table.sort(closed)
-  return { selected = chosen and chosen.name or nil, closed = closed }
+
+  -- whether the chosen setting's row shows whole in the list, which a test reads
+  local row, list = chosen and ui.rect(self.panel, "row:" .. chosen.name), ui.rect(self.panel, "list")
+  local inView = row ~= nil and list ~= nil and row.y >= list.y and row.y + row.height <= list.y + list.height
+  return { selected = chosen and chosen.name or nil, closed = closed, inView = inView }
 end
 
 
@@ -452,6 +466,33 @@ function services.open()
   end
 end
 
+-- opens the settings window at a setting: the search is cleared and the setting's section opened, so it shows, and the setting is chosen,
+-- scrolled to, and the list has the keys
+function services.show(name)
+  ecs.check(type(name) == "string" and ecs.setting.explain(name) ~= nil, ("settings.show needs the name of a declared setting, not '%s'."):format(tostring(name)))
+  services.open()
+  local panel = next(windows)
+  local window = panel and windows[panel]
+
+  if not window then
+    return
+  end
+
+  window.query = ""
+  window.closed[ecs.setting.explain(name).owner] = nil
+  window:refresh()
+
+  for i, setting in ipairs(window.items) do
+    if setting.name == name then
+      window.selected = i
+    end
+  end
+
+  window.revealing = true
+  ui.edit(window.panel, "list")
+  window.panel:redraw()
+end
+
 -- each function acts on the settings window it gets, unless one of its fields has the keys
 local function forWindow(act)
   return function(panel)
@@ -472,7 +513,13 @@ services.next = forWindow(function(window)
 end)
 
 ecs.service.register({
-  open = { sig = "void()", doc = "Open the settings", fn = services.open },
+  open = { sig = "void()", doc = "Open Settings", fn = services.open },
+  show = {
+    sig = "void(string name)",
+    doc = "Open Settings at a setting: choose it and scroll to it\n"
+        .. "@param name The setting's full name, such as \"console.show\"; a name that no plugin declared is a misuse",
+    fn = services.show,
+  },
   previous = {
     sig = "void(handle<ecs.panel> panel)",
     doc = "Change the chosen setting one step back\n"

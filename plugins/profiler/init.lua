@@ -376,7 +376,7 @@ local function open()
 end
 
 ecs.service.register({
-  open = { sig = "void()", doc = "Open the profiler", fn = open },
+  open = { sig = "void()", doc = "Open Profiler", fn = open },
 })
 
 -- its key after the prefix, and its entry in the title bar's menu Tools

@@ -205,7 +205,7 @@ function services.open()
 end
 
 ecs.service.register({
-  open = { sig = "void()", doc = "Open the launcher", fn = services.open },
+  open = { sig = "void()", doc = "Open Launcher", fn = services.open },
 })
 
 -- its key after the prefix, and its entry in the title bar's menu Tools

@@ -1,5 +1,5 @@
 -- The panel list: every panel type of the tool, by the plugin that registered it, and opens the one the user chooses (DESIGN 14).
--- It also gives the blank panel, which holds a place in the layout until a panel goes there.
+-- It also gives the spacer, a plain panel that fills a place in the layout, such as a split's other side.
 -- It is built with the ui standard plugin.
 
 local ecs = require("ecs")
@@ -213,28 +213,23 @@ ecs.panel.registerType(ui.panelType({
   event = Panels.event,
 }))
 
--- the blank panel shows nothing but a dim hint, centred, so a user arranging the layout keeps a place, such as a split's other side, for a
--- panel to open there later
-local Blank = {}
-Blank.__index = Blank
+-- the spacer is a plain panel of the theme's panel colour, which fills a place in the layout, such as a split's other side
+local Spacer = {}
+Spacer.__index = Spacer
 
-function Blank.create(panel)
-  return setmetatable({ panel = panel }, Blank)
+function Spacer.create(panel)
+  return setmetatable({ panel = panel }, Spacer)
 end
 
-function Blank:view()
-  return ui.column({ style = STYLES.view, align = "center" }, {
-    ui.column({ grow = 1 }, {}),
-    ui.text("Open a panel here from the panel list.", { color = "textDim", wrap = true, selectable = false }),
-    ui.column({ grow = 1 }, {}),
-  })
+function Spacer:view()
+  return ui.column({ style = STYLES.view }, {})
 end
 
 ecs.panel.registerType(ui.panelType({
-  name = "blank",
-  title = "Blank",
-  create = Blank.create,
-  view = Blank.view,
+  name = "spacer",
+  title = "Spacer",
+  create = Spacer.create,
+  view = Spacer.view,
 }))
 
 -- the panel types of a plugin that is enabled or disabled show at once
@@ -270,7 +265,7 @@ function services.open()
 end
 
 ecs.service.register({
-  open = { sig = "void()", doc = "Open the panel list", fn = services.open },
+  open = { sig = "void()", doc = "Open Panels", fn = services.open },
 })
 
 -- its key after the prefix, and its entry in the title bar's menu Tools
