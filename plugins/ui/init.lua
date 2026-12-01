@@ -1388,7 +1388,7 @@ end
 -- every prop an element may have; one that is not here is a mistake, such as onchange for onChange
 local PROPS = {}
 
-for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip keys selectable title selected "
+for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step valid clickable open up alpha placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
   .. "onClick onChange onSubmit onSelect onActivate onSort onToggle onLink onMenu onDrop onDragOver onDrag"):gmatch("%S+") do
   PROPS[name] = true
@@ -1985,6 +1985,10 @@ local function choiceElement(elementType, selected, choices, props)
   local onSelect = node.onSelect
   node.choices = choices or {}
   node.value, node.selected, node.onSelect = node.choices[selected], nil, nil
+
+  -- a selector's or tabs' tooltips and keys may be lists, one for each choice, which its tooltip shows over that choice
+  ecs.check(node.tooltips == nil or (type(node.tooltips) == "table" and elementType == "selector"), "A selector's or tabs' tooltips are a list of texts, one for each choice.")
+  ecs.check(type(node.keys) ~= "table" or elementType == "selector", "A dropdown's keys are a text.")
 
   -- a selector's or tabs' choice is a label: a text, or a list of spans, which a node of its own lays out and draws as a button's, with
   -- the element's font, size and colour; a dropdown's choices are texts
@@ -4820,6 +4824,34 @@ end
 -- the inspector: whether ui outlines every element of every panel and names the one under the pointer, for the person who builds a panel
 local inspecting = false
 
+-- the text and the keys of an element's tooltip, or of its choice's: a selector's or tabs' tooltips and keys may be lists, one for each
+-- choice, and a choice's missing or empty text is the element's tooltip
+function inside.tooltipOf(node, choice)
+  local text = choice and node.tooltips and node.tooltips[choice]
+  local keys = node.keys
+
+  if type(keys) == "table" then
+    keys = choice and keys[choice]
+  end
+
+  text = (text ~= nil and text ~= "") and text or node.tooltip
+  keys = keys ~= "" and keys or nil
+  return text, keys
+end
+
+-- the number of a selector's choice at x, when its tooltips or keys are lists, one for each choice; nil for another element
+function inside.tooltipChoice(node, x)
+  if node.type ~= "selector" or not (node.tooltips or type(node.keys) == "table") then
+    return nil
+  end
+
+  for i, rect in ipairs(choiceRects(node)) do
+    if x >= rect.x and x < rect.x + rect.width then
+      return i
+    end
+  end
+end
+
 -- hides a tooltip, shown or waiting
 local function hideTooltip(state)
   if state.tooltipTimer then
@@ -4830,7 +4862,7 @@ local function hideTooltip(state)
     state.tooltipPopup:close()
   end
 
-  state.tooltip, state.tooltipTimer, state.tooltipShown, state.tooltipPopup = nil, nil, false, nil
+  state.tooltip, state.tooltipChoice, state.tooltipTimer, state.tooltipShown, state.tooltipPopup, state.tooltipText = nil, nil, nil, false, nil, nil
 end
 
 -- shows the tooltip of the element that the pointer rests on in a popup below and right of the pointer, or above it if there is no room
@@ -4845,14 +4877,17 @@ local function showTooltip(panel, state)
   textScale = state.scale
   local font, textSize = draw.font("ui"), styles.note.size
   local line = lineHeight(font, textSize)
-  local lines = node.tooltip and wrap(font, tostring(node.tooltip), textSize, 320) or {}
+  local text, keys = inside.tooltipOf(node, state.tooltipChoice)
+  local lines = text and wrap(font, tostring(text), textSize, 320) or {}
 
   -- the keys that do the same come last, dimmed
-  local keysLine = node.keys and #lines + 1
+  local keysLine = keys and #lines + 1
 
   if keysLine then
-    lines[keysLine] = tostring(node.keys)
+    lines[keysLine] = tostring(keys)
   end
+
+  state.tooltipText = table.concat(lines, "\n")
 
   local boxWidth, boxHeight = 0, #lines * line + 2 * size.paddingY
 
@@ -4892,17 +4927,29 @@ end
 -- the pointer rests before a tooltip shows, so each move starts the wait again
 local function followTooltip(panel, state, x, y)
   local node = find(state.root, x, y, function(candidate)
-    return candidate.tooltip ~= nil or candidate.keys ~= nil
+    return candidate.tooltip ~= nil or candidate.keys ~= nil or candidate.tooltips ~= nil
   end)
+  local choice = node and inside.tooltipChoice(node, x)
 
-  if node and node.id == state.tooltip and state.tooltipShown then
+  if node and node.id == state.tooltip and choice == state.tooltipChoice and state.tooltipShown then
     return
   end
 
   hideTooltip(state)
 
+  -- a choice may have nothing to show, when its element has no tooltip of its own
+  local text, keys
+
   if node then
-    state.tooltip = node.id
+    text, keys = inside.tooltipOf(node, choice)
+  end
+
+  if not (text or keys) then
+    node = nil
+  end
+
+  if node then
+    state.tooltip, state.tooltipChoice = node.id, choice
     state.tooltipTimer = ecs.timer.start(TOOLTIP_DELAY, false, function()
       showTooltip(panel, state)
 
@@ -5769,6 +5816,12 @@ function services.tooltip(panel)
   return state.tooltipShown and state.tooltip or nil
 end
 
+-- the text that the tooltip shows, its lines and then its keys, or nil
+function services.tooltipText(panel)
+  local state = panelState(panel)
+  return state.tooltipShown and state.tooltipText or nil
+end
+
 -- gives a field, a key element or a list the keys, as a click on it does; before the panel's first show, the element gets them at that show
 function services.edit(panel, id)
   local state = panelState(panel)
@@ -5956,7 +6009,7 @@ local TAKES = {
 -- the props a description may have: those of ui.Props and of each element's, without the callbacks, and what asks for one
 local DESCRIBED = {}
 
-for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip keys selectable title selected "
+for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step valid clickable alpha placeholder dialog pattern results folders count first wrapMark maxLines gutter onActivate onSort "
   .. "onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
@@ -6159,6 +6212,13 @@ ecs.service.register({
         .. "@param panel The panel that shows the element\n"
         .. "@return The element's id, or nil if no tooltip shows",
     fn = services.tooltip,
+  },
+  tooltipText = {
+    sig = "value<string?>(handle<ecs.panel> panel)",
+    doc = "Give the text that the shown tooltip shows: its lines, wrapped as it shows them, and then its keys, one line each\n"
+        .. "@param panel The panel that shows the tooltip\n"
+        .. "@return The text, or nil if no tooltip shows",
+    fn = services.tooltipText,
   },
   styles = {
     sig = "value<ui.Styles>()",

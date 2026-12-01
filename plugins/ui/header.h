@@ -128,6 +128,8 @@ struct UiProps
     const char *font;              // a font name of draw, such as "ui" or "mono"
     const char *tooltip;           // a text that shows when the pointer rests on it
     const char *keys;              // the key combination that does what it does, such as "Ctrl+S", which its tooltip names
+    const char *const *tooltips;   // a selector's or tabs' tooltips, one for each choice, which shows over that choice; nullptr or "" for tooltip
+    const char *const *choiceKeys; // a selector's or tabs' keys, one for each choice, which the choice's tooltip names, in place of keys; nullptr or "" for none
     UiFlag selectable;             // UI_FALSE for a list's child that is not an item, such as a heading
     UiFlag clickable;              // a column or row that is clicked like a button; UI_CLICKED takes the click
     const char *title;             // a group's title
@@ -920,7 +922,8 @@ static inline bool Ui_Submitted(const char *id)
 }
 
 /// @brief A selector, tabs or a dropdown: type is "selector", "tabs" or "dropdown". The choices end with nullptr, and selected is the chosen one's
-/// number, from 1; 0 for none. A selector's or tabs' props may give labels, one for each choice, which show in place of the choices' texts.
+/// number, from 1; 0 for none. A selector's or tabs' props may give labels, tooltips and choiceKeys, one for each choice: the labels show in place
+/// of the choices' texts, and the tooltip over a choice shows its own text and keys.
 static inline bool Ui_Choice(const char *type, i32 *selected, const char *const *choices, const UiProps *props)
 {
     const ECSValue *taken = Ui_Take(props->id, "onSelect");
@@ -929,8 +932,23 @@ static inline bool Ui_Choice(const char *type, i32 *selected, const char *const 
     Ui_SetNumber(description, "selected", *selected);
     ECSValue *list = Ui_SetTable(description, "choices");
 
+    // a choice's tooltip and keys are lists as long as the choices, in the props, where an empty text is none
+    ECSValue *described = Ui_NewField(description, "props");
+    ECSValue *tooltips = props->tooltips != nullptr ? Ui_SetTable(described, "tooltips") : nullptr;
+    ECSValue *keys = props->choiceKeys != nullptr ? Ui_SetTable(described, "keys") : nullptr;
+
     for (i32 i = 0; choices[i] != nullptr; i++)
     {
+        if (tooltips != nullptr)
+        {
+            Ui_AddString(tooltips, props->tooltips[i] != nullptr ? props->tooltips[i] : "");
+        }
+
+        if (keys != nullptr)
+        {
+            Ui_AddString(keys, props->choiceKeys[i] != nullptr ? props->choiceKeys[i] : "");
+        }
+
         if (props->labels != nullptr && props->labels[i] != nullptr)
         {
             ECSValue *label = Ui_AddItem(list);

@@ -208,6 +208,9 @@
 
 ---A selector, tabs or a dropdown.
 ---@class ui.ChoiceProps: ui.Props
+---@field tooltips? string[] A selector's or tabs' tooltips, one for each choice, which shows over that choice; a missing or empty one is tooltip.
+---@field keys? string|string[] The key combination that does what it does, or a selector's or tabs' list of them, one for each choice, which
+---the choice's tooltip names; a missing or empty one names none.
 ---@field onSelect? fun(choice: integer) Gets the number of the chosen one, from 1.
 ---@field folders? string A dropdown's separator of folders, such as ".": its choices are paths, shown a folder at a time.
 
