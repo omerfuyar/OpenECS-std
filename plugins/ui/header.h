@@ -734,7 +734,7 @@ typedef struct UiMenuEntry
     UiFlag enabled;                    // UI_FALSE dims the entry, and it does not run
     UiClickFunction onClick;           // runs when the entry is clicked, or chosen with Return; the menu closes first
     void *user;                        // what onClick gets
-    const struct UiMenuEntry *entries; // a submenu's entries, which open in place of the menu's; nullptr for none
+    const struct UiMenuEntry *entries; // a submenu's entries, which open beside the menu; nullptr for none
     bool line;                         // a line between entries, which has nothing else
 } UiMenuEntry;
 

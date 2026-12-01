@@ -3787,8 +3787,8 @@ end
 
 -- opens a menu of entries in a popup at a point of a panel, in layout units, such as where a right click was; an entry is
 -- { label, keys, enabled, onClick }, { label, entries } for a submenu, or { line = true } for a line between entries; a click or
--- Return runs an entry, and closes the menu. A submenu opens in place, by a click, Return or Right, with a first row that goes back
--- to the menu above it, as Left and Backspace do
+-- Return runs an entry, and closes the menu. A submenu opens beside its menu, which stays open: pointing at its entry opens it, as
+-- a click, Return or Right do, and pointing at another entry, Left or Escape close it
 local function openMenu(panel, x, y, entries)
   local state = panelState(panel)
   local font = fontOf({})
@@ -3797,14 +3797,12 @@ local function openMenu(panel, x, y, entries)
   local lineGap = size.paddingY * 2 + 1
   local half = lineHeight(font, textSize) / 4
   local mark = 2 * half + size.paddingX
-  -- the open menus, the first at the bottom: each the entries that it shows, with the way back first in a submenu
-  local stack = {}
-  local shown, tops, width, height
-  local popup
+  local root
 
-  local function layout()
-    shown = stack[#stack]
-    tops, width, height = {}, 0, 0
+  -- opens the menu of a list of entries from an opener, the panel or the menu above it, at an anchor in its surface pixels; it gives
+  -- the menu's popup, or nil and why when it cannot open; closed runs when it closes
+  local function openLevel(opener, anchor, shown, first, closed)
+    local tops, width, height = {}, 0, 0
 
     for i, entry in ipairs(shown) do
       tops[i] = height
@@ -3813,175 +3811,171 @@ local function openMenu(panel, x, y, entries)
         height += lineGap
       else
         local keys = entry.keys and measureText(font, entry.keys, textSize) + 3 * size.paddingX or 0
-        local marks = (entry.entries or entry.back) and mark or 0
+        local marks = entry.entries and mark or 0
         width = math.max(width, measureText(font, entry.label or "", textSize) + keys + marks + 2 * size.paddingX)
         height += rowHeight
       end
     end
-  end
 
-  stack[1] = entries
-  layout()
-
-  if height == 0 then
-    return nil
-  end
-
-  local function usable(index)
-    local entry = shown[index]
-    return entry ~= nil and not entry.line and entry.enabled ~= false
-  end
-
-  local function entryAt(at)
-    for i = #shown, 1, -1 do
-      if at >= tops[i] then
-        return usable(i) and i or nil
-      end
+    if height == 0 then
+      return nil
     end
-  end
 
-  -- the next usable entry from one, a step at a time, round from the last to the first and back, or nil when none is usable
-  local function step(from, by)
-    local index = from
+    local function usable(index)
+      local entry = shown[index]
+      return entry ~= nil and not entry.line and entry.enabled ~= false
+    end
 
-    for _ = 1, #shown do
-      index = (index + by - 1) % #shown + 1
-
-      if usable(index) then
-        return index
+    local function entryAt(at)
+      for i = #shown, 1, -1 do
+        if at >= tops[i] then
+          return usable(i) and i or nil
+        end
       end
     end
 
-    return nil
-  end
+    -- the next usable entry from one, a step at a time, round from the last to the first and back, or nil when none is usable
+    local function step(from, by)
+      local index = from
 
-  local hover = step(0, 1)
-  local scale = state.scale
+      for _ = 1, #shown do
+        index = (index + by - 1) % #shown + 1
 
-  local function show(hovered)
-    layout()
-    hover = hovered or step(shown[1] and shown[1].back and 1 or 0, 1)
-    popup:setSize(width, height)
-    popup:redraw()
-  end
-
-  local function back()
-    if #stack > 1 then
-      local from = shown.from
-      stack[#stack] = nil
-      layout()
-      local hovered
-
-      for i, entry in ipairs(shown) do
-        if entry == from then
-          hovered = i
+        if usable(index) then
+          return index
         end
       end
 
-      show(hovered)
+      return nil
     end
-  end
 
-  local function run(index)
-    local entry = shown[index]
+    local hover = first and step(0, 1) or nil
+    local scale = state.scale
+    local popup, child, childOf
 
-    if entry.back then
-      back()
-      return
-    elseif entry.entries then
-      local inner = { from = entry, { label = entry.label, back = true } }
+    local function closeChild()
+      if child then
+        child:close()
+        child, childOf = nil, nil
+      end
+    end
 
-      for _, each in ipairs(entry.entries) do
-        inner[#inner + 1] = each
+    -- opens the submenu of an entry beside the menu, at the entry's top, with its first entry chosen when keys opened it
+    local function openChild(index, chosen)
+      if childOf == index then
+        return
       end
 
-      stack[#stack + 1] = inner
-      show()
-      return
-    end
-
-    popup:close()
-    call(entry.onClick)
-    panel:redraw()
-  end
-
-  local message
-  popup, message = panel:openPopup({
-    type = "menu",
-    anchor = { x = x * state.scale, y = y * state.scale, height = 0 },
-    width = width,
-    height = height,
-    draw = function(surface)
-      scale = surface.scale
-      local items = {}
-
-      -- the entries it shows, which a test reads; a line is none
-      for i, entry in ipairs(shown) do
-        if not entry.line then
-          items[#items + 1] = { label = entry.label or "", keys = not entry.entries and entry.keys or nil, enabled = usable(i), chosen = i == hover }
+      closeChild()
+      local opened
+      opened = openLevel(popup, { x = 0, y = tops[index] * scale, height = 0 }, shown[index].entries, chosen, function()
+        if child == opened then
+          child, childOf = nil, nil
         end
+      end)
+      child, childOf = opened, opened and index or nil
+    end
+
+    local function run(index, byKey)
+      local entry = shown[index]
+
+      if entry.entries then
+        openChild(index, byKey)
+        return
       end
 
-      popup:setItems(items)
-      draw.rounded(surface, 0, 0, width, height, size.radius + 1, "overlay")
+      if root then
+        root:close()
+      end
 
-      for i, entry in ipairs(shown) do
-        if entry.line then
-          draw.fill(surface, size.paddingX, tops[i] + size.paddingY, width - 2 * size.paddingX, 1, "frame")
-        else
-          if i == hover then
-            draw.rounded(surface, 2, tops[i], width - 4, rowHeight, size.radius, "selected")
+      call(entry.onClick)
+      panel:redraw()
+    end
+
+    local message
+    popup, message = opener:openPopup({
+      type = "menu",
+      anchor = anchor,
+      width = width,
+      height = height,
+      draw = function(surface)
+        scale = surface.scale
+        local items = {}
+
+        -- the entries it shows, which a test reads; a line is none
+        for i, entry in ipairs(shown) do
+          if not entry.line then
+            items[#items + 1] = { label = entry.label or "", keys = not entry.entries and entry.keys or nil, enabled = usable(i), chosen = i == hover }
           end
+        end
 
-          local color = (entry.enabled == false or entry.back) and "textDim" or "text"
-          local middle = tops[i] + rowHeight / 2
+        popup:setItems(items)
+        draw.rounded(surface, 0, 0, width, height, size.radius + 1, "overlay")
 
-          if entry.back then
-            sideArrow(surface, size.paddingX + half, middle, half, "textDim", true)
-            draw.text(surface, font, entry.label or "", size.paddingX + mark, tops[i] + size.paddingY, textSize, color)
+        for i, entry in ipairs(shown) do
+          if entry.line then
+            draw.fill(surface, size.paddingX, tops[i] + size.paddingY, width - 2 * size.paddingX, 1, "frame")
           else
+            -- the entry whose submenu is open stays marked while the pointer is in the submenu
+            if i == hover or i == childOf then
+              draw.rounded(surface, 2, tops[i], width - 4, rowHeight, size.radius, "selected")
+            end
+
+            local color = entry.enabled == false and "textDim" or "text"
             draw.text(surface, font, entry.label or "", size.paddingX, tops[i] + size.paddingY, textSize, color)
-          end
 
-          if entry.entries then
-            sideArrow(surface, width - size.paddingX - half, middle, half, color)
-          elseif entry.keys then
-            local keysWidth = measureText(font, entry.keys, textSize)
-            draw.text(surface, font, entry.keys, width - size.paddingX - keysWidth, tops[i] + size.paddingY, textSize, "textDim")
+            if entry.entries then
+              sideArrow(surface, width - size.paddingX - half, tops[i] + rowHeight / 2, half, color)
+            elseif entry.keys then
+              local keysWidth = measureText(font, entry.keys, textSize)
+              draw.text(surface, font, entry.keys, width - size.paddingX - keysWidth, tops[i] + size.paddingY, textSize, "textDim")
+            end
           end
         end
-      end
 
-      draw.roundedOutline(surface, 0, 0, width, height, size.radius + 1, 1, "frame")
-    end,
-    event = function(event)
-      if event.type == "pointerMove" then
-        local index = entryAt(event.y / scale)
+        draw.roundedOutline(surface, 0, 0, width, height, size.radius + 1, 1, "frame")
+      end,
+      event = function(event)
+        if event.type == "pointerMove" then
+          local index = entryAt(event.y / scale)
 
-        if index ~= hover then
-          hover = index
+          if index ~= hover then
+            hover = index
+            popup:redraw()
+
+            -- pointing at an entry with a submenu opens it, and at another entry closes it
+            if index and shown[index].entries then
+              openChild(index, false)
+            elseif index then
+              closeChild()
+            end
+          end
+        elseif event.type == "pointerUp" and event.button == 1 and entryAt(event.y / scale) then
+          run(entryAt(event.y / scale), false)
+        elseif event.type == "keyDown" and (event.key == "Up" or event.key == "Down") then
+          hover = step(hover or 0, event.key == "Up" and -1 or 1) or hover
           popup:redraw()
+        elseif event.type == "keyDown" and isEnter(event) and hover then
+          run(hover, true)
+        elseif event.type == "keyDown" and event.key == "Right" and hover and shown[hover].entries then
+          run(hover, true)
+        elseif event.type == "keyDown" and event.key == "Left" and opener ~= panel then
+          -- a submenu closes, and its menu takes the keys again
+          popup:close()
         end
-      elseif event.type == "pointerUp" and event.button == 1 and entryAt(event.y / scale) then
-        run(entryAt(event.y / scale))
-      elseif event.type == "keyDown" and (event.key == "Up" or event.key == "Down") then
-        hover = step(hover or 0, event.key == "Up" and -1 or 1) or hover
-        popup:redraw()
-      elseif event.type == "keyDown" and isEnter(event) and hover then
-        run(hover)
-      elseif event.type == "keyDown" and event.key == "Right" and hover and shown[hover].entries then
-        run(hover)
-      elseif event.type == "keyDown" and (event.key == "Left" or event.key == "Backspace") then
-        back()
-      end
-    end,
-  })
+      end,
+      closed = closed,
+    })
 
-  if not popup then
-    ecs.log.warn(message or "Cannot open the menu.")
+    if not popup then
+      ecs.log.warn(message or "Cannot open the menu.")
+    end
+
+    return popup
   end
 
-  return popup
+  root = openLevel(panel, { x = x * state.scale, y = y * state.scale, height = 0 }, entries, true)
+  return root
 end
 
 -- a colour's text read as red, green, blue and alpha from 0 to 255, or nil for a text that is not "#RRGGBB" or "#RRGGBBAA"
