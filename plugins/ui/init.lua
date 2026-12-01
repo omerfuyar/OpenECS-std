@@ -2195,9 +2195,10 @@ end
 do
   inside.ICONS = {
     eye = true, eyeClosed = true, lock = true, lockOpen = true, move = true, turn = true, scale = true, rect = true, shape = true, play = true,
-    playNode = true, pause = true, step = true, stop = true,
+    playNode = true, pause = true, step = true, stop = true, folder = true, folderPackage = true, file = true, fileText = true, fileCode = true,
+    fileData = true, fileNode = true, fileSound = true, fileFont = true, fileShader = true, fileSettings = true,
   }
-  inside.ICON_NAMES = "eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step or stop"
+  inside.ICON_NAMES = "eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings"
 
   function elements.icon(name, props)
     ecs.check(inside.ICONS[name] == true, ("'%s' is not an icon: %s."):format(tostring(name), inside.ICON_NAMES))
@@ -3207,6 +3208,126 @@ do
     draw.rounded(surface, bx, by, s * 0.6, s * 0.6, s * 0.06, color)
   end
 
+  -- strokes through points given as u, v pairs, with round joins, closed back to the first when closed is true
+  local function lines(surface, at, half, color, points, closed)
+    local count = #points / 2
+
+    for i = 1, closed and count or count - 1 do
+      local j = i % count + 1
+      local x1, y1 = at(points[2 * i - 1], points[2 * i])
+      local x2, y2 = at(points[2 * j - 1], points[2 * j])
+      stroke(surface, x1, y1, x2, y2, half, color)
+      draw.circle(surface, x1, y1, half, 0, color)
+      draw.circle(surface, x2, y2, half, 0, color)
+    end
+  end
+
+  -- a file's page, with its top right corner folded; files draw thinner strokes than the tools' icons, as they are drawn large in a grid
+  local function page(surface, at, half, color)
+    lines(surface, at, half, color, { 0.2, 0.08, 0.58, 0.08, 0.8, 0.3, 0.8, 0.92, 0.2, 0.92 }, true)
+    lines(surface, at, half, color, { 0.58, 0.08, 0.58, 0.3, 0.8, 0.3 })
+  end
+
+  -- a folder: its tab, and its body
+  local function folder(surface, at, half, color)
+    lines(surface, at, half, color, { 0.08, 0.2, 0.38, 0.2, 0.46, 0.3, 0.92, 0.3, 0.92, 0.82, 0.08, 0.82 }, true)
+  end
+
+  function shapes.folder(surface, at, _, half, color)
+    folder(surface, at, half * 0.6, color)
+  end
+
+  -- a folder with a box in it, a package's
+  function shapes.folderPackage(surface, at, _, half, color)
+    folder(surface, at, half * 0.6, color)
+    lines(surface, at, half * 0.6, color, { 0.36, 0.44, 0.64, 0.44, 0.64, 0.7, 0.36, 0.7 }, true)
+    lines(surface, at, half * 0.6, color, { 0.5, 0.44, 0.5, 0.54 })
+  end
+
+  -- a page alone, for a file of no known kind, whose label is its ending
+  function shapes.file(surface, at, _, half, color)
+    page(surface, at, half * 0.6, color)
+  end
+
+  -- a page of lines of text
+  function shapes.fileText(surface, at, _, half, color)
+    page(surface, at, half * 0.6, color)
+
+    for i, v in ipairs({ 0.46, 0.6, 0.74 }) do
+      lines(surface, at, half * 0.6, color, { 0.32, v, i == 3 and 0.54 or 0.68, v })
+    end
+  end
+
+  -- a page of code: < and >
+  function shapes.fileCode(surface, at, _, half, color)
+    page(surface, at, half * 0.6, color)
+    lines(surface, at, half * 0.6, color, { 0.43, 0.48, 0.32, 0.62, 0.43, 0.76 })
+    lines(surface, at, half * 0.6, color, { 0.57, 0.48, 0.68, 0.62, 0.57, 0.76 })
+  end
+
+  -- a page of data: a table's cells
+  function shapes.fileData(surface, at, _, half, color)
+    page(surface, at, half * 0.6, color)
+    lines(surface, at, half * 0.6, color, { 0.32, 0.44, 0.68, 0.44, 0.68, 0.8, 0.32, 0.8 }, true)
+    lines(surface, at, half * 0.6, color, { 0.32, 0.62, 0.68, 0.62 })
+    lines(surface, at, half * 0.6, color, { 0.5, 0.44, 0.5, 0.8 })
+  end
+
+  -- a page of nodes: a parent and its two children, linked
+  function shapes.fileNode(surface, at, s, half, color)
+    page(surface, at, half * 0.6, color)
+    lines(surface, at, half * 0.5, color, { 0.34, 0.8, 0.5, 0.46, 0.66, 0.8 })
+
+    for _, point in ipairs({ { 0.5, 0.46 }, { 0.34, 0.8 }, { 0.66, 0.8 } }) do
+      local cx, cy = at(point[1], point[2])
+      draw.circle(surface, cx, cy, s * 0.065, 0, color)
+    end
+  end
+
+  -- a page of sound: a note
+  function shapes.fileSound(surface, at, s, half, color)
+    page(surface, at, half * 0.6, color)
+    local cx, cy = at(0.42, 0.76)
+    draw.circle(surface, cx, cy, s * 0.07, 0, color)
+    lines(surface, at, half * 0.6, color, { 0.48, 0.76, 0.48, 0.42, 0.64, 0.52 })
+  end
+
+  -- a page of a font: an A
+  function shapes.fileFont(surface, at, _, half, color)
+    page(surface, at, half * 0.6, color)
+    lines(surface, at, half * 0.6, color, { 0.34, 0.8, 0.5, 0.42, 0.66, 0.8 })
+    lines(surface, at, half * 0.6, color, { 0.41, 0.66, 0.59, 0.66 })
+  end
+
+  -- a page of a shader: a star of four points
+  function shapes.fileShader(surface, at, _, half, color)
+    page(surface, at, half * 0.6, color)
+    local points = { { 0.5, 0.38 }, { 0.72, 0.62 }, { 0.5, 0.86 }, { 0.28, 0.62 } }
+    local cx, cy = at(0.5, 0.62)
+
+    for i, point in ipairs(points) do
+      local following = points[i % 4 + 1]
+      local x1, y1 = at(point[1], point[2])
+      local x2, y2 = at(following[1], following[2])
+      local mx, my = at((point[1] + following[1]) / 2 * 0.7 + 0.5 * 0.3, (point[2] + following[2]) / 2 * 0.7 + 0.62 * 0.3)
+      triangle(surface, x1, y1, mx, my, cx, cy, color)
+      triangle(surface, mx, my, x2, y2, cx, cy, color)
+    end
+  end
+
+  -- a page of settings: a gear
+  function shapes.fileSettings(surface, at, s, half, color)
+    page(surface, at, half * 0.6, color)
+    local cx, cy = at(0.5, 0.62)
+    draw.circle(surface, cx, cy, s * 0.11, half * 1.2, color)
+
+    for i = 0, 7 do
+      local angle = i * math.pi / 4
+      stroke(surface, cx + math.cos(angle) * s * 0.12, cy + math.sin(angle) * s * 0.12, cx + math.cos(angle) * s * 0.19,
+        cy + math.sin(angle) * s * 0.19, half * 0.8, color)
+    end
+  end
+
   -- an icon by its name, in a square of side s whose top left is at x, y
   function draw.icon(surface, name, x, y, s, color)
     local cx, top = x + s / 2, y
@@ -3507,7 +3628,16 @@ function paint(node, surface, state)
     draw.image(surface, box.picture, box.x + (box.width - width) / 2, box.y + (box.height - height) / 2, width, height)
   elseif node.type == "icon" then
     local side = math.min(box.width, box.height)
-    draw.icon(surface, node.name, box.x + (box.width - side) / 2, box.y + (box.height - side) / 2, side, node.color or "text")
+    local x, y = box.x + (box.width - side) / 2, box.y + (box.height - side) / 2
+    draw.icon(surface, node.name, x, y, side, node.color or "text")
+
+    -- a label is written small inside the picture, below its middle, as a file's ending on its page
+    if node.label and node.label ~= "" then
+      local font, textSize = fontOf(node), math.max(8, side * 0.2)
+      local shown = ellipsize(font, node.label, textSize, side * 0.56)
+      draw.text(surface, font, shown, x + (side - measureText(font, shown, textSize)) / 2, y + side * 0.6 - lineHeight(font, textSize) / 2, textSize,
+        node.color or "text")
+    end
   elseif node.type == "disclosure" then
     paintDisclosure(node, surface)
   elseif node.type == "graph" then
@@ -6662,8 +6792,8 @@ ecs.service.register({
   icon = {
     sig = "value<ui.Element>(string name, value<ui.Props?> props)",
     doc = "A small picture, a line of text high and drawn from shapes in its color, the text's colour if missing\n"
-        .. "@param name The picture: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step or stop\n"
-        .. "@param props The icon's properties (ui.Props), such as color and tooltip\n"
+        .. "@param name The picture: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings\n"
+        .. "@param props The icon's properties (ui.Props), such as color, tooltip, and label, a short text written small inside it, such as a file's ending on a page\n"
         .. "@return The icon element",
     fn = elements.icon,
   },
