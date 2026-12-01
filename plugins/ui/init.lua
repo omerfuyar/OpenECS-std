@@ -1904,7 +1904,7 @@ function inside.span(span)
     return { text = "", image = span.path }
   end
 
-  ecs.check(span.icon == nil or inside.ICONS[span.icon] == true, ("'%s' is not an icon: eye, eyeClosed, lock or lockOpen."):format(tostring(span.icon)))
+  ecs.check(span.icon == nil or inside.ICONS[span.icon] == true, ("'%s' is not an icon: %s."):format(tostring(span.icon), inside.ICON_NAMES))
   return setmetatable({ text = (span.icon or span.image) and "" or tostring(span.text or "") }, { __index = span })
 end
 
@@ -1985,6 +1985,16 @@ local function choiceElement(elementType, selected, choices, props)
   local onSelect = node.onSelect
   node.choices = choices or {}
   node.value, node.selected, node.onSelect = node.choices[selected], nil, nil
+
+  -- a selector's or tabs' choice is a label: a text, or a list of spans, which a node of its own lays out and draws as a button's, with
+  -- the element's font, size and colour; a dropdown's choices are texts
+  for i, choice in ipairs(node.choices) do
+    if type(choice) == "table" then
+      ecs.check(elementType == "selector", "A dropdown's choices are texts.")
+      node.labels = node.labels or {}
+      node.labels[i] = { spans = elements.text(choice).spans, font = node.font, size = node.size, layout = {} }
+    end
+  end
 
   -- a dropdown's popup calls it after the panel's next show recycled the element, so it keeps the choices, not the element
   local kept = node.choices
@@ -2168,13 +2178,17 @@ function elements.image(path, props)
   return node
 end
 
--- a small picture, a line of text high, in its colour: an eye, open or closed, or a padlock, locked or open; the main chunk is near Lua's
--- 200 locals, so the names stay inside this block
+-- a small picture, a line of text high, in its colour: an eye, open or closed, a padlock, locked or open, a tool's mark, such as move,
+-- or a player's button, such as play; the main chunk is near Lua's 200 locals, so the names stay inside this block
 do
-  inside.ICONS = { eye = true, eyeClosed = true, lock = true, lockOpen = true }
+  inside.ICONS = {
+    eye = true, eyeClosed = true, lock = true, lockOpen = true, move = true, turn = true, scale = true, rect = true, shape = true, play = true,
+    playNode = true, pause = true, step = true, stop = true,
+  }
+  inside.ICON_NAMES = "eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step or stop"
 
   function elements.icon(name, props)
-    ecs.check(inside.ICONS[name] == true, ("'%s' is not an icon: eye, eyeClosed, lock or lockOpen."):format(tostring(name)))
+    ecs.check(inside.ICONS[name] == true, ("'%s' is not an icon: %s."):format(tostring(name), inside.ICON_NAMES))
     local node = element("icon", props)
     node.name = name
     return node
@@ -2224,7 +2238,15 @@ local function choiceWidths(node, font, textSize)
   local widths = {}
 
   for i, choice in ipairs(node.choices) do
-    widths[i] = measureText(font, tostring(choice), textSize) + 2 * size.paddingX
+    local label = node.labels and node.labels[i]
+
+    -- a label of spans is as wide as its line, so a choice of an icon alone is a square with padding beside it
+    if label then
+      label.layout.spanLines = layoutSpans(label, textSize, nil)
+      widths[i] = label.layout.spanLines[1].width + 2 * size.paddingX
+    else
+      widths[i] = measureText(font, tostring(choice), textSize) + 2 * size.paddingX
+    end
   end
 
   return widths
@@ -2804,6 +2826,15 @@ local function arrow(surface, x, y, half, color)
   triangle(surface, x - half, y - half / 2, x + half, y - half / 2, x, y + half / 2, color)
 end
 
+-- draws a choice's label of spans in its rectangle, in the middle and cut at its padding, as a button's label is drawn
+function inside.choiceLabel(node, index, rect, surface, state, color)
+  local label = node.labels[index]
+  local box = label.layout
+  box.x, box.y, box.width, box.height = rect.x, node.layout.y, rect.width, node.layout.height
+  label.color = color
+  inside.clip(surface, rect.x + size.paddingX, box.y, rect.width - 2 * size.paddingX, box.height, inside.label, label, state)
+end
+
 local function paintSelector(node, surface, state, hover)
   local box = node.layout
   local font, textSize = fontOf(node), node.size or fontSize()
@@ -2819,9 +2850,13 @@ local function paintSelector(node, surface, state, hover)
       draw.rounded(surface, rect.x, box.y, rect.width, box.height, size.radius, choice == node.value and "selected" or "buttonHover")
     end
 
-    local shown = ellipsize(font, tostring(choice), textSize, rect.width - 2 * size.paddingX)
-    local width = measureText(font, shown, textSize)
-    draw.text(surface, font, shown, rect.x + (rect.width - width) / 2, textY, textSize, node.color or "text")
+    if node.labels and node.labels[i] then
+      inside.choiceLabel(node, i, rect, surface, state, node.color)
+    else
+      local shown = ellipsize(font, tostring(choice), textSize, rect.width - 2 * size.paddingX)
+      local width = measureText(font, shown, textSize)
+      draw.text(surface, font, shown, rect.x + (rect.width - width) / 2, textY, textSize, node.color or "text")
+    end
   end
 end
 
@@ -2846,8 +2881,14 @@ function inside.tabs()
       draw.fill(surface, rect.x, box.y + box.height - 3, rect.width, 3, "accent")
     end
 
-    local shown = ellipsize(font, tostring(choice), textSize, rect.width - 2 * size.paddingX)
-    draw.text(surface, font, shown, rect.x + size.paddingX, textY, textSize, choice == node.value and (node.color or "text") or "textDim")
+    local color = choice == node.value and (node.color or "text") or "textDim"
+
+    if node.labels and node.labels[i] then
+      inside.choiceLabel(node, i, rect, surface, state, color)
+    else
+      local shown = ellipsize(font, tostring(choice), textSize, rect.width - 2 * size.paddingX)
+      draw.text(surface, font, shown, rect.x + size.paddingX, textY, textSize, color)
+    end
   end
 end
 
@@ -3031,12 +3072,135 @@ do
     end
   end
 
+  -- an arrow's head: a triangle whose tip is at x, y, pointing along dx, dy, as long as length and as wide as twice wide
+  local function head(surface, x, y, dx, dy, length, wide, color)
+    local norm = math.sqrt(dx * dx + dy * dy)
+    dx, dy = dx / norm, dy / norm
+    local bx, by = x - dx * length, y - dy * length
+    triangle(surface, x, y, bx - dy * wide, by + dx * wide, bx + dy * wide, by - dx * wide, color)
+  end
+
+  -- the icons drawn in a square of side s by their names, besides the eyes and the padlocks; at(u, v) is the point at u and v, from 0 to
+  -- 1, across and down the square, and half is half a stroke's thickness
+  local shapes = {}
+
+  -- four arrows out from the middle
+  function shapes.move(surface, at, s, half, color)
+    local midX, midY = at(0.5, 0.5)
+
+    for _, way in ipairs({ { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } }) do
+      local endX, endY = at(0.5 + way[1] * 0.3, 0.5 + way[2] * 0.3)
+      local tipX, tipY = at(0.5 + way[1] * 0.46, 0.5 + way[2] * 0.46)
+      stroke(surface, midX, midY, endX, endY, half, color)
+      head(surface, tipX, tipY, way[1], way[2], s * 0.18, s * 0.15, color)
+    end
+  end
+
+  -- three quarters of a circle, with an arrow's head at its end
+  function shapes.turn(surface, at, s, half, color)
+    local cx, cy = at(0.5, 0.5)
+    local radius, from, to = s * 0.32, 0.3 * math.pi, 1.7 * math.pi
+    curve(surface, function(t)
+      local angle = from + t * (to - from)
+      return cx + math.cos(angle) * radius, cy - math.sin(angle) * radius
+    end, half, color)
+    -- the head points along the circle where the arc ends, going round as the angle grows
+    local endX, endY = cx + math.cos(to) * radius, cy - math.sin(to) * radius
+    local dx, dy = -math.sin(to), -math.cos(to)
+    head(surface, endX + dx * s * 0.16, endY + dy * s * 0.16, dx, dy, s * 0.3, s * 0.2, color)
+  end
+
+  -- a square in the lower left, and an arrow out of its corner, up and right
+  function shapes.scale(surface, at, s, half, color)
+    local x1, y1 = at(0.1, 0.46)
+    draw.outline(surface, x1, y1, s * 0.44, s * 0.44, 2 * half, color)
+    local fromX, fromY = at(0.5, 0.5)
+    local toX, toY = at(0.78, 0.22)
+    stroke(surface, fromX, fromY, toX, toY, half, color)
+    local tipX, tipY = at(0.9, 0.1)
+    head(surface, tipX, tipY, 1, -1, s * 0.26, s * 0.15, color)
+  end
+
+  -- a rectangle, with a handle at each corner
+  function shapes.rect(surface, at, s, half, color)
+    local x1, y1 = at(0.16, 0.24)
+    draw.outline(surface, x1, y1, s * 0.68, s * 0.52, 2 * half, color)
+
+    for _, corner in ipairs({ { 0.16, 0.24 }, { 0.84, 0.24 }, { 0.16, 0.76 }, { 0.84, 0.76 } }) do
+      local cx, cy = at(corner[1], corner[2])
+      draw.fill(surface, cx - s * 0.08, cy - s * 0.08, s * 0.16, s * 0.16, color)
+    end
+  end
+
+  -- a polygon's outline, with a dot at each point
+  function shapes.shape(surface, at, s, half, color)
+    local points = { { 0.18, 0.82 }, { 0.1, 0.38 }, { 0.5, 0.12 }, { 0.9, 0.4 }, { 0.76, 0.84 } }
+
+    for i, point in ipairs(points) do
+      local following = points[i % #points + 1]
+      local x1, y1 = at(point[1], point[2])
+      local x2, y2 = at(following[1], following[2])
+      stroke(surface, x1, y1, x2, y2, half, color)
+    end
+
+    for _, point in ipairs(points) do
+      local cx, cy = at(point[1], point[2])
+      draw.circle(surface, cx, cy, s * 0.1, 0, color)
+    end
+  end
+
+  -- a triangle that points right
+  function shapes.play(surface, at, _, _, color)
+    local x1, y1 = at(0.24, 0.14)
+    local x2, y2 = at(0.24, 0.86)
+    local x3, y3 = at(0.86, 0.5)
+    triangle(surface, x1, y1, x2, y2, x3, y3, color)
+  end
+
+  -- a smaller triangle in the upper left, and a node's box in the lower right
+  function shapes.playNode(surface, at, s, half, color)
+    local x1, y1 = at(0.08, 0.08)
+    local x2, y2 = at(0.08, 0.68)
+    local x3, y3 = at(0.58, 0.38)
+    triangle(surface, x1, y1, x2, y2, x3, y3, color)
+    local bx, by = at(0.5, 0.52)
+    draw.roundedOutline(surface, bx, by, s * 0.42, s * 0.38, s * 0.06, 2 * half, color)
+  end
+
+  -- two bars
+  function shapes.pause(surface, at, s, _, color)
+    for _, left in ipairs({ 0.22, 0.6 }) do
+      local bx, by = at(left, 0.16)
+      draw.fill(surface, bx, by, s * 0.18, s * 0.68, color)
+    end
+  end
+
+  -- a triangle that points right, against a bar: the next frame
+  function shapes.step(surface, at, s, _, color)
+    local x1, y1 = at(0.16, 0.16)
+    local x2, y2 = at(0.16, 0.84)
+    local x3, y3 = at(0.64, 0.5)
+    triangle(surface, x1, y1, x2, y2, x3, y3, color)
+    local bx, by = at(0.68, 0.16)
+    draw.fill(surface, bx, by, s * 0.16, s * 0.68, color)
+  end
+
+  -- a square
+  function shapes.stop(surface, at, s, _, color)
+    local bx, by = at(0.2, 0.2)
+    draw.rounded(surface, bx, by, s * 0.6, s * 0.6, s * 0.06, color)
+  end
+
   -- an icon by its name, in a square of side s whose top left is at x, y
   function draw.icon(surface, name, x, y, s, color)
     local cx, top = x + s / 2, y
     local half = math.max(0.6, s / 16)
 
-    if name == "eye" or name == "eyeClosed" then
+    if shapes[name] then
+      shapes[name](surface, function(u, v)
+        return x + u * s, y + v * s
+      end, s, half, color)
+    elseif name == "eye" or name == "eyeClosed" then
       local cy, across = top + s * 0.5, s * 0.42
 
       if name == "eye" then
@@ -6171,19 +6335,19 @@ ecs.service.register({
     fn = elements.slider,
   },
   selector = {
-    sig = "value<ui.Element>(int selected, value<string[]?> choices, value<ui.ChoiceProps?> props)",
+    sig = "value<ui.Element>(int selected, value<ui.Text[]?> choices, value<ui.ChoiceProps?> props)",
     doc = "One of a few choices, side by side; onSelect gets the number of the clicked one\n"
         .. "@param selected The chosen one's number, from 1; 0 for none\n"
-        .. "@param choices The texts to choose from, from the left; none if nil\n"
+        .. "@param choices The labels to choose from, from the left, each a text or spans with icons, as a button's; none if nil\n"
         .. "@param props The selector's properties (ui.ChoiceProps)\n"
         .. "@return The selector",
     fn = elements.selector,
   },
   tabs = {
-    sig = "value<ui.Element>(int selected, value<string[]?> choices, value<ui.ChoiceProps?> props)",
+    sig = "value<ui.Element>(int selected, value<ui.Text[]?> choices, value<ui.ChoiceProps?> props)",
     doc = "Tabs: headers of the choices, with a line under the chosen one; onSelect gets the number of the clicked one\n"
         .. "@param selected The chosen tab's number, from 1\n"
-        .. "@param choices The tabs' texts, from the left; none if nil\n"
+        .. "@param choices The tabs' labels, from the left, each a text or spans with icons, as a button's; none if nil\n"
         .. "@param props The tabs' properties (ui.ChoiceProps)\n"
         .. "@return The tabs",
     fn = elements.tabs,
@@ -6256,7 +6420,7 @@ ecs.service.register({
   icon = {
     sig = "value<ui.Element>(string name, value<ui.Props?> props)",
     doc = "A small picture, a line of text high and drawn from shapes in its color, the text's colour if missing\n"
-        .. "@param name The picture: eye, eyeClosed, lock or lockOpen\n"
+        .. "@param name The picture: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step or stop\n"
         .. "@param props The icon's properties (ui.Props), such as color and tooltip\n"
         .. "@return The icon element",
     fn = elements.icon,
