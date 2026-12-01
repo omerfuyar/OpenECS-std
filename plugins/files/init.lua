@@ -471,7 +471,7 @@ local function icon(path, dir)
   })
 end
 
--- the tree of the folder's folders, the folder itself at its top; choosing one shows it in the grid
+-- the tree of the folder's folders, the folder itself at its top; a double click on one, or Up and Down, shows it in the grid
 function Files:tree()
   local open = self.open
   local top = folderNodes("", open)
@@ -479,18 +479,24 @@ function Files:tree()
   return ui.tree(nodes, {
     id = "tree", open = open, selected = self.dir == "" and "" or self.dir:sub(1, -2), width = self.treeWidth, grow = 0, stretch = true,
     tooltip = "A right click opens a menu",
+    -- a press chooses nothing, as its click opens or closes the folder; Up and Down choose the folder above or below, and the grid shows it
     onSelect = function(id)
-      if id then
+      if id and not self.pointing then
         self.dir, self.selected = dirOf(id), nil
       end
     end,
-    -- a double click opens or closes a folder
+    -- a click, or Return, opens or closes a folder that holds folders; a double click, a second click within 0.4 seconds, shows the folder
+    -- in the grid and leaves it open
     onActivate = function(id)
       if self.clickedFolder == id then
         self.clickedFolder = nil
-        self.open[id] = not open[id] or nil
+        self:showFolder(dirOf(id))
+        self.open[id] = hasFolders(id) or nil
       else
         self.clickedFolder = id
+        if hasFolders(id) then
+          self.open[id] = not open[id] or nil
+        end
         ecs.timer.start(0.4, false, function()
           if self.clickedFolder == id then
             self.clickedFolder = nil
@@ -741,7 +747,10 @@ function Files:event(event)
     self.panel:redraw()
     return
   end
+  -- a press on the tree's row tells its onSelect that it comes from the pointer, not from Up and Down
+  self.pointing = event.type == "pointerDown"
   ui.event(self.panel, event)
+  self.pointing = nil
 end
 
 function Files:saveState()
