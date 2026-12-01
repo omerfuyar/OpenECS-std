@@ -1,6 +1,6 @@
--- The files panel: the files of one folder, apart from what starts with a dot. It makes folders and files, renames and
--- moves them, and deletes them after asking. The tool that uses it gives the folder, and says with handlers how a file
--- opens, which files it makes, and what a rename and a delete do besides.
+-- The files panel: the files of one folder, apart from what starts with a dot, as a tree of its folders beside a grid of the chosen
+-- folder's folders and files. It makes folders and files, renames and moves them, and deletes them after asking. The tool that uses it
+-- gives the folder, and says with handlers how a file opens, which files it makes, and what a rename and a delete do besides (DESIGN 29).
 
 local ecs = require("ecs")
 local ui = require("ui")
@@ -8,7 +8,7 @@ local fs = require("fs")
 local process = require("process")
 
 local STYLES = ui.styles()
-local STATE_VERSION = 1
+local STATE_VERSION = 2
 
 local folder = "" -- the shown folder, ending with a slash
 local watching = nil -- the watch of the folder, or nil
@@ -98,46 +98,56 @@ local function setFolder(path)
   ecs.event.emit("files.changed")
 end
 
--- The tree's nodes for a folder: folders first, then files, each by name. A folder's children are made only when open
--- names it, or for every folder when open is nil, as a search looks in all of them; a closed folder has no children yet.
-local function nodes(dir, open)
+local function isFolder(path)
+  local info = fs.info(folder .. path)
+  return info ~= nil and info.type == "folder"
+end
+
+-- whether a folder holds a folder that the panel shows
+local function hasFolders(dir)
+  for _, entry in ipairs(entriesOf(dir)) do
+    if entry.type == "folder" then
+      return true
+    end
+  end
+  return false
+end
+
+-- The tree's nodes for a folder: its folders, by name. A folder's children are made only when open names it; a folder without folders
+-- has none, so it shows no arrow.
+local function folderNodes(dir, open)
   local list = {}
   for _, entry in ipairs(entriesOf(dir)) do
-    local path = pathOf(dir, entry.name)
-    local children = nil
     if entry.type == "folder" then
-      children = (open == nil or open[path]) and nodes(path, open) or {}
+      local path = pathOf(dir, entry.name)
+      local children = nil
+      if hasFolders(path) then
+        children = open[path] and folderNodes(path, open) or {}
+      end
+      list[#list + 1] = { id = path, label = entry.name, children = children }
     end
-    list[#list + 1] = { id = path, label = entry.name, children = children }
   end
   return list
 end
 
--- The nodes of a search: the files and folders whose name matches it (ui.matches), and the folders above them, which
--- open adds as open; nil when nothing under a node matches.
-local function found(list, search, open)
-  local kept = {}
-  for _, node in ipairs(list) do
-    local children = node.children and found(node.children, search, open)
-    if children and #children > 0 then
-      open[node.id] = true
-      kept[#kept + 1] = { id = node.id, label = node.label, children = children }
-    elseif ui.matches(search, node.label) then
-      kept[#kept + 1] = { id = node.id, label = node.label, children = node.children and {} or nil }
+-- Every file and folder under a folder whose name matches a search (ui.matches), for the grid's search: each a node of its path and name,
+-- and children when it is a folder.
+local function found(dir, search, out)
+  for _, entry in ipairs(entriesOf(dir)) do
+    local path = pathOf(dir, entry.name)
+    if ui.matches(search, entry.name) then
+      out[#out + 1] = { id = path, label = entry.name, children = entry.type == "folder" and {} or nil }
     end
-  end
-  return kept
-end
-
--- Every file and folder whose name matches a search, under a list of nodes, for the grid's search.
-local function flat(list, search, out)
-  for _, node in ipairs(list) do
-    if ui.matches(search, node.label) then
-      out[#out + 1] = node
+    if entry.type == "folder" then
+      found(path, search, out)
     end
-    flat(node.children or {}, search, out)
   end
   return out
+end
+
+-- a folder's path that ends with a slash, or is empty for the top, from a node's id in the tree, which has no slash at its end
+local function dirOf(id)
+  return id == "" and "" or id .. "/"
 end
 
 -- each panel's state is an object of Files, whose functions are methods
@@ -171,20 +181,39 @@ function Files:reveal(path)
   end
 end
 
-local function isFolder(path)
-  local info = fs.info(folder .. path)
-  return info ~= nil and info.type == "folder"
+-- Shows a folder in the grid, which ends with a slash or is empty for the top, and chooses it in the tree: the folders above it open, and
+-- the tree scrolls to it after the next show.
+function Files:showFolder(dir)
+  self.dir, self.selected = dir, nil
+  self.open[""] = true
+  local above = ""
+  for part in dir:gmatch("([^/]+)/") do
+    if above ~= "" then
+      self.open[above:sub(1, -2)] = true
+    end
+    above ..= part .. "/"
+  end
+  self.revealingFolder = dir == "" and "" or dir:sub(1, -2)
 end
 
--- The folder that a new file goes to: the chosen folder, or the chosen file's.
-function Files:folderOf()
-  local chosen = self.selected
-  if not chosen then
-    return ""
-  elseif isFolder(chosen) then
-    return chosen .. "/"
+-- A rename or a move of a folder takes the grid's folder and the tree's open folders in it along.
+function Files:moved(from, to)
+  local function along(path)
+    if path == from then
+      return to
+    elseif path:sub(1, #from + 1) == from .. "/" then
+      return to .. path:sub(#from + 1)
+    end
+    return path
   end
-  return (chosen:match("^(.*/)[^/]*$") or "")
+  if self.dir ~= "" then
+    self.dir = along(self.dir:sub(1, -2)) .. "/"
+  end
+  local open = {}
+  for path in pairs(self.open) do
+    open[along(path)] = true
+  end
+  self.open = open
 end
 
 function Files:rename(to)
@@ -204,6 +233,7 @@ function Files:rename(to)
     end
     self:say(os.rename(folder .. from, folder .. to))
   end
+  self:moved(from, to)
   self.selected = to
   ecs.event.emit("files.changed")
 end
@@ -290,11 +320,9 @@ function Files:dropFiles(paths, dir)
   end
 end
 
--- The folder that a drop on an entry goes into: a folder itself, when the drop is into it or on its tile, or the entry's folder.
-local function dropFolder(id, into)
-  if not id then
-    return ""
-  elseif into and isFolder(id) then
+-- The folder that a drop on a tile goes into: a folder's own, or the file's folder.
+local function dropFolder(id)
+  if isFolder(id) then
     return id .. "/"
   end
   return id:match("^(.*/)[^/]*$") or ""
@@ -349,17 +377,16 @@ function Files:finish(asking, name)
   ecs.event.emit("files.changed")
 end
 
--- asks for a name in the field above the tree, which gets the keys
+-- asks for a name in the field above the files, which gets the keys
 function Files:ask(asking)
   self.asking, self.message = asking, nil
   ui.edit(self.panel, "name")
   self.panel:redraw()
 end
 
--- the menu of a right click: about the file under it, which the click chose, or beside the files about the folder; New makes a
--- file in the chosen folder, or in the chosen file's
+-- the menu of a right click: about the file or folder under it, id, or beside the files about the folder; New makes a file in the
+-- folder into, which ends with a slash or is empty for the top
 menu = function(state, id, x, y, into)
-  into = into or id and state:folderOf() or ""
   local entries = {
     { label = "New folder", onClick = function() state:ask({ kind = "folder", folder = into, label = "New folder", text = "" }) end },
   }
@@ -372,7 +399,7 @@ menu = function(state, id, x, y, into)
   if id then
     local isDir = isFolder(id)
     entries[#entries + 1] = { line = true }
-    entries[#entries + 1] = { label = "Open", enabled = not isDir and handlers.open ~= nil, onClick = function() handlers.open(id) end }
+    entries[#entries + 1] = { label = "Open", enabled = isDir or handlers.open ~= nil, onClick = function() state:openEntry(id) end }
     entries[#entries + 1] = { label = "Show in file manager", onClick = function() state:reveal(id) end }
     entries[#entries + 1] = { label = "Rename", onClick = function()
       state:ask({ kind = "rename", path = id, label = "Rename", text = id:match("[^/]*$") })
@@ -385,20 +412,21 @@ menu = function(state, id, x, y, into)
   ui.menu(state.panel, x, y, entries)
 end
 
--- a click on a file or folder: a folder opens or closes in the tree, or the grid goes into it, and a second click on a file soon
--- after the first, a double click, opens it with the tool's handler
-function Files:activate(id)
+-- opens a tile: a folder shows in the grid and is chosen in the tree, and a file opens with the tool's handler
+function Files:openEntry(id)
   if isFolder(id) then
-    if self.view == "grid" then
-      self.dir, self.selected = id .. "/", nil
-    else
-      self.open[id] = not self.open[id] or nil
-    end
-  elseif self.clicked == id then
+    self.search = nil
+    self:showFolder(id .. "/")
+  elseif handlers.open then
+    handlers.open(id)
+  end
+end
+
+-- a click on a tile: a second click on it soon after the first, a double click, opens it
+function Files:activate(id)
+  if self.clicked == id then
     self.clicked = nil
-    if handlers.open then
-      handlers.open(id)
-    end
+    self:openEntry(id)
   else
     self.clicked = id
     ecs.timer.start(0.4, false, function()
@@ -409,7 +437,7 @@ function Files:activate(id)
   end
 end
 
--- chooses a file, and shows it with the tool's handler
+-- chooses a tile, and shows a file with the tool's handler
 function Files:choose(id)
   self.selected = id
   if handlers.choose and not isFolder(id) then
@@ -420,6 +448,9 @@ end
 local IMAGES = { png = true, jpg = true, jpeg = true, bmp = true, tga = true, gif = true, svg = true }
 local TILE = 84
 local ICON = 48
+local TREE_WIDTH = 160 -- the tree's width at first, in layout units
+local DIVIDER = 6 -- the divider's width
+local NARROWEST = 60 -- the narrowest that a drag of the divider leaves the tree, and the grid
 
 -- a file's icon in the grid: the tool's, a picture of an image, or a badge of the file's ending, in a colour of its own
 local function icon(path, dir)
@@ -440,14 +471,61 @@ local function icon(path, dir)
   })
 end
 
--- the grid: the path of the shown folder as a row of folders to click, then a tile for each of its files, in rows that wrap
-function Files:grid(children)
+-- the tree of the folder's folders, the folder itself at its top; choosing one shows it in the grid
+function Files:tree()
+  local open = self.open
+  local top = folderNodes("", open)
+  local nodes = { { id = "", label = folder:match("([^/\\]+)[/\\]$") or "/", children = #top > 0 and top or nil } }
+  return ui.tree(nodes, {
+    id = "tree", open = open, selected = self.dir == "" and "" or self.dir:sub(1, -2), width = self.treeWidth, grow = 0, stretch = true,
+    tooltip = "A right click opens a menu",
+    onSelect = function(id)
+      if id then
+        self.dir, self.selected = dirOf(id), nil
+      end
+    end,
+    -- a double click opens or closes a folder
+    onActivate = function(id)
+      if self.clickedFolder == id then
+        self.clickedFolder = nil
+        self.open[id] = not open[id] or nil
+      else
+        self.clickedFolder = id
+        ecs.timer.start(0.4, false, function()
+          if self.clickedFolder == id then
+            self.clickedFolder = nil
+          end
+        end)
+      end
+    end,
+    onToggle = function(id, opened)
+      self.open[id] = opened or nil
+    end,
+    -- a folder dragged out of the tree is a list of paths, as another application's files come; the top stays
+    onDrag = function(id)
+      if id ~= "" then
+        return "file-list", { folder .. id }
+      end
+    end,
+    -- files dropped on a folder go into it, and beside the folders into the top
+    onDragOver = function(id)
+      return id ~= nil and "into" or true
+    end,
+    onDrop = function(id, _, _, value)
+      self:dropFiles(value, id and dirOf(id) or "")
+    end,
+    onMenu = function(id, x, y)
+      menu(self, id ~= "" and id or nil, x, y, id and dirOf(id) or "")
+    end,
+  })
+end
+
+-- the grid: the path of the shown folder as a row of folders to click, then a tile for each of its files, in rows that wrap; a search shows
+-- every file under the folder whose name matches it
+function Files:grid()
   local dir = self.dir
-  if dir ~= "" and not isFolder(dir:sub(1, -2)) then
-    dir, self.dir = "", ""
-  end
   local crumbs = { ui.button(folder:match("([^/\\]+)[/\\]$") or "/", { id = "crumb:", tooltip = "Show this folder", onClick = function()
-    self.dir = ""
+    self:showFolder("")
   end }) }
   local walked = ""
   for part in dir:gmatch("([^/]+)/") do
@@ -455,13 +533,20 @@ function Files:grid(children)
     local at = walked
     crumbs[#crumbs + 1] = ui.text("›", { style = STYLES.note })
     crumbs[#crumbs + 1] = ui.button(part, { id = "crumb:" .. at, tooltip = "Show this folder", onClick = function()
-      self.dir = at
+      self:showFolder(at)
     end })
   end
-  children[#children + 1] = ui.row({ gap = 4, align = "center", wrap = true }, crumbs)
   local tiles = {}
   self.tiles = {}
-  local entries = self.search and flat(nodes(dir:sub(1, -2)), self.search, {}) or nodes(dir:sub(1, -2), {})
+  local entries = {}
+  if self.search then
+    entries = found(dir:sub(1, -2), self.search, {})
+  else
+    for _, entry in ipairs(entriesOf(dir:sub(1, -2))) do
+      local path = pathOf(dir:sub(1, -2), entry.name)
+      entries[#entries + 1] = { id = path, label = entry.name, children = entry.type == "folder" and {} or nil }
+    end
+  end
   for _, entry in ipairs(entries) do
     local id = entry.id
     self.tiles[#self.tiles + 1] = id
@@ -473,23 +558,26 @@ function Files:grid(children)
       end,
       onMenu = function(x, y)
         self:choose(id)
-        menu(self, id, x, y)
+        menu(self, id, x, y, dropFolder(id))
       end,
       onDrop = function(_, value)
-        self:dropFiles(value, entry.children and dropFolder(id, true) or dir)
+        self:dropFiles(value, entry.children and id .. "/" or dir)
       end,
     }, {
       icon(id, entry.children ~= nil),
       ui.text(entry.label, { size = 12, maxLines = 2 }),
     })
   end
-  children[#children + 1] = ui.scroll({ id = "grid", grow = 1, onMenu = function(x, y)
-    menu(self, nil, x, y, dir)
-  end, onDrop = function(_, value)
-    self:dropFiles(value, dir)
-  end }, {
-    #tiles > 0 and ui.row({ gap = 4, wrap = true }, tiles)
-      or ui.text(self.search and "No file's name holds the text." or "The folder is empty.", { style = STYLES.note }),
+  return ui.column({ id = "files", grow = 1, stretch = true, gap = 6, padding = 0 }, {
+    ui.row({ gap = 4, align = "center", wrap = true }, crumbs),
+    ui.scroll({ id = "grid", grow = 1, onMenu = function(x, y)
+      menu(self, nil, x, y, dir)
+    end, onDrop = function(_, value)
+      self:dropFiles(value, dir)
+    end }, {
+      #tiles > 0 and ui.row({ gap = 4, wrap = true }, tiles)
+        or ui.text(self.search and "No file's name holds the text." or "The folder is empty.", { style = STYLES.note }),
+    }),
   })
 end
 
@@ -499,6 +587,10 @@ function Files:draw(surface)
   if folder == "" then
     children[1] = ui.text("No folder is open.", { style = STYLES.note })
   else
+    -- the grid's folder goes up to the nearest that is there, after a delete or a move outside the tool
+    while self.dir ~= "" and not isFolder(self.dir:sub(1, -2)) do
+      self.dir = self.dir:sub(1, -2):match("^(.*/)[^/]*$") or ""
+    end
     -- the name field shows while a menu's New or Rename asks for a name: Return makes the file or renames it
     local asking = self.asking
     if asking then
@@ -519,11 +611,9 @@ function Files:draw(surface)
       children[#children + 1] = ui.text(tostring(self.message), { color = "error", wrap = true })
     end
     children[#children + 1] = ui.row({ gap = 6, align = "center" }, {
-      ui.selector(self.view == "grid" and 2 or 1, { "Tree", "Grid" }, {
-        id = "view", tooltip = "The folder as a tree, or one folder at a time as a grid of icons", onSelect = function(choice)
-          self.view = choice == 2 and "grid" or "tree"
-        end,
-      }),
+      ui.toggle(self.treeShown, { id = "folders", label = "Folders", tooltip = "Show the tree of folders beside the grid", onChange = function(on)
+        self.treeShown = on
+      end }),
       ui.toggle(self.locked, { id = "lock", label = "Lock", tooltip = "Stay where it is when the tool shows another file", onChange = function(on)
         self.locked = on
       end }),
@@ -531,59 +621,41 @@ function Files:draw(surface)
         self.search = text ~= "" and text or nil
       end }),
     })
-  end
-  if folder ~= "" and self.view == "grid" then
-    self:grid(children)
-  elseif folder ~= "" then
-    local shown, open = nil, self.open
-    if self.search then
-      open = {}
-      shown = found(nodes(""), self.search, open)
-    else
-      shown = nodes("", open)
+    -- the tree, the divider that a drag moves, and the grid, side by side
+    local body = {}
+    if self.treeShown then
+      body[1] = self:tree()
+      -- the divider is clickable, so it lights up under the pointer; Files.event takes its drag
+      body[2] = ui.row({ id = "divider", width = DIVIDER, stretch = true, align = "center", hoverBackground = "hover",
+        tooltip = "Drag to change the tree's width", onClick = function() end }, { ui.separator({ id = "dividerLine", vertical = true, stretch = true }) })
     end
-    children[#children + 1] = ui.tree(shown, {
-      id = "tree", open = open, selected = self.selected, grow = 1, tooltip = "A right click opens a menu",
-      onSelect = function(id)
-        self:choose(id)
-      end,
-      -- a file dragged out of the tree is a list of paths, as another application's files come
-      onDrag = function(id)
-        return "file-list", { folder .. id }
-      end,
-      -- files dropped on a folder go into it, and on a file, or beside the files, into its folder
-      onDrop = function(id, where, _, value)
-        self:dropFiles(value, dropFolder(id, where == "into"))
-      end,
-      onActivate = function(id)
-        self:activate(id)
-      end,
-      onToggle = function(id, opened)
-        if not self.search then
-          self.open[id] = opened or nil
-        end
-      end,
-      onMenu = function(id, x, y)
-        menu(self, id, x, y)
-      end,
-    })
+    body[#body + 1] = self:grid()
+    children[#children + 1] = ui.row({ id = "body", grow = 1, stretch = true, gap = 2 }, body)
   end
   ui.show(self.panel, surface, ui.column({ padding = 8, gap = 6 }, children))
-  -- a file that files.reveal showed is scrolled to once the folders above it are laid out open
+  -- a file that files.reveal showed, and a folder that the grid opened, are scrolled to once the folders above them are laid out open
   if self.revealing then
-    local path = self.revealing
+    ui.reveal(self.panel, "grid", "tile:" .. self.revealing)
     self.revealing = nil
-    ui.reveal(self.panel, self.view == "grid" and "grid" or "tree", self.view == "grid" and "tile:" .. path or path)
+  end
+  if self.revealingFolder then
+    if self.treeShown then
+      ui.reveal(self.panel, "tree", self.revealingFolder)
+    end
+    self.revealingFolder = nil
   end
 end
 
 function Files.create(panel, saved, version)
-  local state = setmetatable({ panel = panel, open = {}, view = "tree", dir = "", tiles = {}, locked = false }, Files)
+  local state = setmetatable({ panel = panel, open = { [""] = true }, dir = "", tiles = {}, locked = false, treeShown = true,
+    treeWidth = TREE_WIDTH }, Files)
   if version == STATE_VERSION and type(saved) == "table" then
     state.locked = saved.locked == true
-    state.open = saved.open or {}
-    state.view = saved.view == "grid" and "grid" or "tree"
+    state.open = type(saved.open) == "table" and saved.open or state.open
     state.dir = type(saved.dir) == "string" and saved.dir or ""
+    state.selected = type(saved.selected) == "string" and saved.selected or nil
+    state.treeShown = saved.treeShown ~= false
+    state.treeWidth = tonumber(saved.treeWidth) or TREE_WIDTH
   end
   panels[panel] = state
   -- files from another application, and those that a files panel drags, come as a list of paths
@@ -591,36 +663,90 @@ function Files.create(panel, saved, version)
   return state
 end
 
+-- whether a point of the panel, in surface pixels, is in an element's rectangle
+function Files:within(id, event)
+  local rect = ui.rect(self.panel, id)
+  local scale = self.scale or 1
+  local x, y = event.x / scale, event.y / scale
+  return rect ~= nil and x >= rect.x and y >= rect.y and x < rect.x + rect.width and y < rect.y + rect.height
+end
+
+-- the grid's keys: Left and Right choose the tile before or after the chosen one, Up and Down the one in the row above or below, and
+-- Return opens it; true when it took the key
+function Files:gridKey(key)
+  local tiles = self.tiles
+  if #tiles == 0 then
+    return false
+  end
+  local at = nil
+  for i, id in ipairs(tiles) do
+    at = at or (id == self.selected and i or nil)
+  end
+  if key == "Return" then
+    if at then
+      self:openEntry(tiles[at])
+    end
+    return true
+  end
+  -- a row holds as many tiles as have the first one's top
+  local first, columns = ui.rect(self.panel, "tile:" .. tiles[1]), 0
+  for _, id in ipairs(tiles) do
+    local rect = ui.rect(self.panel, "tile:" .. id)
+    columns += (rect and first and rect.y == first.y) and 1 or 0
+  end
+  local step = ({ Left = -1, Right = 1, Up = -math.max(columns, 1), Down = math.max(columns, 1) })[key]
+  local to = at and math.max(1, math.min(#tiles, at + step)) or 1
+  self:choose(tiles[to])
+  ui.reveal(self.panel, "grid", "tile:" .. tiles[to])
+  return true
+end
+
+local GRID_KEYS = { Left = true, Right = true, Up = true, Down = true, Return = true }
+
 function Files:event(event)
-  -- A file is dragged out of the grid as a list of paths, as the tree drags it.
   if event.type == "pointerDown" then
     self.pressed, self.pressX, self.pressY = nil, event.x, event.y
+    -- a press in the grid gives it the keys, and one elsewhere takes them back
+    self.gridKeys = self:within("grid", event)
+    -- a press on the divider starts a drag of the tree's width
+    if event.button == 1 and self.treeShown and self:within("divider", event) then
+      self.resizing = self.treeWidth
+    end
     -- in the grid, a press chooses the tile under it, which a drag takes
-    if self.view == "grid" and event.button == 1 then
-      local scale = self.scale or 1
+    if event.button == 1 and self.gridKeys then
       for _, id in ipairs(self.tiles) do
-        local rect = ui.rect(self.panel, "tile:" .. id)
-        local x, y = event.x / scale, event.y / scale
-        if rect and x >= rect.x and y >= rect.y and x < rect.x + rect.width and y < rect.y + rect.height then
+        if self:within("tile:" .. id, event) then
           self.pressed = id
           self:choose(id)
           self.panel:redraw()
         end
       end
     end
+  elseif event.type == "pointerMove" and self.resizing then
+    local body = ui.rect(self.panel, "body")
+    local widest = body and body.width - DIVIDER - NARROWEST or math.huge
+    self.treeWidth = math.floor(math.max(NARROWEST, math.min(widest, self.resizing + (event.x - self.pressX) / (self.scale or 1))))
+    self.panel:redraw()
+    return
   elseif event.type == "pointerMove" and self.pressed then
+    -- a file is dragged out of the grid as a list of paths, as another application's files come
     if math.abs(event.x - self.pressX) + math.abs(event.y - self.pressY) > 8 then
       self.panel:startDrag("file-list", { folder .. self.pressed })
       self.pressed = nil
     end
   elseif event.type == "pointerUp" then
-    self.pressed = nil
+    self.pressed, self.resizing = nil, nil
+  elseif event.type == "keyDown" and self.gridKeys and GRID_KEYS[event.key] and not (event.ctrl or event.alt or event.shift or event.super)
+    and not ui.focus(self.panel) and self:gridKey(event.key) then
+    self.panel:redraw()
+    return
   end
   ui.event(self.panel, event)
 end
 
 function Files:saveState()
-  return { open = self.open, view = self.view, dir = self.dir, locked = self.locked, selected = self.selected }
+  return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, treeShown = self.treeShown,
+    treeWidth = self.treeWidth }
 end
 
 function Files:destroy()
@@ -640,21 +766,16 @@ ecs.panel.registerType({
   destroy = Files.destroy,
 })
 
--- Shows a file in each files panel that is not locked: chooses it, without the tool's choose, opens the folders above it in the tree,
--- or shows its folder in the grid, and scrolls to it.
+-- Shows a file in each files panel that is not locked: chooses it in the grid, without the tool's choose, shows its folder there and
+-- chooses that folder in the tree, with the folders above it open, and scrolls to both.
 local function show(path)
   if folder == "" or not fs.info(folder .. path) then
     return
   end
   for panel, state in pairs(panels) do
     if not state.locked then
+      state:showFolder(path:match("^(.*/)[^/]*$") or "")
       state.selected = path
-      local above = ""
-      for part in path:gmatch("([^/]+)/") do
-        above = above == "" and part or (above .. "/" .. part)
-        state.open[above] = true
-      end
-      state.dir = path:match("^(.*/)[^/]*$") or ""
       if state.search and not ui.matches(state.search, path:match("[^/]*$")) then
         state.search = nil
       end
@@ -664,15 +785,25 @@ local function show(path)
   end
 end
 
-ecs.service.register({
-  reveal = { sig = "void(string path)", doc = "Show a file in each files panel that is not locked: choose it, open the folders above it and scroll to it\n@param path The file's path in the folder", fn = show },
-  lock = { sig = "void(handle<ecs.panel> panel)", doc = "Lock a files panel, so it stays where it is when the tool shows another file, or unlock it\n@param panel The files panel", fn = function(panel)
+-- runs a function on a files panel's state, and draws the panel again
+local function withPanel(fn)
+  return function(panel)
     local state = panels[panel]
     if state then
-      state.locked = not state.locked
+      fn(state)
       panel:redraw()
     end
-  end },
+  end
+end
+
+ecs.service.register({
+  reveal = { sig = "void(string path)", doc = "Show a file in each files panel that is not locked: choose it in the grid, show its folder there and in the tree, and scroll to it\n@param path The file's path in the folder", fn = show },
+  lock = { sig = "void(handle<ecs.panel> panel)", doc = "Lock a files panel, so it stays where it is when the tool shows another file, or unlock it\n@param panel The files panel", fn = withPanel(function(state)
+    state.locked = not state.locked
+  end) },
+  toggleTree = { sig = "void(handle<ecs.panel> panel)", doc = "Show or hide a files panel's tree of folders beside its grid\n@param panel The files panel", fn = withPanel(function(state)
+    state.treeShown = not state.treeShown
+  end) },
   setFolder = { sig = "void(string folder)", doc = "Show a folder in the files panels\n@param folder The folder's path, ending with a slash; an empty text shows none", fn = setFolder },
   folder = { sig = "string()", doc = "The shown folder\n@return The folder's path, ending with a slash, or an empty text", fn = function()
     return folder
@@ -680,7 +811,7 @@ ecs.service.register({
   setHandlers = { sig = "void(value handlers)", doc = "Say how files open, which files New makes, and what a rename and a delete do\n@param handlers The handlers (files.Handlers)", fn = function(given)
     handlers = given or {}
   end },
-  selected = { sig = "string(handle<ecs.panel> panel)", doc = "The chosen file of a files panel\n@param panel The files panel\n@return The file's path in the folder, or an empty text", fn = function(panel)
+  selected = { sig = "string(handle<ecs.panel> panel)", doc = "The chosen file or folder in a files panel's grid\n@param panel The files panel\n@return Its path in the folder, or an empty text", fn = function(panel)
     return panels[panel] and panels[panel].selected or ""
   end },
 })

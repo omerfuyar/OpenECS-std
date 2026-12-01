@@ -176,7 +176,8 @@
 ---the text's font.
 ---@class ui.Span
 ---@field text? string Empty for a picture.
----@field icon? string An icon, as ui.icon names it: eye, eyeClosed, lock or lockOpen, in the span's colour.
+---@field icon? string An icon, as ui.icon names it: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step
+---or stop, in the span's colour.
 ---@field image? string The path of an image, which fits a square a line high.
 ---@field bold? boolean
 ---@field italic? boolean
@@ -186,8 +187,8 @@
 ---@field color? ecs.Color The span's colour; the text's if missing, and the accent for a link.
 ---@field link? string Underlined, in the accent; a click gives it to the text's onLink.
 
----A text, or a list of spans, each a text, a table, or an icon or an image element: what a text, a button, a tree's node and mark, and a
----section's title show, such as { ui.icon("lock"), " Locked" }.
+---A text, or a list of spans, each a text, a table, or an icon or an image element: what a text, a button, a tree's node and mark, a
+---section's title, and a selector's and tabs' choices show, such as { ui.icon("lock"), " Locked" }.
 ---@alias ui.Text string|(string|ui.Span|ui.Element)[]
 
 ---@class ui.ButtonProps: ui.Props
@@ -207,6 +208,9 @@
 
 ---A selector, tabs or a dropdown.
 ---@class ui.ChoiceProps: ui.Props
+---@field tooltips? string[] A selector's or tabs' tooltips, one for each choice, which shows over that choice; a missing or empty one is tooltip.
+---@field keys? string|string[] The key combination that does what it does, or a selector's or tabs' list of them, one for each choice, which
+---the choice's tooltip names; a missing or empty one names none.
 ---@field onSelect? fun(choice: integer) Gets the number of the chosen one, from 1.
 ---@field folders? string A dropdown's separator of folders, such as ".": its choices are paths, shown a folder at a time.
 
@@ -255,7 +259,7 @@
 ---@field props? ui.Props The element's props; its callbacks are C functions, onDrag, onDragOver, onDrop and onMenu as tables of caller and token, or none; a column or row with clickable = true is clicked like a button, onActivate = true
 ---and onSort = true ask a list, table or tree for those callbacks, and a field with valid = false refuses Return.
 ---@field value? boolean|number|string The value its function takes first: a text, a label, a state, a number, a path, a section's title or a colour.
----@field choices? string[] A selector's, tabs' or dropdown's choices.
+---@field choices? ui.Text[] A selector's, tabs' or dropdown's choices: a dropdown's are texts, and a selector's and tabs' labels.
 ---@field columns? ui.TableColumn[] A table's columns.
 ---@field rows? ui.TableRow[] A table's rows.
 ---@field nodes? ui.TreeNode[] A tree's nodes.

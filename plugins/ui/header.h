@@ -128,6 +128,8 @@ struct UiProps
     const char *font;              // a font name of draw, such as "ui" or "mono"
     const char *tooltip;           // a text that shows when the pointer rests on it
     const char *keys;              // the key combination that does what it does, such as "Ctrl+S", which its tooltip names
+    const char *const *tooltips;   // a selector's or tabs' tooltips, one for each choice, which shows over that choice; nullptr or "" for tooltip
+    const char *const *choiceKeys; // a selector's or tabs' keys, one for each choice, which the choice's tooltip names, in place of keys; nullptr or "" for none
     UiFlag selectable;             // UI_FALSE for a list's child that is not an item, such as a heading
     UiFlag clickable;              // a column or row that is clicked like a button; UI_CLICKED takes the click
     const char *title;             // a group's title
@@ -145,6 +147,7 @@ struct UiProps
     UiFlag valid;                  // UI_FALSE marks a field's text as wrong, and keeps Return from giving it
     UiFlag alpha;                  // a colour element whose picker has an alpha bar, and gives "#RRGGBBAA"
     const UiSpan *spans;           // a button's or a section's label as spans, in place of its text, which stays its id: UI_LABEL(...)
+    const UiSpan *const *labels;   // a selector's or tabs' choices as labels of spans, one UI_LABEL(...) for each choice, in place of its text; nullptr for a text
     const char *sort;              // the id of the column a table is sorted by
     UiFlag ascending;              // a table's sort arrow points up
     i32 selected;                  // a list's chosen item, from 1; UI_LIST sets it
@@ -813,7 +816,7 @@ static inline void Ui_Text(const char *text, const UiProps *props)
 struct UiSpan
 {
     const char *text;
-    const char *icon;  // an icon in place of the text, as UI_ICON names it: eye, eyeClosed, lock or lockOpen
+    const char *icon;  // an icon in place of the text, as UI_ICON names it: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step or stop
     const char *image; // the path of an image in place of the text, which fits a square a line high
     bool bold;
     bool italic;
@@ -824,11 +827,9 @@ struct UiSpan
     const char *link; // underlined, in the accent; UI_SPANS gives it when it is clicked
 };
 
-/// @brief Sets a table's field to a list of spans, of a count, or until the empty span when the count is SIZE_MAX.
-static inline void Ui_SetSpans(ECSValue *table, const char *name, const UiSpan *spans, usz count)
+/// @brief Adds spans to a list, of a count, or until the empty span when the count is SIZE_MAX.
+static inline void Ui_AddSpans(ECSValue *list, const UiSpan *spans, usz count)
 {
-    ECSValue *list = table == nullptr ? nullptr : Ui_SetTable(table, name);
-
     for (usz i = 0; list != nullptr && i < count && (count != SIZE_MAX || spans[i].text != nullptr || spans[i].icon != nullptr || spans[i].image != nullptr); i++)
     {
         ECSValue *span = nullptr;
@@ -859,6 +860,12 @@ static inline void Ui_SetSpans(ECSValue *table, const char *name, const UiSpan *
             }
         }
     }
+}
+
+/// @brief Sets a table's field to a list of spans, of a count, or until the empty span when the count is SIZE_MAX.
+static inline void Ui_SetSpans(ECSValue *table, const char *name, const UiSpan *spans, usz count)
+{
+    Ui_AddSpans(table == nullptr ? nullptr : Ui_SetTable(table, name), spans, count);
 }
 
 /// @brief Sets a table's field to a label: its spans when there are, or else its text.
@@ -915,7 +922,8 @@ static inline bool Ui_Submitted(const char *id)
 }
 
 /// @brief A selector, tabs or a dropdown: type is "selector", "tabs" or "dropdown". The choices end with nullptr, and selected is the chosen one's
-/// number, from 1; 0 for none.
+/// number, from 1; 0 for none. A selector's or tabs' props may give labels, tooltips and choiceKeys, one for each choice: the labels show in place
+/// of the choices' texts, and the tooltip over a choice shows its own text and keys.
 static inline bool Ui_Choice(const char *type, i32 *selected, const char *const *choices, const UiProps *props)
 {
     const ECSValue *taken = Ui_Take(props->id, "onSelect");
@@ -924,9 +932,37 @@ static inline bool Ui_Choice(const char *type, i32 *selected, const char *const 
     Ui_SetNumber(description, "selected", *selected);
     ECSValue *list = Ui_SetTable(description, "choices");
 
+    // a choice's tooltip and keys are lists as long as the choices, in the props, where an empty text is none
+    ECSValue *described = Ui_NewField(description, "props");
+    ECSValue *tooltips = props->tooltips != nullptr ? Ui_SetTable(described, "tooltips") : nullptr;
+    ECSValue *keys = props->choiceKeys != nullptr ? Ui_SetTable(described, "keys") : nullptr;
+
     for (i32 i = 0; choices[i] != nullptr; i++)
     {
-        Ui_AddString(list, choices[i]);
+        if (tooltips != nullptr)
+        {
+            Ui_AddString(tooltips, props->tooltips[i] != nullptr ? props->tooltips[i] : "");
+        }
+
+        if (keys != nullptr)
+        {
+            Ui_AddString(keys, props->choiceKeys[i] != nullptr ? props->choiceKeys[i] : "");
+        }
+
+        if (props->labels != nullptr && props->labels[i] != nullptr)
+        {
+            ECSValue *label = Ui_AddItem(list);
+
+            if (label != nullptr)
+            {
+                ECSValue_SetTable(label);
+                Ui_AddSpans(label, props->labels[i], SIZE_MAX);
+            }
+        }
+        else
+        {
+            Ui_AddString(list, choices[i]);
+        }
     }
 
     return taken != nullptr;
