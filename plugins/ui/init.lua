@@ -1976,7 +1976,8 @@ function elements.toggle(on, props)
 end
 
 -- a number between min and max, 0 and 1 if missing, which a drag changes; step rounds it
--- onChange gets each value of a drag, and onSubmit the one that its release ends on; Left and Right give theirs to both
+-- onChange gets each value of a drag, with true second, and onSubmit the one that its release ends on; Left and Right give theirs to both,
+-- with false second
 function elements.slider(value, props)
   local node = element("slider", props)
   node.min, node.max = node.min or 0, node.max or 1
@@ -2067,7 +2068,8 @@ local function readNumber(text)
 end
 
 -- a field for a number, kept from min to max if they are given and rounded to step if it is given; onChange gets the number at each edit
--- that is a number or a sum, and onSubmit at Return; Up and Down change it by step, or by 1, and give it to both
+-- that is a number or a sum, and onSubmit at Return; Up and Down change it by step, or by 1, and give it to both. A drag sideways gives
+-- onChange each number with true second, so a tool can show a value that is dragged and wait for the typed one's Return
 function elements.number(value, props)
   local node = elements.field("", props)
   local onChange, onSubmit = node.onChange, node.onSubmit
@@ -2075,11 +2077,11 @@ function elements.number(value, props)
   node.value = snapNumber(node, tonumber(value) or 0)
   node.text = formatNumber(node.value)
 
-  node.onChange = function(text)
+  node.onChange = function(text, dragging)
     local number = readNumber(text)
 
     if number ~= nil and onChange then
-      onChange(snapNumber(node, number))
+      onChange(snapNumber(node, number), dragging == true)
     end
   end
 
@@ -4682,7 +4684,7 @@ local function nudgeSlider(node, forward)
   local value = clamp(node.value + (forward and amount or -amount), node.min, node.max)
 
   if value ~= node.value then
-    call(node.onChange, value)
+    call(node.onChange, value, false)
     call(node.onSubmit, value)
   end
 end
@@ -4822,14 +4824,14 @@ local function handleKeyDown(panel, state, event)
   return true
 end
 
--- sets a slider from the pointer, and calls onChange if its value changes; the drag keeps the value, which the slider shows until the
--- release, also when the panel takes it only at onSubmit
+-- sets a slider from the pointer, and calls onChange if its value changes, with true second as a drag gave it; the drag keeps the value,
+-- which the slider shows until the release, also when the panel takes it only at onSubmit
 local function slide(state, node, x)
   local value = sliderValue(node, x)
 
   if value ~= (state.slid or node.value) then
     state.slid, node.value = value, value
-    call(node.onChange, value)
+    call(node.onChange, value, true)
   end
 end
 
@@ -5155,7 +5157,7 @@ local function handlePointerMove(panel, state, x, y, shift)
 
       if number ~= drag.shown then
         drag.shown = number
-        node.onChange(formatNumber(number))
+        node.onChange(formatNumber(number), true)
         panel:redraw()
       end
     end
@@ -6109,12 +6111,14 @@ local function build(panel, description)
         return false
       end
     elseif id and (asked or not ASKED[callback]) then
-      -- onToggle gets a node's new state second, and onMark a mark's id second and its new state third
+      -- onToggle gets a node's new state second, onChange whether a drag gave the value, and onMark a mark's id second and its new state third
       props[callback] = function(value, second, third)
         local taken = panelState(panel).taken
 
         if callback == "onMark" then
           taken[id .. "\0" .. callback] = { value = value, mark = second, on = third }
+        elseif callback == "onChange" then
+          taken[id .. "\0" .. callback] = { value = value, dragging = second == true }
         else
           taken[id .. "\0" .. callback] = { value = value, open = second }
         end
@@ -6452,7 +6456,7 @@ ecs.service.register({
   },
   slider = {
     sig = "value<ui.Element>(double value, value<ui.SliderProps?> props)",
-    doc = "A number from min to max, which a drag changes, rounded to step; onChange gets each value of a drag, and onSubmit the one its release ends on\n"
+    doc = "A number from min to max, which a drag changes, rounded to step; onChange gets each value of a drag, with true second, and onSubmit the one its release ends on\n"
         .. "@param value The number it shows, kept from min to max\n"
         .. "@param props The slider's properties (ui.SliderProps); min and max are 0 and 1 if missing\n"
         .. "@return The slider",
@@ -6495,7 +6499,7 @@ ecs.service.register({
   },
   number = {
     sig = "value<ui.Element>(double value, value<ui.NumberProps?> props)",
-    doc = "A number that the user types, from min to max, rounded to step; onChange gets it at each edit, and onSubmit at Return; Up and Down give it to both\n"
+    doc = "A number that the user types, from min to max, rounded to step; onChange gets it at each edit, with true second while a drag sideways gives it, and onSubmit at Return; Up and Down give it to both\n"
         .. "@param value The number it shows, kept from min to max and rounded to step; 0 if it is not a number\n"
         .. "@param props The field's properties (ui.NumberProps), which must have an id\n"
         .. "@return The number field",

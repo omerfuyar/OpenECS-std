@@ -287,7 +287,7 @@ jobs:
       - name: Install the Lua language server
         run: |
           mkdir -p "$RUNNER_TEMP/luals"
-          curl -sSL "https://github.com/LuaLS/lua-language-server/releases/download/$LUALS_VERSION/lua-language-server-$LUALS_VERSION-linux-x64.tar.gz" | tar -xz -C "$RUNNER_TEMP/luals"
+          curl -fsSL --retry 3 --retry-all-errors "https://github.com/LuaLS/lua-language-server/releases/download/$LUALS_VERSION/lua-language-server-$LUALS_VERSION-linux-x64.tar.gz" | tar -xz -C "$RUNNER_TEMP/luals"
 
       # the check reads OpenECS's ecs.lua as a library, so it finds code that misuses the ecs module
       - name: Check the Lua files

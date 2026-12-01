@@ -907,11 +907,19 @@ static inline bool Ui_Toggle(bool *on, const UiProps *props)
     return taken != nullptr;
 }
 
-/// @brief A slider or a number field: type is "slider" or "number". A number field's value changes at each edit that is a number.
-static inline bool Ui_Number(const char *type, f64 *value, const UiProps *props)
+/// @brief A slider or a number field: type is "slider" or "number". A number field's value changes at each edit that is a number. dragging, when
+/// it is not nullptr, gets whether a drag gave the change: the slider's, or a number field's sideways, so a tool can show a dragged value and wait
+/// for a typed one's Return.
+static inline bool Ui_Number(const char *type, f64 *value, bool *dragging, const UiProps *props)
 {
     const ECSValue *taken = Ui_Take(props->id, "onChange");
     *value = taken != nullptr ? ECSValue_GetNumber(ECSValue_GetTableField(taken, "value"), *value) : *value;
+
+    if (dragging != nullptr)
+    {
+        *dragging = taken != nullptr && ECSValue_GetBool(ECSValue_GetTableField(taken, "dragging"), false);
+    }
+
     Ui_SetNumber(Ui_Add(type, props), "value", *value);
     return taken != nullptr;
 }
@@ -1317,8 +1325,10 @@ static inline const char *Ui_OpenedNode(const char *id, const UiTreeNode *nodes)
 #define UI_SPANS(spans, count, ...) Ui_Spans((spans), (count), &(UiProps){__VA_ARGS__})
 #define UI_BUTTON(label, ...) Ui_Button((label), &(UiProps){__VA_ARGS__})
 #define UI_TOGGLE(on, ...) Ui_Toggle((on), &(UiProps){__VA_ARGS__})
-#define UI_SLIDER(value, ...) Ui_Number("slider", (value), &(UiProps){__VA_ARGS__})
-#define UI_NUMBER(value, ...) Ui_Number("number", (value), &(UiProps){__VA_ARGS__})
+#define UI_SLIDER(value, ...) Ui_Number("slider", (value), nullptr, &(UiProps){__VA_ARGS__})
+#define UI_NUMBER(value, ...) Ui_Number("number", (value), nullptr, &(UiProps){__VA_ARGS__})
+#define UI_SLIDER_DRAG(value, dragging, ...) Ui_Number("slider", (value), (dragging), &(UiProps){__VA_ARGS__})
+#define UI_NUMBER_DRAG(value, dragging, ...) Ui_Number("number", (value), (dragging), &(UiProps){__VA_ARGS__})
 #define UI_SELECTOR(selected, choices, ...) Ui_Choice("selector", (selected), (choices), &(UiProps){__VA_ARGS__})
 #define UI_TABS(selected, choices, ...) Ui_Choice("tabs", (selected), (choices), &(UiProps){__VA_ARGS__})
 #define UI_DROPDOWN(selected, choices, ...) Ui_Choice("dropdown", (selected), (choices), &(UiProps){__VA_ARGS__})
