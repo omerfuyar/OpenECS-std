@@ -3698,7 +3698,7 @@ local function openDropdown(panel, state, node)
 
   local message
   popup, message = panel:openPopup({
-    anchor = { x = box.x * state.scale, y = box.y * state.scale, width = box.width * state.scale, height = box.height * state.scale },
+    anchor = { x = box.x * state.scale, y = box.y * state.scale, height = box.height * state.scale },
     width = width,
     height = height(),
     draw = function(surface)
@@ -3908,7 +3908,7 @@ local function openMenu(panel, x, y, entries)
   local message
   popup, message = panel:openPopup({
     type = "menu",
-    anchor = { x = x * state.scale, y = y * state.scale, width = 0, height = 0 },
+    anchor = { x = x * state.scale, y = y * state.scale, height = 0 },
     width = width,
     height = height,
     draw = function(surface)
@@ -4105,7 +4105,7 @@ local function openColorPicker(panel, state, node)
 
   local message
   popup, message = panel:openPopup({
-    anchor = { x = box.x * scale, y = box.y * scale, width = box.width * scale, height = box.height * scale },
+    anchor = { x = box.x * scale, y = box.y * scale, height = box.height * scale },
     width = width,
     height = height,
     draw = function(surface)
@@ -4708,7 +4708,7 @@ local function showTooltip(panel, state)
   popup = panel:openPopup({
     type = "tooltip",
     -- the anchor runs from 6 above the pointer to 18 below it, and starts 12 right of it
-    anchor = { x = (pointerX + 12) * scale, y = (pointerY - 6) * scale, width = 0, height = 24 * scale },
+    anchor = { x = (pointerX + 12) * scale, y = (pointerY - 6) * scale, height = 24 * scale },
     width = boxWidth,
     height = boxHeight,
     draw = function(surface)
