@@ -206,7 +206,7 @@
 ---@field min? number 0 if missing.
 ---@field max? number 1 if missing.
 ---@field step? number Rounds the value.
----@field onChange? fun(value: number) Gets each value of a drag, and of Left and Right.
+---@field onChange? fun(value: number, dragging: boolean) Gets each value of a drag, with dragging true, and of Left and Right, with it false.
 ---@field onSubmit? fun(value: number) Gets the value that a drag's release ends on, and each of Left and Right.
 
 ---A selector, tabs or a dropdown.
@@ -230,7 +230,7 @@
 ---@field min? number
 ---@field max? number
 ---@field step? number
----@field onChange? fun(value: number) Gets the number at each edit that is one.
+---@field onChange? fun(value: number, dragging: boolean) Gets the number at each edit that is one, with dragging true while a drag sideways gives it.
 ---@field onSubmit? fun(value: number) Gets the number when Return is pressed.
 
 ---@class ui.KeyProps: ui.Props
