@@ -425,18 +425,14 @@ function Files:openEntry(id)
   end
 end
 
--- a click on a tile: a second click on it soon after the first, a double click, opens it
-function Files:activate(id)
-  if self.clicked == id then
+-- a click on a tile: a second click on it, whose press is the second of a row of quick presses as the system counts them, a double click,
+-- opens it, as in ui's lists (5)
+function Files:activate(id, clicks)
+  if clicks >= 2 and self.clicked == id then
     self.clicked = nil
     self:openEntry(id)
   else
     self.clicked = id
-    ecs.timer.start(0.4, false, function()
-      if self.clicked == id then
-        self.clicked = nil
-      end
-    end)
   end
 end
 
@@ -555,8 +551,8 @@ function Files:grid()
     tiles[#tiles + 1] = ui.column({
       id = "tile:" .. id, width = TILE, padding = 4, gap = 4, align = "center", tooltip = id,
       background = self.selected == id and "selected" or nil, hoverBackground = "tab",
-      onClick = function()
-        self:activate(id)
+      onClick = function(clicks)
+        self:activate(id, clicks)
       end,
       onMenu = function(x, y)
         self:choose(id)

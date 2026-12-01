@@ -683,6 +683,7 @@ static inline bool Ui_Event(Ui *ui, ECSPanel panel, const ECSPanelEvent *event)
     case ECSPanelEventType_PointerDown:
     case ECSPanelEventType_PointerUp:
         Ui_SetNumber(table, "button", event->pointer.button);
+        Ui_SetNumber(table, "clicks", event->pointer.clicks);
         [[fallthrough]];
     case ECSPanelEventType_PointerMove:
         Ui_SetNumber(table, "x", event->pointer.x);
@@ -1117,6 +1118,13 @@ static inline i32 Ui_Activated(const char *id)
     return (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(id, "onActivate"), "value"), 0);
 }
 
+/// @brief The click on the clickable column or row with an id since the last draw: its press's place in a row of quick presses, 2 for a double
+/// click and 1 for a key, or 0 if it was not clicked.
+static inline i32 Ui_Clicks(const char *id)
+{
+    return (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(id, "onClick"), "value"), 0);
+}
+
 /// @brief The item of a list or the row of a table that was opened, with a double click or Return, from 1, or 0 if none was. Its props need onOpen = true.
 static inline i32 Ui_Opened(const char *id)
 {
@@ -1349,6 +1357,10 @@ static inline const char *Ui_OpenedNode(const char *id, const UiTreeNode *nodes)
 
 /// @brief Whether the clickable column or row with an id was clicked since the last draw.
 #define UI_CLICKED(id) (Ui_Take((id), "onClick") != nullptr)
+
+/// @brief The click on the clickable column or row with an id since the last draw: its press's place in a row of quick presses, as the
+/// system counts them, 2 for a double click and 1 for a key, or 0 if it was not clicked. It takes the click, as UI_CLICKED does.
+#define UI_CLICKS(id) Ui_Clicks(id)
 
 /// @brief The item of the list with an id that was activated since the last draw, from 1, or 0.
 #define UI_ACTIVATED(id) Ui_Activated(id)

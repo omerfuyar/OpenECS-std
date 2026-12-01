@@ -4514,8 +4514,9 @@ local function startEditing(panel, state, node)
   end
 end
 
--- does what a click on an element does; x and y are where, for a selector and a text's links, and nil for a key
-local function activate(panel, state, node, x, y)
+-- does what a click on an element does; x and y are where, for a selector and a text's links, and nil for a key, and clicks is the press's
+-- place in a row of quick presses, which a clickable element's onClick gets: 2 for a double click, and 1 for a key
+local function activate(panel, state, node, x, y, clicks)
   if node.type == "text" then
     -- a key gives the link that Tab stopped at
     local span = not x and linkSpans(node)[state.keyLink or 1]
@@ -4525,7 +4526,7 @@ local function activate(panel, state, node, x, y)
       call(node.onLink, link)
     end
   elseif node.type == "button" or CONTAINERS[node.type] then
-    call(node.onClick)
+    call(node.onClick, clicks or 1)
   elseif node.type == "toggle" then
     call(node.onChange, not node.on)
   elseif node.type == "selector" then
@@ -4878,7 +4879,7 @@ local function activateItem(list)
     list.onActivate(list.selected)
     return true
   elseif item and item.onClick then
-    item.onClick()
+    item.onClick(1)
     return true
   end
 
@@ -4985,9 +4986,9 @@ function inside.foldWithKey(list, right)
   return true
 end
 
--- a click on a list's item itself, not on a part of it such as a tree's arrow or mark: a second one on the same item within DOUBLE_CLICK
--- seconds, a double click, gives the item to the list's onOpen, as Return does (5)
-function inside.openOnSecondClick(state, node)
+-- a click on a list's item itself, not on a part of it such as a tree's arrow or mark: a second one on the same item, whose press is the second
+-- of a row of quick presses as the system counts them (clicks), a double click, gives the item to the list's onOpen, as Return does (5)
+function inside.openOnSecondClick(state, node, clicks)
   local list = node.list
 
   if not (list and list.onOpen and node.itemIndex) then
@@ -4996,23 +4997,14 @@ function inside.openOnSecondClick(state, node)
 
   local last = state.lastClick
 
-  if last and last.list == list.id and last.index == node.itemIndex then
+  if (clicks or 1) >= 2 and last and last.list == list.id and last.index == node.itemIndex then
     state.lastClick = nil
     list.onOpen(node.itemIndex)
     return
   end
 
-  local click = { list = list.id, index = node.itemIndex }
-  state.lastClick = click
-  ecs.timer.start(inside.DOUBLE_CLICK, false, function()
-    if state.lastClick == click then
-      state.lastClick = nil
-    end
-  end)
+  state.lastClick = { list = list.id, index = node.itemIndex }
 end
-
--- the seconds within which a second click on an item is a double click
-inside.DOUBLE_CLICK = 0.4
 
 -- the text and the keys of an element's tooltip, or of its choice's: a selector's or tabs' tooltips and keys may be lists, one for each
 -- choice, and a choice's missing or empty text is the element's tooltip
@@ -5387,6 +5379,9 @@ local function handlePointerDown(panel, state, event, x, y)
   local root = state.root
   -- a press with Ctrl, Shift or Alt changes the choice, so its click is no part of a double click
   state.pressModified = event.ctrl or event.shift or event.alt
+  -- the press's place in a row of quick presses, as the system counts them, which makes a double click: not a timer of ui's own, so a test's
+  -- clicks count alike on a slow computer
+  state.pressClicks = event.clicks or 1
   local scroll = find(root, x, y, scrollable)
 
   if scroll and x >= scroll.layout.x + scroll.layout.width - size.scrollbarWidth then
@@ -5470,12 +5465,12 @@ local function handlePointerUp(panel, state, x, y)
   end
 
   if pressed and node and node.id == pressed.id and node.type == pressed.type and not TAKES_TYPING[node.type] and node.type ~= "slider" then
-    activate(panel, state, node, x, y)
+    activate(panel, state, node, x, y, state.pressClicks)
 
     if state.pressModified then
       state.lastClick = nil
     else
-      inside.openOnSecondClick(state, node)
+      inside.openOnSecondClick(state, node, state.pressClicks)
     end
   end
 
