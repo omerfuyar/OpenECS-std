@@ -141,6 +141,7 @@ struct UiProps
     const char *label;             // a toggle's label
     const char *placeholder;       // the text an empty field shows, dimmed, until it is typed in
     const char *look;              // a toggle's look: "check" or "switch"
+    const char *anchor;            // a list's edge that keeps it there, "start" or "end", as new items come; elsewhere the item at its top stays in place
     f64 min;                       // a slider's or number's least value; min and max count when they differ
     f64 max;                       // a slider's or number's greatest value
     f64 step;                      // what a slider's or number's value is rounded to
@@ -382,6 +383,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetString(table, "label", props->label);
     Ui_SetString(table, "placeholder", props->placeholder);
     Ui_SetString(table, "look", props->look);
+    Ui_SetString(table, "anchor", props->anchor);
     Ui_SetString(table, "sort", props->sort);
     Ui_SetString(table, "dialog", props->dialog);
     Ui_SetString(table, "pattern", props->pattern);

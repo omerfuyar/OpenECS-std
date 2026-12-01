@@ -3,7 +3,8 @@
 -- console.editor, which opens the file there in the user's code editor. An entry equal to the one before it stacks on it.
 -- Each entry has a source, such as what a tool's program prints or a plugin whose log line it is: the core's event ecs.logged
 -- brings every line of the log. Each panel's Show dropdown shows the entries from a level up, from the setting console.show at
--- first, and its checkboxes some sources only. A console that is not shown counts the entries it would show in a badge after its title.
+-- first, and its checkboxes some sources only. Its Sort dropdown orders them, from the setting console.sort at first: the newest first,
+-- the oldest first, by level or by source. A console that is not shown counts the entries it would show in a badge after its title.
 
 local ecs = require("ecs")
 local ui = require("ui")
@@ -16,6 +17,10 @@ local LEVELS = { "error", "warn", "info", "debug" }
 local NAMES = { "Error", "Warning", "Info", "Debug" }
 local RANKS = { error = 1, warn = 2, info = 3, debug = 4 }
 local COLORS = { debug = "textDim", warn = "warning", error = "error" }
+-- the orders that the Sort dropdown offers; the list keeps the edge where new entries come, so they show while it is there
+local SORTS = { "newest", "oldest", "level", "source" }
+local SORT_NAMES = { "Newest first", "Oldest first", "Level", "Source" }
+local SORT_RANKS = { newest = 1, oldest = 2, level = 3, source = 4 }
 -- the colour of a console's badge, by the worst level of the entries it counts; info's and debug's is the text colour
 local BADGE_COLORS = { warn = "warning", error = "error" }
 
@@ -25,6 +30,7 @@ local BADGE_COLORS = { warn = "warning", error = "error" }
 ---@field source string where it comes from: what the plugin that added it says, such as "game", or the plugin whose log line it is
 ---@field time string when it was added last, as hours, minutes and seconds
 ---@field count integer how many times it was added in a row
+---@field serial integer its place among every entry added, which orders it and names its box
 ---@field file string? the first file that it names
 ---@field line integer? the line of that file
 ---@field links console.Link[]? more links, which the plugin that added it gives
@@ -54,12 +60,19 @@ ecs.setting.declare({
   default = "Warning",
 })
 
+ecs.setting.declare({
+  name = "sort",
+  type = "choice",
+  description = "The order that a new console's Sort dropdown shows the entries in; a console keeps its own choice",
+  choices = SORT_NAMES,
+  default = "Newest first",
+})
+
 local warned = false -- the user was told that the code editor did not start
 local add
 
 local function redraw()
-  for panel, state in pairs(panels) do
-    state.follow = true
+  for panel in pairs(panels) do
     panel:redraw()
   end
 end
@@ -181,7 +194,7 @@ function add(text, level, links, source, time)
     last.links = links or last.links
   else
     local file, number = text:match("([%w_%-./\\]+%.%a+):(%d+)")
-    entries[#entries + 1] = { text = text, level = level, source = source, time = time, count = 1, file = file, line = tonumber(number), links = links }
+    entries[#entries + 1] = { text = text, level = level, source = source, time = time, count = 1, file = file, line = tonumber(number), links = links, serial = added + 1 }
   end
   added += 1
   countUnseen(level, source)
@@ -214,9 +227,9 @@ local function linksOf(entry)
 end
 
 -- An entry's box: its time, the place it names as a link, and its count, above its text, framed in its level's colour.
-local function entryBox(i, entry, chosen)
+local function entryBox(entry, chosen)
   local color = COLORS[entry.level]
-  return ui.column({ id = "entry" .. i, padding = 4, gap = 2, background = chosen and "selected" or "tabRow", border = color or "frame" }, {
+  return ui.column({ id = "entry" .. entry.serial, padding = 4, gap = 2, background = chosen and "selected" or "tabRow", border = color or "frame" }, {
     ui.row({ gap = 8 }, {
       ui.text(entry.time, { style = STYLES.note }),
       ui.text(entry.source, { style = STYLES.note, tooltip = "Where it comes from" }),
@@ -266,14 +279,22 @@ end
 
 -- a new panel shows from the level of the setting console.show, and a restored one from its own
 function Console.create(panel, saved)
-  local state = setmetatable({ panel = panel, follow = true, show = "warn", hiddenSources = {}, visible = false, unseen = 0 }, Console)
+  local state = setmetatable({ panel = panel, follow = true, show = "warn", sort = "newest", hiddenSources = {}, visible = false, unseen = 0 }, Console)
   for i, name in ipairs(NAMES) do
     if ecs.setting.get("console.show") == name then
       state.show = LEVELS[i]
     end
   end
+  for i, name in ipairs(SORT_NAMES) do
+    if ecs.setting.get("console.sort") == name then
+      state.sort = SORTS[i]
+    end
+  end
   if type(saved) == "table" and RANKS[saved.show] then
     state.show = saved.show
+  end
+  if type(saved) == "table" and SORT_RANKS[saved.sort] then
+    state.sort = saved.sort
   end
   if type(saved) == "table" and type(saved.hiddenSources) == "table" then
     state.hiddenSources = saved.hiddenSources
@@ -282,12 +303,12 @@ function Console.create(panel, saved)
   return state
 end
 
--- the entries that the panel's Show dropdown, checkboxes and search show, with their numbers, how many each level has, and the sources
+-- the entries that the panel's Show dropdown, checkboxes and search show in the order of its Sort, how many each level has, and the sources
 -- in order of their first entry, with how many each has of the level shown; they are kept until an entry is added, the entries are cleared, or the
 -- search, the level or a checkbox changes, as a draw that only a hover asks for filters the same entries
 function Console:filter()
   local rank = RANKS[self.show]
-  local key = self.show .. "\0" .. (self.search or "")
+  local key = self.show .. "\0" .. self.sort .. "\0" .. (self.search or "")
   for source in pairs(self.hiddenSources) do
     key = key .. "\0" .. source
   end
@@ -297,10 +318,10 @@ function Console:filter()
     return kept
   end
 
-  kept = { entries = entries, added = added, key = key, shown = {}, numbers = {}, places = {}, counts = { debug = 0, info = 0, warn = 0, error = 0 }, sources = {}, bySource = {} }
+  kept = { entries = entries, added = added, key = key, shown = {}, places = {}, bySerial = {}, counts = { debug = 0, info = 0, warn = 0, error = 0 }, sources = {}, bySource = {} }
   local shown, counts, sources, bySource = kept.shown, kept.counts, kept.sources, kept.bySource
 
-  for i, entry in ipairs(entries) do
+  for _, entry in ipairs(entries) do
     counts[entry.level] = (counts[entry.level] or 0) + entry.count
     if not bySource[entry.source] then
       sources[#sources + 1], bySource[entry.source] = entry.source, 0
@@ -308,9 +329,24 @@ function Console:filter()
     -- a source counts the entries of the level shown and the levels above, as Show shows them
     bySource[entry.source] += RANKS[entry.level] <= rank and entry.count or 0
     if RANKS[entry.level] <= rank and not self.hiddenSources[entry.source] and ui.matches(self.search or "", entry.text) then
-      shown[#shown + 1], kept.numbers[#shown + 1] = entry, i
-      kept.places[entry] = #shown
+      shown[#shown + 1] = entry
     end
+  end
+
+  -- the Sort dropdown's order: by arrival, either way, or by level, the worst first, or by source, A to Z, each the newest first
+  local sort = self.sort
+  if sort ~= "oldest" then
+    table.sort(shown, function(a, b)
+      if sort == "level" and a.level ~= b.level then
+        return RANKS[a.level] < RANKS[b.level]
+      elseif sort == "source" and a.source ~= b.source then
+        return a.source < b.source
+      end
+      return a.serial > b.serial
+    end)
+  end
+  for place, entry in ipairs(shown) do
+    kept.places[entry], kept.bySerial[entry.serial] = place, entry
   end
 
   self.filtered = kept
@@ -319,12 +355,18 @@ end
 
 function Console:draw(surface)
   local filtered = self:filter()
-  local counts, shown, numbers = filtered.counts, filtered.shown, filtered.numbers
+  local counts, shown = filtered.counts, filtered.shown
   local items, selected = {}, self.chosen and filtered.places[self.chosen]
-  -- a long console builds only the entries in view
+  -- the entry being read stays in place as entries come before it: ui learns its place now, and a long console builds only the
+  -- entries in view, around it
+  local anchored = ui.anchored(self.panel, "entries")
+  local reading = anchored and filtered.bySerial[tonumber(anchored:match("^entry(%d+)$"))]
+  if reading then
+    ui.anchorMoved(self.panel, "entries", filtered.places[reading])
+  end
   local first, last = ui.range(self.panel, "entries", #shown)
   for index = first, last do
-    items[#items + 1] = entryBox(numbers[index], shown[index], shown[index] == self.chosen)
+    items[#items + 1] = entryBox(shown[index], shown[index] == self.chosen)
   end
   self.shown, self.built = #shown, #items
   if #shown == 0 then
@@ -346,6 +388,13 @@ function Console:draw(surface)
   header[#header + 1] = ui.dropdown(RANKS[self.show], choices, {
     id = "show", width = 200, tooltip = "Show the entries of this level and the levels above it: Error shows errors, Warning warnings and errors, Info info too, and Debug every entry", onSelect = function(choice)
       self.show = LEVELS[choice]
+    end,
+  })
+  -- the Sort dropdown orders the entries; a change shows the edge where new ones come
+  header[#header + 1] = ui.text("Sort", { style = STYLES.note })
+  header[#header + 1] = ui.dropdown(SORT_RANKS[self.sort], SORT_NAMES, {
+    id = "sort", width = 130, tooltip = "The order of the entries: the newest first, the oldest first, the errors first, or by where they come from, each the newest first", onSelect = function(choice)
+      self.sort, self.follow = SORTS[choice], true
     end,
   })
   header[#header + 1] = ui.button("Clear", { id = "clear", tooltip = "Take out every entry", onClick = function()
@@ -371,7 +420,8 @@ function Console:draw(surface)
     ui.row({ style = STYLES.bar, gap = 8, align = "center", wrap = true }, sources),
     -- a click chooses an entry, a double click or Return goes to what it is about, as in every list (OpenECS-std DESIGN 5), and a right
     -- click opens its menu
-    ui.list({ id = "entries", padding = 8, gap = 4, grow = 1, count = #shown, first = first, selected = selected, onSelect = function(index)
+    -- the list stays at the edge where new entries come while it is there, and elsewhere keeps the entry at its top in place
+    ui.list({ id = "entries", padding = 8, gap = 4, grow = 1, anchor = self.sort == "oldest" and "end" or "start", count = #shown, first = first, selected = selected, onSelect = function(index)
       self.chosen = shown[index]
     end, onOpen = function(index)
       if shown[index] then
@@ -383,9 +433,10 @@ function Console:draw(surface)
       end
     end }, items),
   }))
+  -- a new console, and a change of Sort, show that edge
   if self.follow and #shown > 0 then
     self.follow = false
-    ui.revealItem(self.panel, "entries", #shown)
+    ui.revealItem(self.panel, "entries", self.sort == "oldest" and #shown or 1)
   end
 end
 
@@ -399,11 +450,16 @@ function Console:event(event)
   ui.event(self.panel, event)
 end
 
--- the level it shows from, the sources it hides, and how many entries show and are built, and each source's count, which a test reads
+-- the level it shows from, its order, the sources it hides, how many entries show and are built, each source's count, the first ten
+-- entries' texts, and where the bar's dropdowns and Clear are, which a test reads
 function Console:saveState()
   local filtered = self:filter()
-  return { show = self.show, hiddenSources = self.hiddenSources, shown = self.shown, built = self.built, chosen = self.chosen and self.chosen.text or nil,
-    sources = filtered.bySource }
+  local order = {}
+  for i = 1, math.min(10, #filtered.shown) do
+    order[i] = filtered.shown[i].text
+  end
+  return { show = self.show, sort = self.sort, hiddenSources = self.hiddenSources, shown = self.shown, built = self.built, chosen = self.chosen and self.chosen.text or nil,
+    sources = filtered.bySource, order = order, rects = { show = ui.rect(self.panel, "show"), sort = ui.rect(self.panel, "sort"), clear = ui.rect(self.panel, "clear") } }
 end
 
 function Console:destroy()
