@@ -67,7 +67,8 @@
 
 ---A column or a row: with onClick, it is clicked like a button.
 ---@class ui.ContainerProps: ui.Props
----@field onClick? fun()
+---@field onClick? fun(clicks: integer) Gets the press's place in a row of quick presses, as the system counts them: 2 for a double click, and 1
+---for a key.
 ---@field wrap? boolean A row in a column puts the children that do not fit the rest of a line on the next line.
 
 ---A scroll element; it needs an id, which keeps its offset.
@@ -196,7 +197,7 @@
 ---@alias ui.Text string|(string|ui.Span|ui.Element)[]
 
 ---@class ui.ButtonProps: ui.Props
----@field onClick? fun()
+---@field onClick? fun(clicks: integer) Gets the press's place in a row of quick presses, as a column's onClick does.
 
 ---@class ui.ToggleProps: ui.Props
 ---@field label? string
