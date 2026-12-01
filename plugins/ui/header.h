@@ -153,7 +153,8 @@ struct UiProps
     i32 selected;                  // a list's chosen item, from 1; UI_LIST sets it
     i32 count;                     // a long list's number of items, when it describes only the items that ui's range gives
     i32 first;                     // the number of a long list's first described item, from 1, as ui's range gives it
-    bool onActivate;               // a list, table or tree whose items are activated, with a click or Return; UI_ACTIVATED takes the item
+    bool onActivate;               // a list, table or tree whose items are activated, with a click, or Return without onOpen; UI_ACTIVATED takes the item
+    bool onOpen;                   // a list, table or tree whose items are opened, with a double click or Return; UI_OPENED takes the item
     bool onSort;                   // a table whose titles are clicked to sort; UI_SORTED takes the column
     const char *dialog;            // a path's file dialog: "openFile", "saveFile" or "openFolder"
     const char *pattern;           // the extensions a path's file dialog shows, such as "ttf;otf"
@@ -418,7 +419,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"clickable", props->clickable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"ascending", props->ascending}, {"onActivate", props->onActivate ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"clickable", props->clickable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"ascending", props->ascending}, {"onActivate", props->onActivate ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
@@ -1106,6 +1107,12 @@ static inline i32 Ui_Activated(const char *id)
     return (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(id, "onActivate"), "value"), 0);
 }
 
+/// @brief The item of a list or the row of a table that was opened, with a double click or Return, from 1, or 0 if none was. Its props need onOpen = true.
+static inline i32 Ui_Opened(const char *id)
+{
+    return (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(id, "onOpen"), "value"), 0);
+}
+
 /// @brief A table: its columns, which end with one whose id is nullptr, and its rows' cells, a text for each column, row after row. The chosen row,
 /// from 1, is in selected; 0 for none. The props' sort and ascending show the arrow of the column the rows are sorted by; the plugin sorts the rows.
 static inline void Ui_Table(i32 *selected, const UiColumn *columns, const char *const *cells, usz rowCount, const UiProps *props)
@@ -1278,6 +1285,14 @@ static inline const char *Ui_ActivatedNode(const char *id, const UiTreeNode *nod
     return node != nullptr ? node->id : nullptr;
 }
 
+/// @brief The id of the node of the tree with an id that was opened, with a double click or Return, one of the nodes' own, or nullptr if none was.
+/// The tree's props need onOpen = true.
+static inline const char *Ui_OpenedNode(const char *id, const UiTreeNode *nodes)
+{
+    const UiTreeNode *node = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(Ui_Take(id, "onOpen"), "value"), nullptr));
+    return node != nullptr ? node->id : nullptr;
+}
+
 #pragma endregion Elements
 
 #define UI__JOIN2(first, second) first##second
@@ -1328,6 +1343,12 @@ static inline const char *Ui_ActivatedNode(const char *id, const UiTreeNode *nod
 
 /// @brief The id of the node of the tree with an id that was activated since the last draw, or nullptr.
 #define UI_ACTIVATED_NODE(id, nodes) Ui_ActivatedNode((id), (nodes))
+
+/// @brief The item of the list with an id that was opened since the last draw, with a double click or Return, from 1, or 0.
+#define UI_OPENED(id) Ui_Opened(id)
+
+/// @brief The id of the node of the tree with an id that was opened since the last draw, or nullptr.
+#define UI_OPENED_NODE(id, nodes) Ui_OpenedNode((id), (nodes))
 
 /// @brief Whether Return was pressed in the number field with an id, or a drag of the slider with an id ended, since the last draw.
 #define UI_SUBMITTED(id) Ui_Submitted(id)

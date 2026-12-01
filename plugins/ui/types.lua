@@ -80,6 +80,7 @@
 ---@field first? integer The number of a long list's first child, from 1, as ui.range gives it.
 ---@field onSelect? fun(item: integer, how: "toggle"|"range"|nil, between: integer[]?) A press on an item gives its number; with Ctrl, how is "toggle", and with Shift "range", with the numbers from the first chosen item to it.
 ---@field onActivate? fun(item: integer) A click on an item gives its number.
+---@field onOpen? fun(item: integer) A double click on an item, or Return, gives its number.
 ---@field onMenu? fun(item: integer?, x: number, y: number) A right click gives the item under it, which a right press chose if it was not, or nil beside the items, and the place.
 ---@field onDrag? fun(item: integer): string?, any A press on an item and a move of the drag threshold give the item; the type and the value that it gives are dragged as the core's data, and nil drags nothing.
 ---@field onDrop? fun(item: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) Data dropped on an item gives it, and whether it landed on its upper or lower half, or the place that onDragOver gave; nil and nil beside the items.
@@ -112,6 +113,7 @@
 ---@field selected? integer|integer[] The chosen row's number, from 1, or a list of the chosen ones' numbers.
 ---@field onSelect? fun(row: integer, how: "toggle"|"range"|nil, between: integer[]?) As a list's.
 ---@field onActivate? fun(row: integer)
+---@field onOpen? fun(row: integer) A double click on a row, or Return, gives its number.
 ---@field onMenu? fun(row: integer?, x: number, y: number)
 ---@field onDrag? fun(row: integer): string?, any As a list's.
 ---@field onDrop? fun(row: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) As a list's.
@@ -142,6 +144,7 @@
 ---@field selected? any The chosen node's id, or a list of the chosen ones' ids, each highlighted; Up and Down move from the first.
 ---@field onSelect? fun(id: any, how: "toggle"|"range"|nil, between: any[]?) As a list's, with ids; between holds the shown nodes from the first chosen one to it.
 ---@field onActivate? fun(id: any)
+---@field onOpen? fun(id: any) A double click on a node, or Return, gives its id.
 ---@field onMenu? fun(id: any, x: number, y: number) A right click gives the node's id, or nil beside the nodes, and the place.
 ---@field onDrag? fun(id: any): string?, any As a list's, with the node's id.
 ---@field onDrop? fun(id: any, where: "before"|"into"|"after"|nil, dataType: string, value: any) Data dropped on a node gives its id, and where it landed: before it on its upper quarter, after it on its lower quarter, and into it between, or the place that onDragOver gave; nil and nil beside the nodes.
@@ -257,7 +260,7 @@
 ---@class ui.Description
 ---@field type string The element's type, which names its function, such as "column" or "button".
 ---@field props? ui.Props The element's props; its callbacks are C functions, onDrag, onDragOver, onDrop and onMenu as tables of caller and token, or none; a column or row with clickable = true is clicked like a button, onActivate = true
----and onSort = true ask a list, table or tree for those callbacks, and a field with valid = false refuses Return.
+---, onOpen = true and onSort = true ask a list, table or tree for those callbacks, and a field with valid = false refuses Return.
 ---@field value? boolean|number|string The value its function takes first: a text, a label, a state, a number, a path, a section's title or a colour.
 ---@field choices? ui.Text[] A selector's, tabs' or dropdown's choices: a dropdown's are texts, and a selector's and tabs' labels.
 ---@field columns? ui.TableColumn[] A table's columns.
