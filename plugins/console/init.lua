@@ -298,7 +298,7 @@ function Console.create(panel, saved)
 end
 
 -- the entries that the panel's Show dropdown, checkboxes and search show, with their numbers, how many each level has, and the sources
--- in order of their first entry, with how many each has; they are kept until an entry is added, the entries are cleared, or the
+-- in order of their first entry, with how many each has of the level shown; they are kept until an entry is added, the entries are cleared, or the
 -- search, the level or a checkbox changes, as a draw that only a hover asks for filters the same entries
 function Console:filter()
   local rank = RANKS[self.show]
@@ -320,7 +320,8 @@ function Console:filter()
     if not bySource[entry.source] then
       sources[#sources + 1], bySource[entry.source] = entry.source, 0
     end
-    bySource[entry.source] += entry.count
+    -- a source counts the entries of the level shown and the levels above, as Show shows them
+    bySource[entry.source] += RANKS[entry.level] <= rank and entry.count or 0
     if RANKS[entry.level] <= rank and not self.hiddenSources[entry.source] and ui.matches(self.search or "", entry.text) then
       shown[#shown + 1], kept.numbers[#shown + 1] = entry, i
       kept.places[entry] = #shown
