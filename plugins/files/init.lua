@@ -184,7 +184,7 @@ end
 -- Shows a folder in the grid, which ends with a slash or is empty for the top, and chooses it in the tree: the folders above it open, and
 -- the tree scrolls to it after the next show.
 function Files:showFolder(dir)
-  self.dir, self.selected = dir, nil
+  self.dir, self.selected, self.treeChosen = dir, nil, nil
   self.open[""] = true
   local above = ""
   for part in dir:gmatch("([^/]+)/") do
@@ -208,6 +208,9 @@ function Files:moved(from, to)
   end
   if self.dir ~= "" then
     self.dir = along(self.dir:sub(1, -2)) .. "/"
+  end
+  if self.treeChosen and self.treeChosen ~= "" then
+    self.treeChosen = along(self.treeChosen)
   end
   local open = {}
   for path in pairs(self.open) do
@@ -471,38 +474,23 @@ local function icon(path, dir)
   })
 end
 
--- the tree of the folder's folders, the folder itself at its top; a double click on one, or Up and Down, shows it in the grid
+-- the tree of the folder's folders, the folder itself at its top; a double click on one, or Return, shows it in the grid
 function Files:tree()
   local open = self.open
   local top = folderNodes("", open)
   local nodes = { { id = "", label = folder:match("([^/\\]+)[/\\]$") or "/", children = #top > 0 and top or nil } }
   return ui.tree(nodes, {
-    id = "tree", open = open, selected = self.dir == "" and "" or self.dir:sub(1, -2), width = self.treeWidth, grow = 0, stretch = true,
+    id = "tree", open = open, selected = self.treeChosen or (self.dir == "" and "" or self.dir:sub(1, -2)), width = self.treeWidth, grow = 0, stretch = true,
     tooltip = "A right click opens a menu",
-    -- a press chooses nothing, as its click opens or closes the folder; Up and Down choose the folder above or below, and the grid shows it
+    -- as in every tree (OpenECS-std DESIGN 5): a press, or Up and Down, chooses a folder, for its menu and keys, and the grid stays where it is;
+    -- a double click, or Return, shows it in the grid; its arrow, or Right and Left, opens or closes it
     onSelect = function(id)
-      if id and not self.pointing then
-        self.dir, self.selected = dirOf(id), nil
+      if id then
+        self.treeChosen = id
       end
     end,
-    -- a click, or Return, opens or closes a folder that holds folders; a double click, a second click within 0.4 seconds, shows the folder
-    -- in the grid and leaves it open
-    onActivate = function(id)
-      if self.clickedFolder == id then
-        self.clickedFolder = nil
-        self:showFolder(dirOf(id))
-        self.open[id] = hasFolders(id) or nil
-      else
-        self.clickedFolder = id
-        if hasFolders(id) then
-          self.open[id] = not open[id] or nil
-        end
-        ecs.timer.start(0.4, false, function()
-          if self.clickedFolder == id then
-            self.clickedFolder = nil
-          end
-        end)
-      end
+    onOpen = function(id)
+      self:showFolder(dirOf(id))
     end,
     onToggle = function(id, opened)
       self.open[id] = opened or nil
@@ -662,6 +650,7 @@ function Files.create(panel, saved, version)
     state.selected = type(saved.selected) == "string" and saved.selected or nil
     state.treeShown = saved.treeShown ~= false
     state.treeWidth = tonumber(saved.treeWidth) or TREE_WIDTH
+    state.treeChosen = type(saved.treeChosen) == "string" and saved.treeChosen or nil
   end
   panels[panel] = state
   -- files from another application, and those that a files panel drags, come as a list of paths
@@ -747,15 +736,12 @@ function Files:event(event)
     self.panel:redraw()
     return
   end
-  -- a press on the tree's row tells its onSelect that it comes from the pointer, not from Up and Down
-  self.pointing = event.type == "pointerDown"
   ui.event(self.panel, event)
-  self.pointing = nil
 end
 
 function Files:saveState()
   return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, treeShown = self.treeShown,
-    treeWidth = self.treeWidth }
+    treeWidth = self.treeWidth, treeChosen = self.treeChosen }
 end
 
 function Files:destroy()

@@ -251,21 +251,6 @@ end
 local Console = {}
 Console.__index = Console
 
--- A click on an entry chooses it, and a second click on it soon after, a double click, goes to what it is about.
-function Console:activate(entry)
-  if self.clicked == entry then
-    self.clicked = nil
-    goTo(entry)
-  else
-    self.clicked = entry
-    ecs.timer.start(0.4, false, function()
-      if self.clicked == entry then
-        self.clicked = nil
-      end
-    end)
-  end
-end
-
 -- The menu of a right click on an entry, which the click chose.
 function Console:menu(entry, x, y)
   self.chosen = entry
@@ -384,11 +369,14 @@ function Console:draw(surface)
   ui.show(self.panel, surface, ui.column({}, {
     ui.row({ style = STYLES.bar, gap = 8, align = "center", wrap = true }, header),
     ui.row({ style = STYLES.bar, gap = 8, align = "center", wrap = true }, sources),
-    -- a click chooses an entry, a double click goes to what it is about, and a right click opens its menu
+    -- a click chooses an entry, a double click or Return goes to what it is about, as in every list (OpenECS-std DESIGN 5), and a right
+    -- click opens its menu
     ui.list({ id = "entries", padding = 8, gap = 4, grow = 1, count = #shown, first = first, selected = selected, onSelect = function(index)
       self.chosen = shown[index]
-    end, onActivate = function(index)
-      self:activate(shown[index])
+    end, onOpen = function(index)
+      if shown[index] then
+        goTo(shown[index])
+      end
     end, onMenu = function(index, x, y)
       if index and shown[index] then
         self:menu(shown[index], x, y)

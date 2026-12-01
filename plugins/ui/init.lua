@@ -1390,7 +1390,7 @@ local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step valid clickable open up alpha placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
-  .. "onClick onChange onSubmit onSelect onActivate onSort onToggle onLink onMenu onDrop onDragOver onDrag"):gmatch("%S+") do
+  .. "onClick onChange onSubmit onSelect onActivate onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag"):gmatch("%S+") do
   PROPS[name] = true
 end
 
@@ -1569,10 +1569,12 @@ function elements.list(props, children)
         child.background = "selected"
       end
 
-      if node.onActivate then
+      if node.onActivate or node.onOpen then
         child.hoverBackground = child.hoverBackground or "hover"
         child.onClick = child.onClick or function()
-          node.onActivate(index)
+          if node.onActivate then
+            node.onActivate(index)
+          end
         end
       end
     end
@@ -1709,6 +1711,10 @@ function elements.tree(nodes, props)
     props.onActivate(ids[index])
   end
 
+  listProps.onOpen = props.onOpen and function(index)
+    props.onOpen(ids[index])
+  end
+
   listProps.onMenu = props.onMenu and function(index, x, y)
     props.onMenu(index and ids[index], x, y)
   end
@@ -1814,7 +1820,7 @@ function elements.table(columns, rows, props)
   end
 
   -- the list scrolls its rows below the header, and takes the room the table has
-  local list = elements.list({ id = props.id, grow = 1, selected = props.selected, onSelect = props.onSelect, onActivate = props.onActivate, onMenu = props.onMenu, onDrag = props.onDrag, onDrop = props.onDrop, onDragOver = props.onDragOver }, items)
+  local list = elements.list({ id = props.id, grow = 1, selected = props.selected, onSelect = props.onSelect, onActivate = props.onActivate, onOpen = props.onOpen, onMenu = props.onMenu, onDrag = props.onDrag, onDrop = props.onDrop, onDragOver = props.onDragOver }, items)
   local header = elements.row({ id = props.id .. ":header", padding = 2, background = "tabRow", stretch = true }, cells(nil))
   return elements.column({ width = props.width, height = props.height, grow = props.grow, stretch = props.stretch, border = props.border }, { header, list })
 end
@@ -4725,11 +4731,14 @@ local function keyList(state)
   return target and findAround(state.root, target.id, isList, nil)
 end
 
--- what Return does on a list's chosen item: the list's onActivate, or else the item's onClick
+-- what Return does on a list's chosen item: the list's onOpen, as a double click does, or its onActivate, or else the item's onClick
 local function activateItem(list)
   local item = list.selected and list.items[list.selected]
 
-  if list.selected and list.onActivate then
+  if list.selected and list.onOpen then
+    list.onOpen(list.selected)
+    return true
+  elseif list.selected and list.onActivate then
     list.onActivate(list.selected)
     return true
   elseif item and item.onClick then
@@ -4768,7 +4777,8 @@ end
 
 -- handles a key press when no field is edited: Tab moves the keys, Return or Space presses the element that has them, Left and Right change a
 -- selector or a slider, and go through a text's links, Escape takes the keys away. In a list, Up and Down choose an item, Left and Right go
--- through the parts of the chosen one, Space presses the part, and Return activates the item
+-- through the parts of the chosen one, Space presses the part, and Return opens or activates the item; in a tree, Right opens the chosen
+-- node and Left closes it first, while the ring is on the node itself
 local function handleKeyDown(panel, state, event)
   if event.key == "Tab" then
     return moveKeyTarget(panel, state, event.shift)
@@ -4784,6 +4794,8 @@ local function handleKeyDown(panel, state, event)
 
   if event.key == "Escape" and node then
     state.keyTarget, state.showRing = nil, false
+  elseif parts and leftOrRight and column == 0 and inside.foldWithKey(list, event.key == "Right") then
+    state.showRing = true
   elseif parts and leftOrRight and #parts > 0 then
     state.keyColumn, state.showRing = clamp(column + (event.key == "Right" and 1 or -1), 0, #parts), true
   elseif parts and event.key == "Space" then
@@ -4823,6 +4835,48 @@ end
 
 -- the inspector: whether ui outlines every element of every panel and names the one under the pointer, for the person who builds a panel
 local inspecting = false
+
+-- in a tree whose chosen node has the ring on itself, Right opens it when it is closed and Left closes it when it is open, through onToggle; whether it did
+function inside.foldWithKey(list, right)
+  local tree = list.tree
+  local index = list.selected
+
+  if not (tree and index and tree.onToggle and tree.folders[index] == (right and "closed" or "open")) then
+    return false
+  end
+
+  tree.onToggle(tree.ids[index], right)
+  return true
+end
+
+-- a click on a list's item itself, not on a part of it such as a tree's arrow or mark: a second one on the same item within DOUBLE_CLICK
+-- seconds, a double click, gives the item to the list's onOpen, as Return does (5)
+function inside.openOnSecondClick(state, node)
+  local list = node.list
+
+  if not (list and list.onOpen and node.itemIndex) then
+    return
+  end
+
+  local last = state.lastClick
+
+  if last and last.list == list.id and last.index == node.itemIndex then
+    state.lastClick = nil
+    list.onOpen(node.itemIndex)
+    return
+  end
+
+  local click = { list = list.id, index = node.itemIndex }
+  state.lastClick = click
+  ecs.timer.start(inside.DOUBLE_CLICK, false, function()
+    if state.lastClick == click then
+      state.lastClick = nil
+    end
+  end)
+end
+
+-- the seconds within which a second click on an item is a double click
+inside.DOUBLE_CLICK = 0.4
 
 -- the text and the keys of an element's tooltip, or of its choice's: a selector's or tabs' tooltips and keys may be lists, one for each
 -- choice, and a choice's missing or empty text is the element's tooltip
@@ -5195,6 +5249,8 @@ end
 -- a press of the first button: a list's item under it is chosen and its list gets the keys, and the element under it is pressed and gets them
 local function handlePointerDown(panel, state, event, x, y)
   local root = state.root
+  -- a press with Ctrl, Shift or Alt changes the choice, so its click is no part of a double click
+  state.pressModified = event.ctrl or event.shift or event.alt
   local scroll = find(root, x, y, scrollable)
 
   if scroll and x >= scroll.layout.x + scroll.layout.width - size.scrollbarWidth then
@@ -5279,6 +5335,12 @@ local function handlePointerUp(panel, state, x, y)
 
   if pressed and node and node.id == pressed.id and node.type == pressed.type and not TAKES_TYPING[node.type] and node.type ~= "slider" then
     activate(panel, state, node, x, y)
+
+    if state.pressModified then
+      state.lastClick = nil
+    else
+      inside.openOnSecondClick(state, node)
+    end
   end
 
   panel:redraw()
@@ -5463,6 +5525,8 @@ local function handleEvent(panel, event)
     return true
   elseif event.type == "unfocused" or event.type == "hidden" then
     stopEditing(panel, state)
+    -- a click in another panel comes between, so the next click here is a first one, not the second of a double click
+    state.lastClick = nil
   end
 
   return false
@@ -5979,7 +6043,7 @@ end
 
 -- the callbacks of each type of element; a described element with an id keeps what they get, for ui.take, as its macro takes them at the next draw
 -- those of ASKED are kept only by an element whose props have them as true, since they change how the element behaves
-local ASKED = { onActivate = true, onSort = true }
+local ASKED = { onActivate = true, onOpen = true, onSort = true }
 local CALLBACKS = {
   button = { "onClick" },
   toggle = { "onChange" },
@@ -5992,9 +6056,9 @@ local CALLBACKS = {
   field = { "onChange", "onSubmit" },
   path = { "onChange", "onSubmit" },
   search = { "onChange", "onSubmit" },
-  list = { "onSelect", "onActivate" },
-  table = { "onSelect", "onActivate", "onSort" },
-  tree = { "onSelect", "onActivate", "onToggle", "onMark" },
+  list = { "onSelect", "onActivate", "onOpen" },
+  table = { "onSelect", "onActivate", "onOpen", "onSort" },
+  tree = { "onSelect", "onActivate", "onOpen", "onToggle", "onMark" },
   section = { "onToggle" },
   color = { "onChange" },
 }
@@ -6010,7 +6074,7 @@ local TAKES = {
 local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step valid clickable alpha placeholder dialog pattern results folders count first wrapMark maxLines gutter onActivate onSort "
+  .. "sort ascending vertical wrap label look min max step valid clickable alpha placeholder dialog pattern results folders count first wrapMark maxLines gutter onActivate onOpen onSort "
   .. "onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
 end
