@@ -276,7 +276,7 @@
 ---@field id string
 ---@field onChange? fun(combination: string) Gets the combination that a key press gives, when it is another.
 
----A path; it needs an id, which keeps what is typed.
+---A search, a field with a button that clears it; its id is "search" unless given.
 ---@class ui.SearchProps: ui.Props
 ---@field id? string The field's id; "search" if missing.
 ---@field onChange? fun(query: string) Gets each edit, and "" when the search is cleared.
