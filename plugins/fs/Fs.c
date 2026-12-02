@@ -363,29 +363,71 @@ static char *FsJoin(const char *folder, const char *name)
     return SDL_asprintf(&path, "%s/%s", folder, name) < 0 ? nullptr : path;
 }
 
+/// @brief Adds an entry's name to a list of names, for FsListNames.
+static SDL_EnumerationResult SDLCALL FsAddName(void *data, const char *folder, const char *name)
+{
+    (void)folder;
+    char ***names = data;
+    char *copy = SDL_strdup(name);
+
+    if (copy == nullptr)
+    {
+        return SDL_ENUM_FAILURE;
+    }
+
+    arrput(*names, copy);
+    return SDL_ENUM_CONTINUE;
+}
+
+/// @brief Frees a list of names that FsListNames gave.
+static void FsFreeNames(char **names)
+{
+    for (usz i = 0; i < arrlenu(names); i++)
+    {
+        SDL_free(names[i]);
+    }
+
+    arrfree(names);
+}
+
+/// @brief Lists the names of a folder's own entries, not those of its folders, which SDL_GlobDirectory without a pattern would list too.
+/// @return Whether it could read the folder; the names, an stb_ds array that FsFreeNames frees, are in retNames.
+static bool FsListNames(const char *fullPath, char ***retNames)
+{
+    *retNames = nullptr;
+
+    if (!SDL_EnumerateDirectory(fullPath, FsAddName, retNames))
+    {
+        FsFreeNames(*retNames);
+        *retNames = nullptr;
+        return false;
+    }
+
+    return true;
+}
+
 /// @brief Removes a file, a link, or a folder with all in it; a link is removed itself, and never followed. Stops at the first failure.
 static bool FsRemoveAll(const char *fullPath)
 {
     if (FsIsPlainFolder(fullPath))
     {
-        int count = 0;
-        char **names = SDL_GlobDirectory(fullPath, nullptr, 0, &count);
+        char **names = nullptr;
 
-        if (names == nullptr)
+        if (!FsListNames(fullPath, &names))
         {
             return FsBlame(fullPath);
         }
 
         bool removed = true;
 
-        for (int i = 0; removed && i < count; i++)
+        for (usz i = 0; removed && i < arrlenu(names); i++)
         {
             char *path = FsJoin(fullPath, names[i]);
             removed = path != nullptr ? FsRemoveAll(path) : SDL_SetError("out of memory");
             SDL_free(path);
         }
 
-        SDL_free(names);
+        FsFreeNames(names);
 
         if (!removed)
         {
@@ -448,17 +490,16 @@ static bool FsCopyAll(const char *source, const char *destination)
         return FsBlame(destination);
     }
 
-    int count = 0;
-    char **names = SDL_GlobDirectory(source, nullptr, 0, &count);
+    char **names = nullptr;
 
-    if (names == nullptr)
+    if (!FsListNames(source, &names))
     {
         return FsBlame(source);
     }
 
     bool copied = true;
 
-    for (int i = 0; copied && i < count; i++)
+    for (usz i = 0; copied && i < arrlenu(names); i++)
     {
         char *inside = FsJoin(source, names[i]);
         char *insideCopy = FsJoin(destination, names[i]);
@@ -467,7 +508,7 @@ static bool FsCopyAll(const char *source, const char *destination)
         SDL_free(insideCopy);
     }
 
-    SDL_free(names);
+    FsFreeNames(names);
     return copied;
 }
 
