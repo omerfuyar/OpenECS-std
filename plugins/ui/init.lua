@@ -271,21 +271,65 @@ do
     available = gpu.available,
   }
 
-  -- each image's texture: ui reads its images from their files once and never changes their pixels, so a texture made once stays right; an
-  -- image that is collected takes its texture with it
+  -- each image's texture, with the image's version that its pixels are of, and how many panels' last shows drew it. A texture is made the
+  -- first time a show draws its image, its pixels are copied again when the image's version changes, and it is freed when no panel's last
+  -- show drew it, so a plugin that gives a new image at each change, or changes one image's pixels, keeps one texture for what it shows
   local textures = setmetatable({}, { __mode = "k" })
 
-  function onGpu.image(surface, picture, x, y, width, height)
-    local texture = textures[picture]
+  -- the images that the show being drawn drew, or nil outside a show
+  onGpu.shown = nil
 
-    if texture == nil then
+  function onGpu.image(surface, picture, x, y, width, height)
+    local kept = textures[picture]
+    local version = drawn.imageVersion(picture)
+
+    if kept == nil then
       local imageWidth, imageHeight = drawn.imageSize(picture)
-      texture = gpu.texture(imageWidth, imageHeight, drawn.imagePixels(picture)) or false
-      textures[picture] = texture
+      kept = { texture = gpu.texture(imageWidth, imageHeight, drawn.imagePixels(picture)) or false, version = version, users = 0 }
+      textures[picture] = kept
+    elseif kept.version ~= version then
+      kept.version = version
+
+      if kept.texture and not gpu.updateTexture(kept.texture, drawn.imagePixels(picture)) then
+        gpu.freeTexture(kept.texture)
+        kept.texture = false
+      end
     end
 
-    if texture then
-      gpu.image(surface, texture, x, y, width, height)
+    if onGpu.shown then
+      onGpu.shown[picture] = true
+    end
+
+    if kept.texture then
+      gpu.image(surface, kept.texture, x, y, width, height)
+    end
+  end
+
+  -- a panel's show drew the images of shown, and its show before drew those of before: the textures of the images that no panel's last
+  -- show drew are freed
+  function onGpu.keep(before, shown)
+    for picture in pairs(shown or {}) do
+      local kept = textures[picture]
+
+      if kept and not (before and before[picture]) then
+        kept.users += 1
+      end
+    end
+
+    for picture in pairs(before or {}) do
+      local kept = textures[picture]
+
+      if kept and not (shown and shown[picture]) then
+        kept.users -= 1
+
+        if kept.users <= 0 then
+          if kept.texture then
+            gpu.freeTexture(kept.texture)
+          end
+
+          textures[picture] = nil
+        end
+      end
     end
   end
 end
@@ -363,8 +407,9 @@ function draw.image(surface, picture, x, y, width, height)
     return onGpu.painterOf(surface).image(surface, picture, x, y, width, height)
   end
 
+  -- the image's version is compared too, so an image whose pixels changed is drawn again
   local call = record("image", x, y, x + width, y + height)
-  call[1], call[2], call[3], call[4], call[5], call.n = picture, x, y, width, height, 5
+  call[1], call[2], call[3], call[4], call[5], call[6], call.n = picture, x, y, width, height, drawn.imageVersion(picture), 6
 end
 
 function draw.text(surface, font, text, x, y, textSize, color)
@@ -2286,9 +2331,17 @@ function elements.key(combination, props)
   return node
 end
 
-function elements.image(path, props)
+function elements.image(source, props)
   local node = element("image", props)
-  node.path = path
+
+  -- a path is read from its file; anything else is an image of draw, which the plugin made
+  if type(source) == "string" then
+    node.path = source
+  else
+    ecs.check(source ~= nil, "An image element needs a path or an image of draw.")
+    node.picture = source
+  end
+
   return node
 end
 
@@ -2671,7 +2724,7 @@ function measure(node, state, room)
   elseif TAKES_TYPING[node.type] then
     width, height = size.fieldWidth, boxed
   elseif node.type == "image" then
-    -- ui's own image elements, such as a colour picker's, may hold an image of draw in place of a file's path
+    -- an image of draw, or the image of a file's path
     layout.picture = node.picture or loadImageCached(node.path, state.scale)
     width, height = 0, 0
 
@@ -6526,6 +6579,9 @@ function services.show(panel, surface, root)
   local rects = surface.kept and last and moved and movedAreas(last, lastCount, calls, count, moved, shift, box)
   local areas = surface.kept and last and not rects and changedAreas(last, lastCount, calls, count)
 
+  -- on the GPU, the images that the show draws keep their textures, and those that it no longer draws let them go (onGpu.keep)
+  onGpu.shown = surface.type == "gpu" and {} or nil
+
   if not surface.kept or not last then
     replay(surface, calls, count, nil)
   elseif rects and box then
@@ -6545,6 +6601,13 @@ function services.show(panel, surface, root)
     end
   else
     surface:changed(0, 0, 0, 0)
+  end
+
+  if onGpu.shown then
+    local shown = onGpu.shown
+    onGpu.shown = nil
+    onGpu.keep(state.textures, shown)
+    state.textures = shown
   end
 
   -- the last show's calls are compared with the next's, and the tables of the one before are reused for the next
@@ -6610,6 +6673,11 @@ function services.forget(panel)
   -- the core closes a closing panel's tooltip, so its timer only stops
   if panels[panel] and panels[panel].tooltipTimer then
     panels[panel].tooltipTimer:stop()
+  end
+
+  -- the textures of the images that only this panel showed are freed
+  if panels[panel] then
+    onGpu.keep(panels[panel].textures, nil)
   end
 
   panels[panel] = nil
@@ -7551,9 +7619,9 @@ ecs.service.register({
     fn = elements.key,
   },
   image = {
-    sig = "value<ui.Element>(string path, value<ui.Props?> props)",
-    doc = "An image file\n"
-        .. "@param path The image file's path, read with image at the surface's scale and kept; one that cannot be read takes no room\n"
+    sig = "value<ui.Element>(value<ui.ImageSource> source, value<ui.Props?> props)",
+    doc = "An image file, or an image of draw\n"
+        .. "@param source The image file's path, read with image at the surface's scale and kept, where one that cannot be read takes no room; or an image of draw, such as one that draw.newImage made, a pixel of it to a pixel of the surface, drawn again when draw.setImagePixels changes its pixels\n"
         .. "@param props The image's properties (ui.Props)\n"
         .. "@return The image element",
     fn = elements.image,

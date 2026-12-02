@@ -35,6 +35,7 @@ typedef struct DrawFont
 typedef struct DrawImage
 {
     SDL_Surface *surface;
+    i32 version; // grows with each change of its pixels, so a plugin that keeps a copy of them, such as a texture, knows when to copy them again
 } DrawImage;
 
 /// @brief The clip rectangle of a surface, in pixels.
@@ -718,6 +719,15 @@ static void DrawSetImagePixels(void *imageHandle, SHUSlice pixels)
     {
         SDL_memcpy((u8 *)surface->pixels + (usz)row * (usz)surface->pitch, (const u8 *)pixels.data + (usz)row * (usz)surface->w * sizeof(u32), (usz)surface->w * sizeof(u32));
     }
+
+    // it goes round to 0 after the largest int, which no plugin reaches
+    image->version = image->version == SDL_MAX_SINT32 ? 0 : image->version + 1;
+}
+
+static i32 DrawImageVersion(void *imageHandle)
+{
+    const DrawImage *image = imageHandle;
+    return image->version;
 }
 
 static void DrawImageSize(void *imageHandle, i32 *retWidth, i32 *retHeight)
@@ -1292,6 +1302,10 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Replace an image's pixels, such as with a video's next frame\n"
          "@param image The image\n"
          "@param pixels ARGB8888 pixels in native byte order, not premultiplied, row after row, as many as the image has"},
+        {"imageVersion", (ECSFunction)DrawImageVersion, "int(handle<draw.image> image)",
+         "Give an image's version, which setImagePixels changes, so a plugin that keeps a copy of its pixels, such as a texture, knows when to copy them again\n"
+         "@param image The image\n"
+         "@return The version: 0 for a new image, and one more after each setImagePixels"},
         {"imageSize", (ECSFunction)DrawImageSize, "void(handle<draw.image> image, out int width, out int height)",
          "Give an image's size in pixels\n"
          "@param image The image\n"
@@ -1391,6 +1405,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"image", "size", "imageSize"},
         {"image", "pixel", "imagePixel"},
         {"image", "pixels", "imagePixels"},
+        {"image", "version", "imageVersion"},
         {"image", "free", "freeImage"},
     };
 
