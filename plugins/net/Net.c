@@ -1,4 +1,4 @@
-// The net standard plugin: TCP connections and servers, TLS connections, and UDP sockets, that never block the program (DESIGN 9).
+// The net standard plugin: TCP connections and servers, TLS connections and servers, and UDP sockets, that never block the program (DESIGN 9).
 // SDL_net resolves names and moves data in the background; a plugin asks for the state of a connection and takes what arrived when it wants, such as from a timer.
 
 // SDL_net is compiled into this plugin (DESIGN 1); its functions stay inside it, and it finds the network interfaces with getifaddrs, as its own build does on Linux

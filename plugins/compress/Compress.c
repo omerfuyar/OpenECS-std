@@ -1,4 +1,4 @@
-// The compress standard plugin: packs and unpacks data with gzip, zlib, deflate and zstd, and reads and writes zip archives (DESIGN 18).
+// The compress standard plugin: packs and unpacks data with gzip, zlib, deflate and zstd, reads and writes zip archives, and makes and reads tar archives (DESIGN 18).
 // zlib packs gzip, zlib and deflate, zstd packs zstd, and zlib's minizip reads and writes zip archives; all are compiled into this plugin (DESIGN 1).
 // minizip reads and writes files through SDL, so paths are UTF-8 on every system. A function that fails gives nothing and why, which is kept until the plugin's next call.
 
