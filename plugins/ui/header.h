@@ -95,7 +95,7 @@ typedef void (*UiDropFunction)(void *user, const UiDrop *drop);
 /// @brief A release of the right button on an element, as onMenu gets it in Lua.
 /// @param user The props' user.
 /// @param item The item under the pointer; nullptr beside the items, and on an element that is not a list, a table or a tree.
-/// @param x The place, in layout units, as Ui_Menu takes it.
+/// @param x The place, in layout units.
 /// @param y The place's y.
 /// @return Nothing.
 typedef void (*UiMenuFunction)(void *user, const ECSValue *item, f64 x, f64 y);
@@ -165,7 +165,7 @@ struct UiProps
     UiDragFunction onDrag;         // a list's, a table's or a tree's items are dragged
     UiDragOverFunction onDragOver; // says where dropped data may land; it needs onDrop
     UiDropFunction onDrop;         // data of a type that the panel accepts is dropped on it
-    UiMenuFunction onMenu;         // a release of the right button on it, such as to open Ui_Menu there
+    UiMenuFunction onMenu;         // a release of the right button on it, such as to open ECSPanel_OpenMenu there
 };
 
 /// @brief ui's own styles, which its views and the first-party views use so they look alike. Ui_Init copies them from ui.styles.
@@ -747,82 +747,6 @@ static inline bool Ui__Event(Ui *ui, ECSPanel panel, ECSPopup popup, const ECSPa
 static inline bool Ui_Event(Ui *ui, ECSPanel panel, const ECSPanelEvent *event)
 {
     return Ui__Event(ui, panel, nullptr, event);
-}
-
-/// @brief An entry of a menu, as ui.MenuEntry is: a label that onClick runs, a submenu of entries, or a line between entries. A list of entries
-/// ends with one whose label is nullptr and that is no line.
-typedef struct UiMenuEntry
-{
-    const char *label;
-    const char *keys;                  // the keys that run the same, shown at the entry's right, such as "Ctrl+D"; nullptr for none
-    UiFlag enabled;                    // UI_FALSE dims the entry, and it does not run
-    UiClickFunction onClick;           // runs when the entry is clicked, or chosen with Return; the menu closes first
-    void *user;                        // what onClick gets
-    const struct UiMenuEntry *entries; // a submenu's entries, which open beside the menu; nullptr for none
-    bool line;                         // a line between entries, which has nothing else
-} UiMenuEntry;
-
-/// @brief Adds a menu's entries to a list, and their submenus' entries to theirs.
-static inline void Ui__MenuEntries(ECSValue *list, const UiMenuEntry *entries, usz depth)
-{
-    for (usz i = 0; list != nullptr && depth < UI_DEPTH && (entries[i].label != nullptr || entries[i].line); i++)
-    {
-        ECSValue *entry = Ui_AddItem(list);
-
-        if (entry == nullptr)
-        {
-            return;
-        }
-
-        ECSValue_SetTable(entry);
-
-        if (entries[i].line)
-        {
-            Ui_SetBool(entry, "line", true);
-            continue;
-        }
-
-        Ui_SetString(entry, "label", entries[i].label);
-        Ui_SetString(entry, "keys", entries[i].keys);
-
-        if (entries[i].enabled != UI_UNSET)
-        {
-            Ui_SetBool(entry, "enabled", entries[i].enabled == UI_TRUE);
-        }
-
-        Ui_SetCallback(entry, "onClick", UI__CLICK, (void (*)(void))entries[i].onClick, entries[i].user);
-
-        if (entries[i].entries != nullptr)
-        {
-            Ui__MenuEntries(Ui_SetTable(entry, "entries"), entries[i].entries, depth + 1);
-        }
-    }
-}
-
-/// @brief Opens a menu of entries in a popup at a point of a panel, in layout units, such as where onMenu's right click was, as ui.menu does.
-static inline void Ui_Menu(Ui *ui, ECSPanel panel, f64 x, f64 y, const UiMenuEntry *entries)
-{
-    ECSValue *list = nullptr;
-
-    if (ECSValue_Create(&list))
-    {
-        return;
-    }
-
-    // Ui_NewField reports to the current Ui
-    Ui *current = Ui_current;
-    Ui_current = ui;
-    ui->failed = false;
-    ECSValue_SetTable(list);
-    Ui__MenuEntries(list, entries, 0);
-
-    if (!ui->failed)
-    {
-        ui->functions.menu(panel, (f32)x, (f32)y, list);
-    }
-
-    ECSValue_Destroy(&list);
-    Ui_current = current;
 }
 
 #pragma region Elements

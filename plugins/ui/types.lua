@@ -60,7 +60,7 @@
 ---@field font? string A font name of draw, such as "ui" or "mono".
 ---@field tooltip? string A text that shows when the pointer rests on it.
 ---@field keys? string The key combination that does what it does, such as "Ctrl+S", which its tooltip names after its text, dimmed.
----@field onMenu? fun(x: number, y: number) A release of the right button on it gives the place, in layout units, such as to open ui.menu there.
+---@field onMenu? fun(x: number, y: number) A release of the right button on it gives the place, in layout units, such as to open panel:openMenu there.
 ---@field onDrop? fun(dataType: string, value: any, x: number, y: number) Data dropped on it, which the panel accepts, gives its type, its value and the place, in layout units.
 ---@field onDragOver? fun(dataType: string, value: any, x: number, y: number): boolean? Whether data dragged over it may land there, asked at each move and at the drop: false refuses it, nothing or true takes it.
 ---@field selectable? boolean false keeps a list's child, such as a heading, from being an item.
@@ -304,11 +304,3 @@
 ---@field value boolean|number|string|nil The callback's first argument: a new state, number, text or choice, an item's number, or a node's or column's id.
 ---@field open? boolean onToggle's second argument: whether the node is open now.
 
----An entry of a menu that ui.menu opens, or a line between entries.
----@class ui.MenuEntry
----@field label? string What the entry says.
----@field line? boolean True makes the entry a line between entries, which has nothing else.
----@field keys? string The keys that run the same, shown at the entry's right, such as "Ctrl+D".
----@field enabled? boolean False shows the entry dimmed, and it does not run; true if missing.
----@field onClick? fun() Runs when the entry is clicked, or chosen with Return; the menu closes first.
----@field entries? ui.MenuEntry[] A submenu's entries, which open beside the menu; the entry has no onClick then.
