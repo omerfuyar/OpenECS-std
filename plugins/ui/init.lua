@@ -2986,7 +2986,7 @@ local function paintSelector(node, surface, state, hover)
     local over = hover and (state.pointerX or 0) >= rect.x and (state.pointerX or 0) < rect.x + rect.width
 
     if choice == node.value or over then
-      draw.rounded(surface, rect.x, box.y, rect.width, box.height, size.radius, choice == node.value and "accent" or "buttonHover")
+      draw.rounded(surface, rect.x, box.y, rect.width, box.height, size.radius, choice == node.value and "selected" or "buttonHover")
     end
 
     if node.labels and node.labels[i] then
