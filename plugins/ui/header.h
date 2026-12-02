@@ -1,5 +1,5 @@
 // ui in C. Each draw describes the elements in an immediate style, with macros in the manner of Clay's CLAY, and ui builds them with the same element
-// functions as for Lua (DESIGN 12). A container's block holds its children:
+// functions as for Lua (DESIGN 5). A container's block holds its children:
 //
 //     UI_SHOW(&ui, panel, surface)
 //     {
