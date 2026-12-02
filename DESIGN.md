@@ -452,7 +452,7 @@ How OpenECS's standard plugins and first-party Lua plugins are built. They follo
 
   | Functions                                                                          | Do                                                                                                   |
   | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-  | `vec2`, `vec3`, `vec4`, `vec2Bytes`, `vec3Bytes`, `vec4Bytes`, `quatBytes`, `mat4Bytes` | Make a vector, and give a struct's floats as bytes. These are the plugin's own.                       |
+  | `vec2`, `vec3`, `vec4`                                                             | Make a vector. These are the plugin's own.                                                           |
   | `vec2Add`, `vec2Sub`, `vec2Scale`, `vec2Dot`, `vec2Norm`, `vec2Distance`, `vec2Normalize`, `vec2Lerp`, and the same for `vec3` and `vec4` | cglm's functions of vectors; `vecNNormalize` is cglm's `normalize_to`; `vecNLerp` takes any t.       |
   | `vec3Cross`                                                                         | The cross product.                                                                                   |
   | `mat4Identity`, `mat4Mul`, `mat4Mulv`, `mat4Mulv3`, `mat4Transpose`, `mat4Det`, `mat4Inv` | cglm's functions of matrices; `mat4Transpose` is `transpose_to`.                                     |
@@ -461,12 +461,11 @@ How OpenECS's standard plugins and first-party Lua plugins are built. They follo
   | `quatIdentity`, `quat`, `quatv`, `quatMul`, `quatNormalize`, `quatSlerp`, `quatMat4`, `quatRotatev` | Quaternions; `quatNormalize` is `normalize_to`.                                                       |
   | `perlinVec2`, `perlinVec3`, `perlinVec4`                                           | Perlin noise at a point.                                                                             |
 
-- The projections give a depth from 0, near, to 1, far, as SDL's GPU API takes it: the plugin and its header define `CGLM_FORCE_DEPTH_ZERO_TO_ONE` before cglm's header. They see down -z, as cglm's do.
+- The projections give a depth from 0, near, to 1, far, as SDL's GPU API takes it: the plugin defines `CGLM_FORCE_DEPTH_ZERO_TO_ONE` before cglm's header. They see down -z, as cglm's do.
 - `mat4Inv` gives zeros for a matrix whose determinant is 0, which cglm would invert anyway.
 - cglm is a submodule in `dependencies/`, at a release tag. Its functions are inline, in its headers, so the plugin compiles the ones it uses into itself.
 - A C plugin calls the plugin's functions through `cglm.h` (OpenECS DESIGN 10.10), which declares the struct types, such as `CglmVec3` and `CglmMat4`: `CglmFunctions_Get(plugin, &cglm)`, then `cglm.mat4Mul(&m1, &m2, &product)`. Neither cglm's headers nor its types reach other plugins.
 - The functions copy each struct into cglm's own type, which may need more alignment than the struct has.
-- The bytes functions keep their buffer until the next call, as Lua copies it.
 
 ## 17. parse
 
