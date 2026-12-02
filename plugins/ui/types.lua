@@ -267,6 +267,14 @@
 ---@field event? fun(event: ecs.PanelEvent) Gets the events that ui did not take.
 ---@field closed? fun() Runs when the popup closes, after ui forgets it.
 ---@field edit? string The id of the element that gets the keys at the first show, such as a field, which then takes typed text.
+---@field background? ecs.Color|false The popup's background: a colour, overlay when it is nil, or none for false.
+---@field border? ecs.Color|false The line around it: a colour, frame when it is nil, or none for false.
+
+---How a popup of ui's elements looks, which ui.hostPopup takes: ui.PopupDesc's background, border and edit.
+---@class ui.PopupLook
+---@field background? ecs.Color|false A colour, overlay when it is nil, or none for false.
+---@field border? ecs.Color|false A colour, frame when it is nil, or none for false.
+---@field edit? string The id of the element that gets the keys at the first show.
 
 ---An element as a plugin in C describes it, which ui.showDescription builds with the element function of its type.
 ---@class ui.Description

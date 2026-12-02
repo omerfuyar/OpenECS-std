@@ -5834,9 +5834,14 @@ end
 function services.show(panel, surface, root)
   local state = panelState(panel)
 
-  -- a popup's elements are inside its own background and frame, as ui's other popups are
+  -- a popup's elements are inside its background and its border, which its host chose: overlay and frame unless it gave others, as ui's
+  -- other popups have, and none for false
   if state.popup then
-    root = elements.column({ background = "overlay", border = "frame", grow = 1 }, { root })
+    local look = state.popup
+    local background, border = look.background, look.border
+    background = background == nil and "overlay" or background or nil
+    border = border == nil and "frame" or border or nil
+    root = elements.column({ background = background, border = border, grow = 1 }, { root })
   end
   local width, height = surface.width / surface.scale, surface.height / surface.scale
   state.scale = surface.scale
@@ -6066,18 +6071,20 @@ function services.popup(panel, desc)
   })
 
   if popup then
-    services.hostPopup(popup, desc.edit)
+    services.hostPopup(popup, desc)
   end
 
   return popup, message
 end
 
--- marks a popup as the host of ui's elements, as ui.popup and Ui_OpenPopup open it, and gives an element of it the keys at its first show
-function services.hostPopup(popup, edit)
-  panelState(popup).popup = true
+-- marks a popup as the host of ui's elements, as ui.popup and Ui_OpenPopup open it, with its look: its background and its border, a colour,
+-- nil for overlay and frame, or false for none; and gives look.edit, an element of it, the keys at its first show
+function services.hostPopup(popup, look)
+  look = look or {}
+  panelState(popup).popup = { background = look.background, border = look.border }
 
-  if edit and edit ~= "" then
-    services.edit(popup, edit)
+  if look.edit then
+    services.edit(popup, look.edit)
   end
 end
 
@@ -6536,10 +6543,10 @@ ecs.service.register({
     fn = services.popup,
   },
   hostPopup = {
-    sig = "void(handle<ecs.popup> popup, string edit)",
+    sig = "void(handle<ecs.popup> popup, value<ui.PopupLook> look)",
     doc = "Make a popup the host of ui's elements, as ui.popup does; ui.h's Ui_OpenPopup calls it for a popup that it opened in C\n"
         .. "@param popup The popup\n"
-        .. "@param edit The id of the element that gets the keys at its first show, or an empty text for none",
+        .. "@param look Its background and border, colours, nil for overlay and frame or false for none, and edit, the id of the element that gets the keys at its first show (ui.PopupLook)",
     fn = services.hostPopup,
   },
   popupShow = {
