@@ -383,7 +383,7 @@ How OpenECS's standard plugins and first-party Lua plugins are built. They follo
 - The panel reads both lists when it is created and each time it is shown again.
 - Every tool loads the plugin, as the core's settings file names it (OpenECS DESIGN 12.3). `launcher.open` opens the list in any tool, or gives an open one the focus, so the user can go to another tool; the plugin binds it to `/` after the prefix and adds it to the title bar's menu Tools (OpenECS DESIGN 7.8, 6.8).
 - Up and Down choose an entry, and Return opens it, as the list handles them (5). A click on an entry opens it, and the wheel scrolls the list.
-- A search (5) above the list shows only the entries whose tool's name, file or time matches it; Up and Down choose among them while it has the keys, and Return opens the chosen one.
+- A search (5) above the list shows only the entries whose tool's name, file, time or kind, `preset` or `session`, matches it; Up and Down choose among them while it has the keys, and Return opens the chosen one.
 - The panel's saved state is the chosen entry, by its type, `preset` or `session`, and its name, so the launcher chooses it again at the next start.
 - It is built with ui (5): the entries are a list, whose `onClick` opens the entry.
 - A preset opens with `ecs.session.openPreset`, a session with `ecs.session.open` (OpenECS DESIGN 13.5).
