@@ -25,12 +25,10 @@ end
 
 -- A text's lines as spans, in syntax's colours when syntax knows its language; nothing for a file that is not text.
 local function textLines(path)
-  local file = io.open(path, "rb")
-  if not file then
+  local text = fs.readPart(path, 0, 1024 * 1024)
+  if not text then
     return nil
   end
-  local text = file:read(1024 * 1024) or ""
-  file:close()
   if text:find("\0", 1, true) then
     return nil
   end

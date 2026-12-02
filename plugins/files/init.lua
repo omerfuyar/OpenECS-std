@@ -1,6 +1,6 @@
 -- The files panel: the files of one folder, apart from what starts with a dot, as a tree of its folders beside a grid of the chosen
 -- folder's folders and files. It makes folders and files, renames and moves them, and deletes them after asking. The tool that uses it
--- gives the folder, and says with handlers how a file opens, which files it makes, and what a rename and a delete do besides (DESIGN 29).
+-- gives the folder, and says with handlers how a file opens, which files it makes, and what a rename does besides (DESIGN 29).
 
 local ecs = require("ecs")
 local ui = require("ui")
@@ -20,7 +20,6 @@ local panels = {} ---@type table<ecs.Panel, table>
 ---@field choose? fun(path: string) shows a file that a click or a key chose, by its path in the folder, such as in a preview
 ---@field kinds? {label: string, make: fun(path: string): boolean?, string?}[] the files that New makes: make gets the new file's path in the folder
 ---@field rename? fun(from: string, to: string): boolean?, string? renames or moves a file in place of the panel
----@field delete? fun(path: string): boolean? deletes a file in place of the panel
 ---@field deleteNote? fun(path: string): string? a text for the question before a file is deleted, such as the files that name it
 ---@field icon? fun(path: string, folder: boolean): {image: string?, icon: string?, label: string?, color: string?}? a file's or a folder's icon in the grid, folder true for a folder: an image by its path in the folder, or one of ui's icons, its label and its colour
 local handlers = {}
@@ -230,11 +229,7 @@ function Files:rename(to)
   if handlers.rename then
     self:say(handlers.rename(from, to))
   else
-    local parent = to:match("^(.*)/[^/]*$")
-    if parent then
-      fs.makeFolder(folder .. parent)
-    end
-    self:say(os.rename(folder .. from, folder .. to))
+    self:say(fs.move(folder .. from, folder .. to))
   end
   self:moved(from, to)
   self.selected = to
@@ -253,42 +248,6 @@ local function freePath(dir, name)
   return path
 end
 
--- Copies a file, or a folder with all in it, from anywhere to a full path.
-local function copyAll(from, to)
-  local info = fs.info(from)
-  if not info then
-    return false, from .. " is gone."
-  elseif info.type ~= "folder" then
-    return fs.copy(from, to)
-  end
-  local ok, why = fs.makeFolder(to)
-  if not ok then
-    return ok, why
-  end
-  for _, entry in ipairs(fs.list(from, "") or {}) do
-    local copied, failure = copyAll(from .. "/" .. entry.name, to .. "/" .. entry.name)
-    if not copied then
-      return copied, failure
-    end
-  end
-  return true
-end
-
--- A path with / for \\, and without the . and .. that it passes through, so a path that leaves the folder is not taken for one in it.
-local function normal(path)
-  path = path:gsub("\\", "/")
-  local lead = path:match("^/") or path:match("^%a:/") or ""
-  local parts = {}
-  for part in path:sub(#lead + 1):gmatch("[^/]+") do
-    if part == ".." and #parts > 0 and parts[#parts] ~= ".." then
-      parts[#parts] = nil
-    elseif part ~= "." then
-      parts[#parts + 1] = part
-    end
-  end
-  return lead .. table.concat(parts, "/")
-end
-
 -- Files dropped on a folder of the panel's, dir, which ends with a slash or is empty: a file of the folder moves there, with the
 -- tool's rename when it has one, and a file from elsewhere is copied there, under a free name.
 function Files:dropFiles(paths, dir)
@@ -297,9 +256,10 @@ function Files:dropFiles(paths, dir)
   end
   local changed = false
   for _, path in ipairs(paths) do
-    path = normal(tostring(path))
+    -- full paths, so a path that leaves the folder through .. is not taken for one in it (OpenECS DESIGN 16)
+    path = ecs.path.full(tostring(path))
     local name = path:match("([^/]+)$")
-    local root = normal(folder) .. "/"
+    local root = ecs.path.full(folder)
     if name and path:sub(1, #root) == root then
       local from = path:sub(#root + 1)
       local to = dir .. name
@@ -310,7 +270,7 @@ function Files:dropFiles(paths, dir)
       end
     elseif name then
       local to = freePath(dir, name)
-      self:say(copyAll(path, folder .. to))
+      self:say(fs.copy(path, folder .. to))
       self.selected = to
       changed = true
     end
@@ -342,12 +302,11 @@ function Files:delete()
   if answer ~= 1 then
     return
   end
-  if handlers.delete then
-    handlers.delete(path)
-  else
-    fs.remove(folder .. path)
+  local ok, why = fs.trash(folder .. path)
+  self:say(ok, why)
+  if not ok then
+    return
   end
-  listed = {}
   self.selected = nil
   ecs.event.emit("files.changed")
 end
@@ -369,11 +328,7 @@ function Files:finish(asking, name)
     if fs.info(folder .. path) then
       return self:say(false, path .. " is there already.")
     end
-    local file = io.open(folder .. path, "wb")
-    if file then
-      file:close()
-    end
-    self:say(file ~= nil, "The file could not be made.")
+    self:say(fs.write(folder .. path, ""))
   else
     self:say(handlers.kinds[asking.kind].make(path))
   end
@@ -808,7 +763,7 @@ ecs.service.register({
   folder = { sig = "string()", doc = "The shown folder\n@return The folder's path, ending with a slash, or an empty text", fn = function()
     return folder
   end },
-  setHandlers = { sig = "void(value handlers)", doc = "Say how files open, which files New makes, and what a rename and a delete do\n@param handlers The handlers (files.Handlers)", fn = function(given)
+  setHandlers = { sig = "void(value handlers)", doc = "Say how files open, which files New makes, and what a rename does\n@param handlers The handlers (files.Handlers)", fn = function(given)
     handlers = given or {}
   end },
   selected = { sig = "string(handle<ecs.panel> panel)", doc = "The chosen file or folder in a files panel's grid\n@param panel The files panel\n@return Its path in the folder, or an empty text", fn = function(panel)
