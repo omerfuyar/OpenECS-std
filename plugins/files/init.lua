@@ -344,7 +344,7 @@ end
 
 -- the menu of a right click: about the file or folder under it, id, or beside the files about the folder; New makes a file in the
 -- folder into, which ends with a slash or is empty for the top
-menu = function(state, id, x, y, into)
+menu = function(state, id, into)
   local entries = {
     { label = "New folder", onClick = function() state:ask({ kind = "folder", folder = into, label = "New folder", text = "" }) end },
   }
@@ -367,7 +367,7 @@ menu = function(state, id, x, y, into)
       state:delete()
     end }
   end
-  ui.menu(state.panel, x, y, entries)
+  state.panel:openMenu(entries)
 end
 
 -- opens a tile: a folder shows in the grid and is chosen in the tree, and a file opens with the tool's handler
@@ -465,8 +465,8 @@ function Files:tree()
     onDrop = function(id, _, _, value)
       self:dropFiles(value, id and dirOf(id) or "")
     end,
-    onMenu = function(id, x, y)
-      menu(self, id ~= "" and id or nil, x, y, id and dirOf(id) or "")
+    onMenu = function(id)
+      menu(self, id ~= "" and id or nil, id and dirOf(id) or "")
     end,
   })
 end
@@ -509,9 +509,9 @@ function Files:grid()
       onClick = function(clicks)
         self:activate(id, clicks)
       end,
-      onMenu = function(x, y)
+      onMenu = function()
         self:choose(id)
-        menu(self, id, x, y, dropFolder(id))
+        menu(self, id, dropFolder(id))
       end,
       onDrop = function(_, value)
         self:dropFiles(value, entry.children and id .. "/" or dir)
@@ -523,8 +523,8 @@ function Files:grid()
   end
   return ui.column({ id = "files", grow = 1, stretch = true, gap = 6, padding = 0 }, {
     ui.row({ gap = 4, align = "center", wrap = true }, crumbs),
-    ui.scroll({ id = "grid", grow = 1, onMenu = function(x, y)
-      menu(self, nil, x, y, dir)
+    ui.scroll({ id = "grid", grow = 1, onMenu = function()
+      menu(self, nil, dir)
     end, onDrop = function(_, value)
       self:dropFiles(value, dir)
     end }, {

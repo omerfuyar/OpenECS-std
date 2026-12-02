@@ -263,9 +263,9 @@ local Console = {}
 Console.__index = Console
 
 -- The menu of a right click on an entry, which the click chose.
-function Console:menu(entry, x, y)
+function Console:menu(entry)
   self.chosen = entry
-  ui.menu(self.panel, x, y, {
+  self.panel:openMenu({
     { label = "Go to", enabled = entry.file ~= nil or entry.links ~= nil, onClick = function()
       goTo(entry)
     end },
@@ -425,9 +425,9 @@ function Console:draw(surface)
       if shown[index] then
         goTo(shown[index])
       end
-    end, onMenu = function(index, x, y)
+    end, onMenu = function(index)
       if index and shown[index] then
-        self:menu(shown[index], x, y)
+        self:menu(shown[index])
       end
     end }, items),
   }))

@@ -2569,7 +2569,8 @@ function measure(node, state, room)
   elseif TAKES_TYPING[node.type] then
     width, height = size.fieldWidth, boxed
   elseif node.type == "image" then
-    layout.picture = loadImageCached(node.path, state.scale)
+    -- ui's own image elements, such as a colour picker's, may hold an image of draw in place of a file's path
+    layout.picture = node.picture or loadImageCached(node.path, state.scale)
     width, height = 0, 0
 
     if layout.picture then
@@ -3387,6 +3388,8 @@ local function paintDisclosure(node, surface)
 
   if node.up then
     triangle(surface, x - half, y + half / 2, x + half, y + half / 2, x, y - half / 2, "textDim")
+  elseif node.left then
+    triangle(surface, x + half / 2, y - half, x + half / 2, y + half, x - half / 2, y, "textDim")
   elseif node.open then
     arrow(surface, x, y, half, "textDim")
   else
@@ -3810,17 +3813,11 @@ local function searchCharacter(event)
   end
 end
 
--- a small triangle that points right, or left, centred at x, y: a folder's mark, and the row that goes back
-local function sideArrow(surface, x, y, half, color, left)
-  local tip, back = left and x - half / 2 or x + half / 2, left and x + half / 2 or x - half / 2
-  triangle(surface, back, y - half, back, y + half, tip, y, color)
-end
-
--- opens a dropdown's choices in a popup below it; a click or Return chooses one. Typing searches: the popup shows what is typed
--- in its first row, and below it only the choices that hold it, whatever their case; Backspace takes a character off. With
--- `folders`, a separator such as ".", the choices are paths: the popup shows one folder at a time, its folders first, which a
--- click, Return or Right opens in place, and a first row that goes back to the folder above, as Left and Backspace do; a search
--- looks in every folder, and shows the whole paths
+-- opens a dropdown's choices below it, in a popup of ui's elements (ui.popup): a list of rows, which a click or Return chooses one of, as
+-- a list's item. Typing searches: the popup shows what is typed in its first row, and below it only the choices that hold it, whatever
+-- their case; Backspace takes a character off. With `folders`, a separator such as ".", the choices are paths: the popup shows one folder
+-- at a time, its folders first, which a click, Return or Right opens in place, and a first row that goes back to the folder above, as Left
+-- and Backspace do; a search looks in every folder, and shows the whole paths
 local function openDropdown(panel, state, node)
   -- the popup outlives the element, which the panel's next show recycles, so it keeps a copy
   node = shallowCopy(node)
@@ -3835,6 +3832,7 @@ local function openDropdown(panel, state, node)
   local box = node.layout
   local textSize = node.size or fontSize()
   local font = fontOf(node)
+  -- a row is a line of text with paddingY above and below it, as the row element that shows it measures
   local rowHeight = lineHeight(font, textSize) + 2 * size.paddingY
   local width = box.width
   local scale = state.scale
@@ -3845,9 +3843,9 @@ local function openDropdown(panel, state, node)
   -- the rows below the search's: { label, choice } for a choice, { label, folder } for a folder, and { label, back = true }
   local rows = {}
   local popup
-  -- a popup no taller than the room above or below the dropdown in its window, whichever is larger: it shows `limit` rows from
-  -- after `skip`, and the wheel and the keys scroll it
-  local skip, limit = 0, math.huge
+  -- a popup no taller than the room above or below the dropdown in its window, whichever is larger: it shows `limit` rows, and its
+  -- list scrolls the others, with the wheel and the keys, as every list does
+  local limit = math.huge
   -- a dropdown in a popup does not know where the popup is in its window, and shows every row
   local place = not state.popup and panel.place or nil
 
@@ -3938,22 +3936,18 @@ local function openDropdown(panel, state, node)
     return rowHeight * math.max(1, math.min(#rows + top(), limit))
   end
 
-  -- the rows below the search's that show, and a skip that keeps the hovered one among them
-  local function room()
-    return math.max(1, limit - top())
-  end
-
-  local function keepHover()
-    skip = clamp(skip, math.max(0, hover - room()), math.max(0, hover - 1))
-    skip = clamp(skip, 0, math.max(0, #rows - room()))
+  -- the list's offset that shows the hovered row, the list being as tall as the rows that fit below the search's
+  local function showHover()
+    local room = math.max(1, limit - top())
+    local skip = clamp(0, math.max(0, hover - room), math.max(0, #rows - room))
+    panelState(popup).scroll.choices = skip * rowHeight
   end
 
   -- shows the rows again, hovering the first that is not the way back, or the given one
   local function refill(hovered)
     fill()
     hover = hovered or ((rows[1] and rows[1].back and rows[2]) and 2 or 1)
-    skip = 0
-    keepHover()
+    showHover()
     popup:setSize(width, height())
     popup:redraw()
   end
@@ -3977,7 +3971,9 @@ local function openDropdown(panel, state, node)
   local function choose(index)
     local row = rows[index]
 
-    if row.choice == nil then
+    if row == nil then
+      return
+    elseif row.choice == nil then
       open(row.folder)
       return
     end
@@ -3987,9 +3983,26 @@ local function openDropdown(panel, state, node)
     panel:redraw()
   end
 
-  local function rowAt(y)
-    local index = math.floor(y / scale / rowHeight) + 1 - top()
-    return index >= 1 and index <= room() and rows[index + skip] ~= nil and index + skip or nil
+  -- a row: the way back has a mark that points left before its folder's name, a folder one that points right at its end, and the
+  -- chosen value is in the accent colour
+  local function rowElement(row)
+    local children = { elements.space({ width = size.paddingX - size.paddingY, grow = 0 }) }
+
+    if row.back then
+      local mark = element("disclosure", nil)
+      mark.left = true
+      children[#children + 1] = mark
+    end
+
+    local color = row.back and "textDim" or row.choice ~= nil and row.choice == node.value and "accent" or nil
+    children[#children + 1] = elements.text(row.label, { color = color, size = node.size, font = node.font, grow = 1 })
+
+    if row.choice == nil and not row.back then
+      children[#children + 1] = element("disclosure", { open = false })
+    end
+
+    children[#children + 1] = elements.space({ width = size.paddingX - size.paddingY, grow = 0 })
+    return elements.row({ padding = size.paddingY }, children)
   end
 
   -- the chosen one's folder is open first, with it hovered
@@ -4005,86 +4018,47 @@ local function openDropdown(panel, state, node)
     end
   end
 
-  keepHover()
-
   local message
-  popup, message = panel:openPopup({
-    anchor = { x = box.x * state.scale, y = box.y * state.scale, height = box.height * state.scale },
+  popup, message = inside.popup(panel, {
+    anchor = { x = box.x * scale, y = box.y * scale, height = box.height * scale },
     width = width,
     height = height(),
-    draw = function(surface)
-      scale = surface.scale
-      local h = height()
-      local half = lineHeight(font, textSize) / 4
-      local items = {}
+    -- the list has the keys: Up and Down move the hover, and Return chooses
+    edit = "choices",
+    view = function()
+      local items, shown = {}, {}
 
       -- the rows it shows, which a test reads
       for i, row in ipairs(rows) do
         items[i] = { label = row.label, chosen = i == hover }
+        shown[i] = rowElement(row)
       end
 
       popup:setItems(items)
-      draw.rounded(surface, 0, 0, width, h, size.radius + 1, "overlay")
+      local list = elements.list({ id = "choices", selected = hover, onSelect = function(index)
+        hover = index
+      end, onActivate = choose }, shown)
 
-      if typed ~= "" then
-        draw.text(surface, font, ellipsize(font, typed, textSize, width - 2 * size.paddingX), size.paddingX, size.paddingY, textSize, "textDim")
-      end
-
-      for i = skip + 1, math.min(#rows, skip + room()) do
-        local row = rows[i]
-        local y = (i - 1 - skip + top()) * rowHeight
-        local x, room = size.paddingX, width - 2 * size.paddingX
-
-        if i == hover then
-          draw.rounded(surface, 2, y, width - 4, rowHeight, size.radius, "selected")
-        end
-
-        if row.back then
-          sideArrow(surface, x + half, y + rowHeight / 2, half, "textDim", true)
-          x, room = x + 2 * half + size.paddingX, room - 2 * half - size.paddingX
-        elseif row.choice == nil then
-          sideArrow(surface, width - size.paddingX - half, y + rowHeight / 2, half, "textDim")
-          room = room - 2 * half - size.paddingX
-        end
-
-        local color = row.back and "textDim" or row.choice ~= nil and row.choice == node.value and "accent" or "text"
-        draw.text(surface, font, ellipsize(font, row.label, textSize, room), x, y + size.paddingY, textSize, color)
-      end
-
-      draw.roundedOutline(surface, 0, 0, width, h, size.radius + 1, 1, "frame")
+      return elements.column({ grow = 1 }, {
+        typed ~= "" and elements.row({ id = "typed", padding = size.paddingY }, {
+          elements.space({ width = size.paddingX - size.paddingY, grow = 0 }),
+          elements.text(typed, { color = "textDim", size = node.size, font = node.font, grow = 1 }),
+        }),
+        list,
+      })
     end,
+    -- the keys that the list does not take: Right opens a folder, Left and Backspace go up, and the others search
     event = function(event)
-      if event.type == "pointerMove" then
-        local index = rowAt(event.y)
-
-        if index and index ~= hover then
-          hover = index
-          popup:redraw()
-        end
-      elseif event.type == "pointerUp" and event.button == 1 and rowAt(event.y) then
-        choose(rowAt(event.y))
-      elseif event.type == "keyDown" and (event.key == "Up" or event.key == "Down") then
-        if #rows > 0 then
-          hover = clamp(hover + (event.key == "Up" and -1 or 1), 1, #rows)
-          keepHover()
-          popup:redraw()
-        end
-      elseif event.type == "wheel" and #rows > room() then
-        skip = clamp(skip - (event.scrollY > 0 and 1 or event.scrollY < 0 and -1 or 0) * 3, 0, #rows - room())
-        hover = clamp(hover, skip + 1, skip + room())
-        popup:redraw()
-      elseif event.type == "keyDown" and isEnter(event) then
-        if rows[hover] ~= nil then
-          choose(hover)
-        end
-      elseif event.type == "keyDown" and event.key == "Right" and rows[hover] and rows[hover].choice == nil and not rows[hover].back then
+      if event.type ~= "keyDown" then
+        return
+      elseif event.key == "Right" and rows[hover] and rows[hover].choice == nil and not rows[hover].back then
         choose(hover)
-      elseif event.type == "keyDown" and (event.key == "Left" or event.key == "Backspace") and typed == "" and separator and folder ~= "" then
+      elseif (event.key == "Left" or event.key == "Backspace") and typed == "" and separator and folder ~= "" then
         open(rows[1].folder)
-      elseif event.type == "keyDown" and event.key == "Backspace" and typed ~= "" then
+      elseif event.key == "Backspace" and typed ~= "" then
         typed = typed:sub(1, -2)
         refill()
-      elseif event.type == "keyDown" and searchCharacter(event) then
+      elseif searchCharacter(event) then
         typed ..= searchCharacter(event)
         refill()
       end
@@ -4093,200 +4067,10 @@ local function openDropdown(panel, state, node)
 
   if not popup then
     ecs.log.warn(message or "Cannot open the choices.")
-  end
-end
-
--- opens a menu of entries in a popup at a point of a panel, in layout units, such as where a right click was; an entry is
--- { label, keys, enabled, onClick }, { label, entries } for a submenu, or { line = true } for a line between entries; a click or
--- Return runs an entry, and closes the menu. A submenu opens beside its menu, which stays open: pointing at its entry opens it, as
--- a click, Return or Right do, and pointing at another entry, Left or Escape close it
-local function openMenu(panel, x, y, entries)
-  local state = panelState(panel)
-  local font = fontOf({})
-  local textSize = fontSize()
-  local rowHeight = lineHeight(font, textSize) + 2 * size.paddingY
-  local lineGap = size.paddingY * 2 + 1
-  local half = lineHeight(font, textSize) / 4
-  local mark = 2 * half + size.paddingX
-  local root
-
-  -- opens the menu of a list of entries from an opener, the panel or the menu above it, at an anchor in its surface pixels; it gives
-  -- the menu's popup, or nil and why when it cannot open; closed runs when it closes
-  local function openLevel(opener, anchor, shown, first, closed)
-    local tops, width, height = {}, 0, 0
-
-    for i, entry in ipairs(shown) do
-      tops[i] = height
-
-      if entry.line then
-        height += lineGap
-      else
-        local keys = entry.keys and measureText(font, entry.keys, textSize) + 3 * size.paddingX or 0
-        local marks = entry.entries and mark or 0
-        width = math.max(width, measureText(font, entry.label or "", textSize) + keys + marks + 2 * size.paddingX)
-        height += rowHeight
-      end
-    end
-
-    if height == 0 then
-      return nil
-    end
-
-    local function usable(index)
-      local entry = shown[index]
-      return entry ~= nil and not entry.line and entry.enabled ~= false
-    end
-
-    local function entryAt(at)
-      for i = #shown, 1, -1 do
-        if at >= tops[i] then
-          return usable(i) and i or nil
-        end
-      end
-    end
-
-    -- the next usable entry from one, a step at a time, round from the last to the first and back, or nil when none is usable
-    local function step(from, by)
-      local index = from
-
-      for _ = 1, #shown do
-        index = (index + by - 1) % #shown + 1
-
-        if usable(index) then
-          return index
-        end
-      end
-
-      return nil
-    end
-
-    local hover = first and step(0, 1) or nil
-    local scale = state.scale
-    local popup, child, childOf
-
-    local function closeChild()
-      if child then
-        child:close()
-        child, childOf = nil, nil
-      end
-    end
-
-    -- opens the submenu of an entry beside the menu, at the entry's top, with its first entry chosen when keys opened it
-    local function openChild(index, chosen)
-      if childOf == index then
-        return
-      end
-
-      closeChild()
-      local opened
-      opened = openLevel(popup, { x = 0, y = tops[index] * scale, height = 0 }, shown[index].entries, chosen, function()
-        if child == opened then
-          child, childOf = nil, nil
-        end
-      end)
-      child, childOf = opened, opened and index or nil
-    end
-
-    local function run(index, byKey)
-      local entry = shown[index]
-
-      if entry.entries then
-        openChild(index, byKey)
-        return
-      end
-
-      if root then
-        root:close()
-      end
-
-      call(entry.onClick)
-      panel:redraw()
-    end
-
-    local message
-    popup, message = opener:openPopup({
-      type = "menu",
-      anchor = anchor,
-      width = width,
-      height = height,
-      draw = function(surface)
-        scale = surface.scale
-        local items = {}
-
-        -- the entries it shows, which a test reads; a line is none
-        for i, entry in ipairs(shown) do
-          if not entry.line then
-            items[#items + 1] = { label = entry.label or "", keys = not entry.entries and entry.keys or nil, enabled = usable(i), chosen = i == hover }
-          end
-        end
-
-        popup:setItems(items)
-        draw.rounded(surface, 0, 0, width, height, size.radius + 1, "overlay")
-
-        for i, entry in ipairs(shown) do
-          if entry.line then
-            draw.fill(surface, size.paddingX, tops[i] + size.paddingY, width - 2 * size.paddingX, 1, "frame")
-          else
-            -- the entry whose submenu is open stays marked while the pointer is in the submenu
-            if i == hover or i == childOf then
-              draw.rounded(surface, 2, tops[i], width - 4, rowHeight, size.radius, "selected")
-            end
-
-            local color = entry.enabled == false and "textDim" or "text"
-            draw.text(surface, font, entry.label or "", size.paddingX, tops[i] + size.paddingY, textSize, color)
-
-            if entry.entries then
-              sideArrow(surface, width - size.paddingX - half, tops[i] + rowHeight / 2, half, color)
-            elseif entry.keys then
-              local keysWidth = measureText(font, entry.keys, textSize)
-              draw.text(surface, font, entry.keys, width - size.paddingX - keysWidth, tops[i] + size.paddingY, textSize, "textDim")
-            end
-          end
-        end
-
-        draw.roundedOutline(surface, 0, 0, width, height, size.radius + 1, 1, "frame")
-      end,
-      event = function(event)
-        if event.type == "pointerMove" then
-          local index = entryAt(event.y / scale)
-
-          if index ~= hover then
-            hover = index
-            popup:redraw()
-
-            -- pointing at an entry with a submenu opens it, and at another entry closes it
-            if index and shown[index].entries then
-              openChild(index, false)
-            elseif index then
-              closeChild()
-            end
-          end
-        elseif event.type == "pointerUp" and event.button == 1 and entryAt(event.y / scale) then
-          run(entryAt(event.y / scale), false)
-        elseif event.type == "keyDown" and (event.key == "Up" or event.key == "Down") then
-          hover = step(hover or 0, event.key == "Up" and -1 or 1) or hover
-          popup:redraw()
-        elseif event.type == "keyDown" and isEnter(event) and hover then
-          run(hover, true)
-        elseif event.type == "keyDown" and event.key == "Right" and hover and shown[hover].entries then
-          run(hover, true)
-        elseif event.type == "keyDown" and event.key == "Left" and opener ~= panel then
-          -- a submenu closes, and its menu takes the keys again
-          popup:close()
-        end
-      end,
-      closed = closed,
-    })
-
-    if not popup then
-      ecs.log.warn(message or "Cannot open the menu.")
-    end
-
-    return popup
+    return
   end
 
-  root = openLevel(panel, { x = x * state.scale, y = y * state.scale, height = 0 }, entries, true)
-  return root
+  showHover()
 end
 
 -- a colour's text read as red, green, blue and alpha from 0 to 255, or nil for a text that is not "#RRGGBB" or "#RRGGBBAA"
@@ -4328,40 +4112,70 @@ local function rgbToHsv(red, green, blue)
   return hue / 6, high > 0 and range / high or 0, high
 end
 
--- a picker's sizes, in layout units: the square of saturation and value, the bars of hue and alpha beside and below it, and the pixels of the
--- square's image, which draw stretches; how far an arrow key moves in the square or a bar, of its length; and the arrow keys' directions,
--- down being positive, as in the surface
-local PICKER = { square = 160, bar = 16, gap = 8, pixels = 64, step = 1 / 32, arrows = { Left = { -1, 0 }, Right = { 1, 0 }, Up = { 0, -1 }, Down = { 0, 1 } } }
+-- a picker's sizes, in layout units: the square of saturation and value, the bars of hue and alpha beside and below it, and the room between
+-- them; how far an arrow key moves in the square or a bar, of its length; and the arrow keys' directions, down being positive, as in the surface
+local PICKER = { square = 160, bar = 16, gap = 8, step = 1 / 32, arrows = { Left = { -1, 0 }, Right = { 1, 0 }, Up = { 0, -1 }, Down = { 0, 1 } } }
 
--- the image of a picker's square at a hue: saturation grows to the right and value upwards
-local function squareImage(hue)
-  local pixels = ffi.new("uint32_t[?]", PICKER.pixels * PICKER.pixels)
+-- a pixel of an image of draw, from red, green and blue from 0 to 1
+local function pixelOf(red, green, blue)
+  return 0xFF000000 | math.floor(red * 255 + 0.5) << 16 | math.floor(green * 255 + 0.5) << 8 | math.floor(blue * 255 + 0.5)
+end
 
-  for y = 0, PICKER.pixels - 1 do
-    for x = 0, PICKER.pixels - 1 do
-      local red, green, blue = hsvToRgb(hue, x / (PICKER.pixels - 1), 1 - y / (PICKER.pixels - 1))
-      pixels[y * PICKER.pixels + x] = 0xFF000000 | math.floor(red * 255 + 0.5) << 16 | math.floor(green * 255 + 0.5) << 8 | math.floor(blue * 255 + 0.5)
+-- the pictures of a colour element's picker, each an image of draw with a pixel for each of the surface's, which an image element shows at
+-- its size: the square of saturation and value at the hue, saturation growing to the right and value upwards, with a ring at the colour;
+-- the hue bar, from red at the top round to red at the bottom, with a line at the hue; and the alpha bar, which fades the colour from
+-- transparent on its left to opaque on its right, over white and black halves, with a line at the alpha. The ring is dark on a light colour
+-- and light on a dark one, and the lines are in the colour of text
+local function pickerImages(hue, saturation, value, alpha, scale)
+  local side, bar = math.floor(PICKER.square * scale + 0.5), math.floor(PICKER.bar * scale + 0.5)
+  local long = math.floor((PICKER.square + PICKER.gap + PICKER.bar) * scale + 0.5)
+  local thin = math.max(1, math.floor(scale + 0.5))
+  local red, green, blue = readColor(ecs.setting.get("ecs.colorText"))
+  local line = pixelOf((red or 255) / 255, (green or 255) / 255, (blue or 255) / 255)
+
+  local square = ffi.new("uint32_t[?]", side * side)
+  local ringX, ringY = saturation * (side - 1), (1 - value) * (side - 1)
+  local outer, inner = 5 * scale, 3 * scale
+  local ring = value > 0.5 and 0xFF000000 or 0xFFFFFFFF
+
+  for y = 0, side - 1 do
+    for x = 0, side - 1 do
+      local distance = math.sqrt((x - ringX) ^ 2 + (y - ringY) ^ 2)
+      square[y * side + x] = (distance <= outer and distance >= inner) and ring or pixelOf(hsvToRgb(hue, x / (side - 1), 1 - y / (side - 1)))
     end
   end
 
-  return draw.newImage(PICKER.pixels, PICKER.pixels, pixels)
-end
+  local hues = ffi.new("uint32_t[?]", bar * side)
+  local hueY = math.floor(hue * side)
 
--- the image of the hue bar, from red at the top round to red at the bottom
-local function hueImage()
-  local pixels = ffi.new("uint32_t[?]", PICKER.pixels)
+  for y = 0, side - 1 do
+    local pixel = math.abs(y - hueY) < thin and line or pixelOf(hsvToRgb(y / side, 1, 1))
 
-  for y = 0, PICKER.pixels - 1 do
-    local red, green, blue = hsvToRgb(y / PICKER.pixels, 1, 1)
-    pixels[y] = 0xFF000000 | math.floor(red * 255 + 0.5) << 16 | math.floor(green * 255 + 0.5) << 8 | math.floor(blue * 255 + 0.5)
+    for x = 0, bar - 1 do
+      hues[y * bar + x] = pixel
+    end
   end
 
-  return draw.newImage(1, PICKER.pixels, pixels)
+  local alphas = ffi.new("uint32_t[?]", long * bar)
+  local alphaX = math.floor(alpha / 255 * long)
+  local r, g, b = hsvToRgb(hue, saturation, value)
+
+  for x = 0, long - 1 do
+    local opacity, under = x / (long - 1), x < long / 2 and 1 or 0
+    local pixel = math.abs(x - alphaX) < thin and line or pixelOf(under + (r - under) * opacity, under + (g - under) * opacity, under + (b - under) * opacity)
+
+    for y = 0, bar - 1 do
+      alphas[y * long + x] = pixel
+    end
+  end
+
+  return draw.newImage(side, side, square), draw.newImage(bar, side, hues), draw.newImage(long, bar, alphas)
 end
 
--- opens a colour element's picker in a popup below it: a square of saturation and value, a hue bar beside it, and an alpha bar below it with
--- alpha = true; a press and a drag change the colour, which the popup shows, and the colour a press ends on goes to onChange. The arrows move
--- saturation and value, and with Shift, Up and Down the hue and Left and Right the alpha; each goes to onChange. Return closes it
+-- opens a colour element's picker below it, in a popup of ui's elements (ui.popup): a square of saturation and value, a hue bar beside it,
+-- an alpha bar below it with alpha = true, each an image element, and the colour's text; a press and a drag change the colour, which the
+-- popup shows, and the colour a press ends on goes to onChange. The arrows move saturation and value, and with Shift, Up and Down the hue and
+-- Left and Right the alpha; each goes to onChange. Return closes it
 local function openColorPicker(panel, state, node)
   -- the popup outlives the element, which the panel's next show recycles, so it keeps a copy
   node = shallowCopy(node)
@@ -4373,11 +4187,12 @@ local function openColorPicker(panel, state, node)
   alpha = node.alpha and alpha or 255
   local width = PICKER.square + PICKER.gap + PICKER.bar + 2 * PICKER.gap
   local textSize = node.size or fontSize()
-  local font = fontOf(node)
-  local line = lineHeight(font, textSize)
+  local line = lineHeight(fontOf(node), textSize)
   local height = PICKER.square + 3 * PICKER.gap + line + (node.alpha and PICKER.bar + PICKER.gap or 0)
   local box, scale = node.layout, state.scale
-  local square, hues, squareHue, dragging = nil, hueImage(), nil, nil
+  -- the pictures, and what they were made for, so they are made again only when the colour or the scale changes
+  local pictures, madeFor = {}, nil
+  local dragging
   local popup
 
   local function text()
@@ -4386,88 +4201,83 @@ local function openColorPicker(panel, state, node)
     return node.alpha and color .. ("%02X"):format(alpha) or color
   end
 
-  -- a press chooses the part it is on: the square, the hue bar or the alpha bar; the press and a drag after it change that part
-  local function pick(pixelX, pixelY)
-    local x, y = pixelX / scale - PICKER.gap, pixelY / scale - PICKER.gap
-    local barX = PICKER.square + PICKER.gap
-
-    if not dragging and x >= 0 and x < PICKER.square and y >= 0 and y < PICKER.square then
-      dragging = "square"
-    elseif not dragging and x >= barX and y >= 0 and y < PICKER.square then
-      dragging = "hue"
-    elseif not dragging and node.alpha and y >= barX then
-      dragging = "alpha"
-    end
-
-    if dragging == "square" then
-      saturation, value = clamp(x / PICKER.square, 0, 1), clamp(1 - y / PICKER.square, 0, 1)
-    elseif dragging == "hue" then
-      hue = clamp(y / PICKER.square, 0, 0.9999)
-    elseif dragging == "alpha" then
-      alpha = math.floor(clamp(x / (barX + PICKER.bar), 0, 1) * 255 + 0.5)
+  local function free()
+    for _, picture in ipairs(pictures) do
+      draw.freeImage(picture)
     end
   end
 
+  -- a press chooses the part it is on: the square, the hue bar or the alpha bar; the press and a drag after it change that part, by where
+  -- the pointer is on it
+  local function pick(pixelX, pixelY)
+    local root = panelState(popup).root
+    local x, y = pixelX / scale, pixelY / scale
+
+    if not dragging then
+      for _, part in ipairs({ "square", "hue", "alpha" }) do
+        local found = root and findById(root, part)
+        dragging = dragging or (found and contains(found, x, y) and part) or nil
+      end
+    end
+
+    local part = dragging and findById(root, dragging)
+
+    if not part then
+      return
+    end
+
+    local partX, partY = (x - part.layout.x) / part.layout.width, (y - part.layout.y) / part.layout.height
+
+    if dragging == "square" then
+      saturation, value = clamp(partX, 0, 1), clamp(1 - partY, 0, 1)
+    elseif dragging == "hue" then
+      hue = clamp(partY, 0, 0.9999)
+    else
+      alpha = math.floor(clamp(partX, 0, 1) * 255 + 0.5)
+    end
+
+    popup:redraw()
+  end
+
   local message
-  popup, message = panel:openPopup({
+  popup, message = inside.popup(panel, {
     anchor = { x = box.x * scale, y = box.y * scale, height = box.height * scale },
     width = width,
     height = height,
-    draw = function(surface)
+    view = function(surface)
       scale = surface.scale
-      draw.rounded(surface, 0, 0, width, height, size.radius + 1, "overlay")
+      local wanted = ("%s %s %s %s %s"):format(hue, saturation, value, alpha, scale)
 
-      -- the square's image is made again when the hue changes
-      if squareHue ~= hue then
-        if square then
-          draw.freeImage(square)
+      -- the new pictures are made before the old are freed, so the show never meets a freed one
+      if wanted ~= madeFor then
+        local old = pictures
+        pictures, madeFor = { pickerImages(hue, saturation, value, alpha, scale) }, wanted
+
+        for _, picture in ipairs(old) do
+          draw.freeImage(picture)
         end
-
-        square, squareHue = squareImage(hue), hue
       end
 
-      local barX = PICKER.gap + PICKER.square + PICKER.gap
+      local square, hues, alphas = element("image", { id = "square" }), element("image", { id = "hue" }), node.alpha and element("image", { id = "alpha" })
+      square.picture, hues.picture = pictures[1], pictures[2]
 
-      if square then
-        draw.image(surface, square, PICKER.gap, PICKER.gap, PICKER.square, PICKER.square)
+      if alphas then
+        alphas.picture = pictures[3]
       end
 
-      if hues then
-        draw.image(surface, hues, barX, PICKER.gap, PICKER.bar, PICKER.square)
-      end
-
-      -- rings mark the chosen saturation and value, and lines the hue and the alpha
-      draw.circle(surface, PICKER.gap + saturation * PICKER.square, PICKER.gap + (1 - value) * PICKER.square, 5, 2, value > 0.5 and "#000000" or "#FFFFFF")
-      draw.fill(surface, barX - 2, PICKER.gap + hue * PICKER.square - 1, PICKER.bar + 4, 2, "text")
-
-      if node.alpha then
-        local barY, barWidth = PICKER.gap + PICKER.square + PICKER.gap, PICKER.square + PICKER.gap + PICKER.bar
-        draw.fill(surface, PICKER.gap, barY, barWidth / 2, PICKER.bar, "#FFFFFF")
-        draw.fill(surface, PICKER.gap + barWidth / 2, barY, barWidth / 2, PICKER.bar, "#000000")
-
-        -- the bar fades the colour from transparent on its left to opaque on its right, in steps
-        local r, g, b = hsvToRgb(hue, saturation, value)
-
-        for step = 0, 31 do
-          local color = ("#%02X%02X%02X%02X"):format(math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5), math.floor(step / 31 * 255 + 0.5))
-          draw.fill(surface, PICKER.gap + step * barWidth / 32, barY, barWidth / 32 + 0.5, PICKER.bar, color)
-        end
-
-        draw.fill(surface, PICKER.gap + alpha / 255 * barWidth - 1, barY - 2, 2, PICKER.bar + 4, "text")
-      end
-
-      -- the colour's text, as onChange will get it
-      draw.text(surface, font, text(), PICKER.gap, height - PICKER.gap - line, textSize, "text")
-      draw.roundedOutline(surface, 0, 0, width, height, size.radius + 1, 1, "frame")
+      return elements.column({ padding = PICKER.gap, gap = PICKER.gap, grow = 1 }, {
+        elements.row({ gap = PICKER.gap }, { square, hues }),
+        alphas,
+        -- the colour's text, as onChange will get it
+        elements.text(text(), { size = node.size, font = node.font }),
+      })
     end,
     event = function(event)
       if event.type == "pointerDown" and event.button == 1 then
         dragging = nil
         pick(event.x, event.y)
-        popup:redraw()
       elseif event.type == "pointerMove" and dragging then
         pick(event.x, event.y)
-        popup:redraw()
       elseif event.type == "pointerUp" and event.button == 1 and dragging then
         dragging = nil
         call(node.onChange, text())
@@ -4490,15 +4300,7 @@ local function openColorPicker(panel, state, node)
         panel:redraw()
       end
     end,
-    closed = function()
-      if square then
-        draw.freeImage(square)
-      end
-
-      if hues then
-        draw.freeImage(hues)
-      end
-    end,
+    closed = free,
   })
 
   if not popup then
@@ -5041,79 +4843,35 @@ local function hideTooltip(state)
     state.tooltipTimer:stop()
   end
 
-  if state.tooltipPopup then
-    state.tooltipPopup:close()
+  if state.tooltipShown and state.tooltipHost then
+    state.tooltipHost:hideTooltip()
   end
 
-  state.tooltip, state.tooltipChoice, state.tooltipTimer, state.tooltipShown, state.tooltipPopup, state.tooltipText = nil, nil, nil, false, nil, nil
+  state.tooltip, state.tooltipChoice, state.tooltipTimer, state.tooltipShown, state.tooltipHost = nil, nil, nil, false, nil
 end
 
--- shows the tooltip of the element that the pointer rests on in a popup below and right of the pointer, or above it if there is no room
--- below, so the panel's edges do not cut it; the inspector shows no tooltip
-local function showTooltip(panel, state)
+-- shows the tooltip of the element that the pointer rests on, as the core shows the tool's tooltip (OpenECS DESIGN 4.7), below and right of the
+-- pointer, or above it if there is no room below; in a popup too, which shows it over itself. The inspector shows no tooltip
+local function showTooltip(host, state)
   local node = not inspecting and findById(state.root, state.tooltip)
 
   if not node then
     return
   end
 
-  textScale = state.scale
-  local font, textSize = draw.font("ui"), styles.note.size
-  local line = lineHeight(font, textSize)
-  local text, keys = inside.tooltipOf(node, state.tooltipChoice)
-  local lines = text and wrap(font, tostring(text), textSize, 320) or {}
-
   -- the keys that do the same come last, dimmed
-  local keysLine = keys and #lines + 1
-
-  if keysLine then
-    lines[keysLine] = tostring(keys)
-  end
-
-  state.tooltipText = table.concat(lines, "\n")
-
-  local boxWidth, boxHeight = 0, #lines * line + 2 * size.paddingY
-
-  for _, text in ipairs(lines) do
-    boxWidth = math.max(boxWidth, measureText(font, text, textSize))
-  end
-
-  boxWidth += 2 * size.paddingX
+  local text, keys = inside.tooltipOf(node, state.tooltipChoice)
+  text, keys = text and tostring(text), keys and tostring(keys)
   local scale, pointerX, pointerY = state.scale, state.pointerX or 0, state.pointerY or 0
-  local popup
-  popup = panel:openPopup({
-    type = "tooltip",
-    -- the anchor runs from 6 above the pointer to 18 below it, and starts 12 right of it
-    anchor = { x = (pointerX + 12) * scale, y = (pointerY - 6) * scale, height = 24 * scale },
-    width = boxWidth,
-    height = boxHeight,
-    draw = function(surface)
-      textScale = surface.scale
-      draw.rounded(surface, 0, 0, boxWidth, boxHeight, size.radius + 1, "overlay")
-      draw.roundedOutline(surface, 0, 0, boxWidth, boxHeight, size.radius + 1, 1, "frame")
 
-      for i, text in ipairs(lines) do
-        draw.text(surface, font, text, size.paddingX, size.paddingY + (i - 1) * line, textSize, i == keysLine and "textDim" or "text")
-      end
-    end,
-    -- the core closes it with the panel, or when the panel is hidden
-    closed = function()
-      if state.tooltipPopup == popup then
-        state.tooltipPopup, state.tooltipShown = nil, false
-      end
-    end,
-  })
-  state.tooltipPopup, state.tooltipShown = popup, popup ~= nil
+  -- the anchor runs from 6 above the pointer to 18 below it, and starts 12 right of it
+  state.tooltipShown = host:showTooltip((pointerX + 12) * scale, (pointerY - 6) * scale, 24 * scale, text, keys)
+  state.tooltipHost = state.tooltipShown and host or nil
 end
 
 -- starts waiting to show the tooltip of the element under the pointer, unless it shows already;
 -- the pointer rests before a tooltip shows, so each move starts the wait again
 local function followTooltip(panel, state, x, y)
-  -- a popup's elements show no tooltips: a tooltip opened from a popup would show beside it, not at the pointer
-  if state.popup then
-    return
-  end
-
   local node = find(state.root, x, y, function(candidate)
     return candidate.tooltip ~= nil or candidate.keys ~= nil or candidate.tooltips ~= nil
   end)
@@ -5329,8 +5087,8 @@ local function handlePointerMove(panel, state, x, y, shift)
     if list and list.onDrag then
       local dataType, value = list.onDrag(itemDrag.index)
 
-      -- a popup's elements drag nothing: the core drags from a panel only
-      if dataType and not state.popup then
+      -- a popup's elements drag as a panel's do, from the popup (OpenECS DESIGN 4.6)
+      if dataType then
         state.pressed = nil
         panel:startDrag(dataType, value)
         return true
@@ -6077,6 +5835,9 @@ function services.popup(panel, desc)
   return popup, message
 end
 
+-- the dropdown's choices and the colour picker, above, are ui.popup's too
+inside.popup = services.popup
+
 -- marks a popup as the host of ui's elements, as ui.popup and Ui_OpenPopup open it, with its look: its background and its border, a colour,
 -- nil for overlay and frame, or false for none; and gives look.edit, an element of it, the keys at its first show
 function services.hostPopup(popup, look)
@@ -6170,12 +5931,6 @@ function services.tooltip(panel)
   return state.tooltipShown and state.tooltip or nil
 end
 
--- the text that the tooltip shows, its lines and then its keys, or nil
-function services.tooltipText(panel)
-  local state = panelState(panel)
-  return state.tooltipShown and state.tooltipText or nil
-end
-
 -- gives a field, a key element or a list the keys, as a click on it does; before the panel's first show, the element gets them at that show
 function services.edit(panel, id)
   local state = panelState(panel)
@@ -6264,7 +6019,7 @@ end
 -- the functions of plugins in C that call their C callbacks, by the number ui.dispatcher gave each, which their descriptions name
 services.callers = {}
 
--- a Lua function for a C function that a description or a menu's entry gives as { caller, token }: it gives the C plugin's caller the token
+-- a Lua function for a C function that a description gives as { caller, token }: it gives the C plugin's caller the token
 -- and a table of what the callback gets, and gives back what the C function answered; nil for anything else
 function services.callC(given)
   if type(given) ~= "table" then
@@ -6276,23 +6031,6 @@ function services.callC(given)
   return function(args)
     return call(token, args)
   end
-end
-
--- a menu's entries, whose C callbacks become Lua functions; Lua's entries stay as they are
-function services.menuEntries(entries)
-  local converted = {}
-
-  for i, entry in ipairs(entries or {}) do
-    local copy = shallowCopy(entry)
-    local click = services.callC(entry.onClick)
-    copy.onClick = click and function()
-      click({})
-    end or entry.onClick
-    copy.entries = entry.entries and services.menuEntries(entry.entries)
-    converted[i] = copy
-  end
-
-  return converted
 end
 
 -- a described element's C functions, as the Lua functions that its element takes: a list, a table and a tree give an item and where; another
@@ -6503,17 +6241,6 @@ ecs.service.register({
         .. "@return True if ui handled the event, false if it reached no element or the panel was not shown yet",
     fn = handleEvent,
   },
-  menu = {
-    sig = "void(handle<ecs.panel> panel, float x, float y, value<ui.MenuEntry[]> entries)",
-    doc = "Open a menu of entries in a popup at a point of a panel, such as where a right click was; a click or Return runs an entry and closes the menu\n"
-        .. "@param panel The panel\n"
-        .. "@param x The point's x in the panel, in layout units, as a pointer event's position divided by the surface's scale\n"
-        .. "@param y The point's y\n"
-        .. "@param entries The entries, in order: each a table of its label, the keys that run it too, whether it is enabled, and its onClick, or a line between entries",
-    fn = function(panel, x, y, entries)
-      openMenu(panel, x, y, services.menuEntries(entries))
-    end,
-  },
   dispatcher = {
     sig = "int(keep fn<void(buffer token, value args, out value result)> call)",
     doc = "Keep the function of a plugin in C that calls its C callbacks, which ui.h's Ui_Init gives; descriptions name it by the number this gives\n"
@@ -6632,13 +6359,6 @@ ecs.service.register({
         .. "@param panel The panel that shows the element\n"
         .. "@return The element's id, or nil if no tooltip shows",
     fn = services.tooltip,
-  },
-  tooltipText = {
-    sig = "value<string?>(handle<ecs.panel> panel)",
-    doc = "Give the text that the shown tooltip shows: its lines, wrapped as it shows them, and then its keys, one line each\n"
-        .. "@param panel The panel that shows the tooltip\n"
-        .. "@return The text, or nil if no tooltip shows",
-    fn = services.tooltipText,
   },
   styles = {
     sig = "value<ui.Styles>()",
