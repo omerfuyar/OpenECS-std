@@ -296,7 +296,7 @@ function Profiler:view()
     children[#children + 1] = graph(self.profile)
     children[#children + 1] = ui.tabs(self.tab, TABS, {
       id = "tab",
-      onSelect = function(selected)
+      onChange = function(selected)
         self.tab = selected
       end,
     })

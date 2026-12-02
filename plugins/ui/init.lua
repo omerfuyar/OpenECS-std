@@ -1389,8 +1389,8 @@ end
 local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step valid clickable open up alpha placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
-  .. "anchor onClick onChange onSubmit onSelect onActivate onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag"):gmatch("%S+") do
+  .. "sort ascending vertical wrap label look min max step valid open up alpha placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
+  .. "anchor onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag"):gmatch("%S+") do
   PROPS[name] = true
 end
 
@@ -1528,6 +1528,8 @@ function elements.list(props, children)
   end
 
   local node = elements.scroll(props, flat)
+  -- a list's onClick gets a clicked item, not a click on the list, so the list itself is not clicked as a container with onClick is
+  node.onItemClick, node.onClick = node.onClick, nil
   node.items = {}
   node.first = node.first or 1
 
@@ -1569,11 +1571,11 @@ function elements.list(props, children)
         child.background = "selected"
       end
 
-      if node.onActivate or node.onOpen then
+      if node.onItemClick or node.onOpen then
         child.hoverBackground = child.hoverBackground or "hover"
         child.onClick = child.onClick or function()
-          if node.onActivate then
-            node.onActivate(index)
+          if node.onItemClick then
+            node.onItemClick(index)
           end
         end
       end
@@ -1602,7 +1604,7 @@ end
 
 -- a tree: a list whose items are the shown nodes, each below its parent and indented by its depth;
 -- a node is { id, label, children }, and one with children, even none, has an arrow that a click opens and closes;
--- open names the open nodes by id, selected is the chosen node's id or a list of the chosen ones' ids, onSelect and onActivate get a node's id,
+-- open names the open nodes by id, selected is the chosen node's id or a list of the chosen ones' ids, onSelect and onClick get a node's id,
 -- and onToggle(id, open) its new state; a node's label is a text or spans, and its marks are short labels at the end of its row, such as an eye and a lock, each on or off,
 -- and a click on one gives onMark(id, mark, on) its new state without choosing the node;
 -- every tree builds only the rows in view and near it, as ui.range names them when its panel shows, in Lua and in C alike
@@ -1707,8 +1709,8 @@ function elements.tree(nodes, props)
     props.onSelect(ids[index], how, betweenIds)
   end
 
-  listProps.onActivate = props.onActivate and function(index)
-    props.onActivate(ids[index])
+  listProps.onClick = props.onClick and function(index)
+    props.onClick(ids[index])
   end
 
   listProps.onOpen = props.onOpen and function(index)
@@ -1768,7 +1770,7 @@ end
 
 -- a table: a header of its columns' titles over a list of its rows, whose cells line up below the titles;
 -- a column is { id, title, width }, and a row is a table of the cells' values by column id; a column is as wide as its widest cell unless it gives a width;
--- selected is the chosen row's number, onSelect and onActivate get a row's number, and a click on a title gives the column's id to onSort;
+-- selected is the chosen row's number, onSelect and onClick get a row's number, and a click on a title gives the column's id to onSort;
 -- sort names the column the rows are sorted by, which shows an arrow, up with ascending = true; a title's id is the table's id, ":title:" and the column's id
 function elements.table(columns, rows, props)
   props = props or {}
@@ -1820,25 +1822,25 @@ function elements.table(columns, rows, props)
   end
 
   -- the list scrolls its rows below the header, and takes the room the table has
-  local list = elements.list({ id = props.id, grow = 1, selected = props.selected, onSelect = props.onSelect, onActivate = props.onActivate, onOpen = props.onOpen, onMenu = props.onMenu, onDrag = props.onDrag, onDrop = props.onDrop, onDragOver = props.onDragOver }, items)
+  local list = elements.list({ id = props.id, grow = 1, selected = props.selected, onSelect = props.onSelect, onClick = props.onClick, onOpen = props.onOpen, onMenu = props.onMenu, onDrag = props.onDrag, onDrop = props.onDrop, onDragOver = props.onDragOver }, items)
   local header = elements.row({ id = props.id .. ":header", padding = 2, background = "tabRow", stretch = true }, cells(nil))
   return elements.column({ width = props.width, height = props.height, grow = props.grow, stretch = props.stretch, border = props.border }, { header, list })
 end
 
 -- a heading with an arrow, which a click opens and closes, over its children while it is open; the plugin keeps open, true if missing,
--- and onToggle(open) gets the new state, as a tree's nodes do; in a list, the heading is not an item, and the children are the list's items
+-- and onChange(open) gets the new state, as a toggle's onChange does; in a list, the heading is not an item, and the children are the list's items
 function elements.section(title, props, children)
   props = props or {}
   local open = props.open ~= false
-  local onToggle = props.onToggle
+  local onChange = props.onChange
   local columnProps = shallowCopy(props)
-  columnProps.open, columnProps.onToggle = nil, nil
+  columnProps.open, columnProps.onChange = nil, nil
   local node = element("column", columnProps, {})
   node.section = true
 
   node.children[1] = elements.row({ id = node.id and node.id .. ":heading" or nil, gap = 4, selectable = false, stretch = true, onClick = function()
-    if onToggle then
-      onToggle(not open)
+    if onChange then
+      onChange(not open)
     end
   end }, {
     element("disclosure", { open = open }),
@@ -1986,12 +1988,12 @@ function elements.slider(value, props)
 end
 
 -- one of a few choices, side by side, or of a list of them in a popup
--- selected is the chosen one's number, from 1, and onSelect gets the number of the one the user chooses
+-- selected is the chosen one's number, from 1, and onChange gets the number of the one the user chooses, when it is another
 local function choiceElement(elementType, selected, choices, props)
   local node = element(elementType, props)
-  local onSelect = node.onSelect
+  local onChange = node.onChange
   node.choices = choices or {}
-  node.value, node.selected, node.onSelect = node.choices[selected], nil, nil
+  node.value, node.selected = node.choices[selected], nil
 
   -- a selector's or tabs' tooltips and keys may be lists, one for each choice, which its tooltip shows over that choice
   ecs.check(node.tooltips == nil or (type(node.tooltips) == "table" and elementType == "selector"), "A selector's or tabs' tooltips are a list of texts, one for each choice.")
@@ -2010,10 +2012,10 @@ local function choiceElement(elementType, selected, choices, props)
   -- a dropdown's popup calls it after the panel's next show recycled the element, so it keeps the choices, not the element
   local kept = node.choices
 
-  node.onChange = onSelect and function(choice)
+  node.onChange = onChange and function(choice)
     for i, each in ipairs(kept) do
       if each == choice then
-        onSelect(i)
+        onChange(i)
         return
       end
     end
@@ -2080,7 +2082,7 @@ function elements.number(value, props)
   node.onChange = function(text, dragging)
     local number = readNumber(text)
 
-    if number ~= nil and onChange then
+    if number ~= nil and onChange and snapNumber(node, number) ~= node.value then
       onChange(snapNumber(node, number), dragging == true)
     end
   end
@@ -2121,7 +2123,7 @@ function elements.path(text, props)
     local filters = props.pattern and { { name = props.pattern, pattern = props.pattern } } or nil
     local location = text ~= nil and text ~= "" and text or nil
     local ok, message = ecs.dialog.show({ type = props.dialog or "openFile", filters = filters, location = location }, function(files)
-      if files and files[1] and props.onChange then
+      if files and files[1] and files[1] ~= text and props.onChange then
         props.onChange(files[1])
       end
 
@@ -3979,7 +3981,11 @@ local function openDropdown(panel, state, node)
     end
 
     popup:close()
-    call(node.onChange, row.choice)
+
+    if row.choice ~= node.value then
+      call(node.onChange, row.choice)
+    end
+
     panel:redraw()
   end
 
@@ -4037,7 +4043,7 @@ local function openDropdown(panel, state, node)
       popup:setItems(items)
       local list = elements.list({ id = "choices", selected = hover, onSelect = function(index)
         hover = index
-      end, onActivate = choose }, shown)
+      end, onClick = choose }, shown)
 
       return elements.column({ grow = 1 }, {
         typed ~= "" and elements.row({ id = "typed", padding = size.paddingY }, {
@@ -4201,6 +4207,16 @@ local function openColorPicker(panel, state, node)
     return node.alpha and color .. ("%02X"):format(alpha) or color
   end
 
+  -- the colour onChange gave last, so a press that ends on the same colour gives nothing
+  local given = node.value:upper()
+
+  local function change()
+    if text() ~= given then
+      given = text()
+      call(node.onChange, given)
+    end
+  end
+
   local function free()
     for _, picture in ipairs(pictures) do
       draw.freeImage(picture)
@@ -4280,7 +4296,7 @@ local function openColorPicker(panel, state, node)
         pick(event.x, event.y)
       elseif event.type == "pointerUp" and event.button == 1 and dragging then
         dragging = nil
-        call(node.onChange, text())
+        change()
         panel:redraw()
       elseif event.type == "keyDown" and isEnter(event) then
         popup:close()
@@ -4295,7 +4311,7 @@ local function openColorPicker(panel, state, node)
           saturation, value = clamp(saturation + dx, 0, 1), clamp(value - dy, 0, 1)
         end
 
-        call(node.onChange, text())
+        change()
         popup:redraw()
         panel:redraw()
       end
@@ -4389,7 +4405,7 @@ local function captureKey(panel, state, node, event)
     return event.type == "keyUp" or event.type == "text"
   end
 
-  if event.key ~= "Escape" then
+  if event.key ~= "Escape" and combination(event) ~= node.text then
     call(node.onChange, combination(event))
   end
 
@@ -4671,15 +4687,15 @@ local function keyList(state)
   return target and findAround(state.root, target.id, isList, nil)
 end
 
--- what Return does on a list's chosen item: the list's onOpen, as a double click does, or its onActivate, or else the item's onClick
+-- what Return does on a list's chosen item: the list's onOpen, as a double click does, or its onClick, or else the item's own onClick
 local function activateItem(list)
   local item = list.selected and list.items[list.selected]
 
   if list.selected and list.onOpen then
     list.onOpen(list.selected)
     return true
-  elseif list.selected and list.onActivate then
-    list.onActivate(list.selected)
+  elseif list.selected and list.onItemClick then
+    list.onItemClick(list.selected)
     return true
   elseif item and item.onClick then
     item.onClick(1)
@@ -6070,25 +6086,33 @@ function services.describedFunctions(props, items)
 end
 
 -- the callbacks of each type of element; a described element with an id keeps what they get, for ui.take, as its macro takes them at the next draw
--- those of ASKED are kept only by an element whose props have them as true, since they change how the element behaves
-local ASKED = { onActivate = true, onOpen = true, onSort = true }
 local CALLBACKS = {
   button = { "onClick" },
   toggle = { "onChange" },
   slider = { "onChange", "onSubmit" },
-  selector = { "onSelect" },
-  tabs = { "onSelect" },
-  dropdown = { "onSelect" },
+  selector = { "onChange" },
+  tabs = { "onChange" },
+  dropdown = { "onChange" },
   number = { "onChange", "onSubmit" },
   key = { "onChange" },
   field = { "onChange", "onSubmit" },
   path = { "onChange", "onSubmit" },
   search = { "onChange", "onSubmit" },
-  list = { "onSelect", "onActivate", "onOpen" },
-  table = { "onSelect", "onActivate", "onOpen", "onSort" },
-  tree = { "onSelect", "onActivate", "onOpen", "onToggle", "onMark" },
-  section = { "onToggle" },
+  list = { "onSelect" },
+  table = { "onSelect" },
+  tree = { "onSelect", "onToggle", "onMark" },
+  section = { "onChange" },
   color = { "onChange" },
+}
+
+-- the callbacks that an element keeps only when its props have them as true, since they change how it behaves: a clicked column or row is
+-- a button, and a list with onClick or onOpen highlights the item under the pointer and gives Return to them
+local ASKED = {
+  column = { "onClick" },
+  row = { "onClick" },
+  list = { "onClick", "onOpen" },
+  table = { "onClick", "onOpen", "onSort" },
+  tree = { "onClick", "onOpen" },
 }
 
 -- what each type's element function takes besides its props: its children, a value, choices, columns and rows, or nodes; the others take a value
@@ -6102,7 +6126,7 @@ local TAKES = {
 local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step valid clickable alpha placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onActivate onOpen onSort "
+  .. "sort ascending vertical wrap label look min max step valid alpha placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
   .. "onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
 end
@@ -6118,25 +6142,28 @@ local function build(panel, description)
     end
   end
 
-  -- a column or row with clickable = true is clicked like a button
   local elementType = description.type
   services.describedFunctions(props, elementType == "list" or elementType == "table" or elementType == "tree")
-  local callbacks = CALLBACKS[elementType] or (props.clickable and { "onClick" }) or {}
-  props.clickable = nil
+  local callbacks = shallowCopy(CALLBACKS[elementType] or {})
+
+  for _, callback in ipairs(ASKED[elementType] or {}) do
+    if props[callback] == true then
+      callbacks[#callbacks + 1] = callback
+    end
+  end
 
   -- a field with valid = false refuses the submit, as a Lua onSubmit that returns false does
   local refuses = (elementType == "field" or elementType == "path") and props.valid == false
 
   for _, callback in ipairs(callbacks) do
     local id = props.id
-    local asked = props[callback] == true
     props[callback] = nil
 
     if refuses and callback == "onSubmit" then
       props.onSubmit = function()
         return false
       end
-    elseif id and (asked or not ASKED[callback]) then
+    elseif id then
       -- onToggle gets a node's new state second, onChange whether a drag gave the value, and onMark a mark's id second and its new state third
       props[callback] = function(value, second, third)
         local taken = panelState(panel).taken
@@ -6455,7 +6482,7 @@ ecs.service.register({
   },
   list = {
     sig = "value<ui.Element>(value<ui.ListProps?> props, value<ui.Child[]?> children)",
-    doc = "Items below each other, which scroll; selected is the chosen one, a press chooses one for onSelect, and a click gives it to onActivate\n"
+    doc = "Items below each other, which scroll; selected is the chosen one, a press chooses one for onSelect, a click gives it to onClick, and a double click or Return to onOpen\n"
         .. "@param props The list's properties (ui.ListProps), which must have an id\n"
         .. "@param children The items, from the top; those with selectable = false, such as headings, are not items; none if nil\n"
         .. "@return The list",
@@ -6473,7 +6500,7 @@ ecs.service.register({
     sig = "value<ui.Element>(value<ui.Text> title, value<ui.SectionProps?> props, value<ui.Child[]?> children)",
     doc = "A heading with an arrow over elements, which a click on the heading shows and hides; in a list, its elements are the list's items\n"
         .. "@param title The heading: a text, or spans, as a text takes\n"
-        .. "@param props The section's properties (ui.SectionProps); the plugin keeps open, and onToggle gets the new state\n"
+        .. "@param props The section's properties (ui.SectionProps); the plugin keeps open, and onChange gets the new state\n"
         .. "@param children The elements, from the top, below the heading while it is open; none if nil\n"
         .. "@return The section",
     fn = elements.section,
@@ -6497,7 +6524,7 @@ ecs.service.register({
   },
   tree = {
     sig = "value<ui.Element>(value<ui.TreeNode[]?> nodes, value<ui.TreeProps?> props)",
-    doc = "A list of nodes, each below its parent and indented, which open and close; onSelect, onActivate and onToggle get a node's id\n"
+    doc = "A list of nodes, each below its parent and indented, which open and close; onSelect, onClick, onOpen and onToggle get a node's id\n"
         .. "@param nodes The top nodes, each with its children (ui.TreeNode); none if nil\n"
         .. "@param props The tree's properties (ui.TreeProps), which must have an id; open names the open nodes\n"
         .. "@return The tree",
@@ -6552,7 +6579,7 @@ ecs.service.register({
   },
   selector = {
     sig = "value<ui.Element>(int selected, value<ui.Text[]?> choices, value<ui.ChoiceProps?> props)",
-    doc = "One of a few choices, side by side; onSelect gets the number of the clicked one\n"
+    doc = "One of a few choices, side by side; onChange gets the number of the clicked one\n"
         .. "@param selected The chosen one's number, from 1; 0 for none\n"
         .. "@param choices The labels to choose from, from the left, each a text or spans with icons, as a button's; none if nil\n"
         .. "@param props The selector's properties (ui.ChoiceProps)\n"
@@ -6561,7 +6588,7 @@ ecs.service.register({
   },
   tabs = {
     sig = "value<ui.Element>(int selected, value<ui.Text[]?> choices, value<ui.ChoiceProps?> props)",
-    doc = "Tabs: headers of the choices, with a line under the chosen one; onSelect gets the number of the clicked one\n"
+    doc = "Tabs: headers of the choices, with a line under the chosen one; onChange gets the number of the clicked one\n"
         .. "@param selected The chosen tab's number, from 1\n"
         .. "@param choices The tabs' labels, from the left, each a text or spans with icons, as a button's; none if nil\n"
         .. "@param props The tabs' properties (ui.ChoiceProps)\n"
@@ -6570,7 +6597,7 @@ ecs.service.register({
   },
   dropdown = {
     sig = "value<ui.Element>(int selected, value<string[]?> choices, value<ui.ChoiceProps?> props)",
-    doc = "One of a list of choices, which a click opens; onSelect gets the number of the chosen one\n"
+    doc = "One of a list of choices, which a click opens; onChange gets the number of the chosen one\n"
         .. "@param selected The chosen one's number, from 1, whose text the closed dropdown shows; 0 for none\n"
         .. "@param choices The texts to choose from, from the top; none if nil\n"
         .. "@param props The dropdown's properties (ui.ChoiceProps)\n"

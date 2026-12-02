@@ -247,7 +247,7 @@ function Keys:addRow()
         placeholder = "Function",
         -- the functions' names are in folders by their dots, as ecs.workspace.switch2
         folders = ".",
-        onSelect = function(selected)
+        onChange = function(selected)
           self.newFunction = selected
         end,
       }),
@@ -255,7 +255,7 @@ function Keys:addRow()
         id = "new:scope",
         width = 0,
         grow = 2,
-        onSelect = function(selected)
+        onChange = function(selected)
           self.newScope = selected
         end,
       }),
@@ -289,7 +289,7 @@ function Keys:view()
       sections[#sections + 1] = ui.section(scopeTitle(scope, self.titles), {
         id = "scope:" .. scope,
         open = self.query ~= "" or not self.closed[scope],
-        onToggle = function(open)
+        onChange = function(open)
           self.closed[scope] = not open or nil
           self.panel:redraw()
         end,

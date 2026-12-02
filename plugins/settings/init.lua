@@ -199,7 +199,7 @@ function Settings:control(setting)
       selected = choice == setting.value and i or selected
     end
 
-    return ui.dropdown(selected, setting.choices, { id = id, grow = 1, onSelect = function(choice) self:set(setting, setting.choices[choice]) end })
+    return ui.dropdown(selected, setting.choices, { id = id, grow = 1, onChange = function(choice) self:set(setting, setting.choices[choice]) end })
   elseif setting.type == "key" then
     return ui.key(setting.value, { id = id, grow = 1, onChange = function(key) self:set(setting, key) end })
   elseif setting.type == "path" then
@@ -322,7 +322,7 @@ function Settings:view()
       sections[#sections + 1] = ui.section(owner == "ecs" and "Core" or owner, {
         id = "owner:" .. owner,
         open = self:isOpen(owner),
-        onToggle = function(open)
+        onChange = function(open)
           self.closed[owner] = not open or nil
           self:refresh()
         end,

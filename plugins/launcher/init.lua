@@ -133,7 +133,7 @@ function Launcher:view()
         self.selected = index
         self.panel:redraw()
       end,
-      onActivate = function(index)
+      onClick = function(index)
         open(self.entries[index])
       end,
     }, rows),
