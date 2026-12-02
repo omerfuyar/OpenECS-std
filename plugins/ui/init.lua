@@ -7238,7 +7238,7 @@ ecs.service.register({
   styles = {
     sig = "value<ui.Styles>()",
     doc = "Give ui's own styles, which its views and the first-party views use so they look alike\n"
-        .. "@return Copies of the styles view, item, title, heading and note, which an element's style prop takes",
+        .. "@return Copies of the styles view, item, title, heading, note and bar, which an element's style prop takes",
     fn = services.styles,
   },
   inspect = {
