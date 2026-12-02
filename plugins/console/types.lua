@@ -1,0 +1,21 @@
+---@meta
+-- The types of the console's tables, for editors. The console never runs this file: OpenECS --definitions adds it to the console's
+-- definitions (OpenECS DESIGN 10.10).
+
+---An entry of the console, as console.entries gives it.
+---@class console.Entry
+---@field text string what was added, which may hold many lines
+---@field level string debug, info, warn or error
+---@field source string where it comes from: what the plugin that added it says, such as "game", or the plugin whose log line it is
+---@field time string when it was added last, as hours, minutes and seconds
+---@field count integer how many times it was added in a row
+---@field serial integer its place among every entry added, which orders it and names its box
+---@field file string? the first file that it names
+---@field line integer? the line of that file
+---@field links console.Link[]? more links, which the plugin that added it gives
+
+---A link of an entry's, after its place: a text, and what a click on it does.
+---@class console.Link
+---@field text string
+---@field tooltip string?
+---@field onClick fun()

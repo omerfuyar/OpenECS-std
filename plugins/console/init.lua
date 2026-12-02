@@ -25,23 +25,6 @@ local SORT_RANKS = { newest = 1, oldest = 2, level = 3, source = 4 }
 -- the colour of a console's badge, by the worst level of the entries it counts; info's and debug's is the text colour
 local BADGE_COLORS = { warn = "warning", error = "error" }
 
----@class console.Entry
----@field text string what was added, which may hold many lines
----@field level string debug, info, warn or error
----@field source string where it comes from: what the plugin that added it says, such as "game", or the plugin whose log line it is
----@field time string when it was added last, as hours, minutes and seconds
----@field count integer how many times it was added in a row
----@field serial integer its place among every entry added, which orders it and names its box
----@field file string? the first file that it names
----@field line integer? the line of that file
----@field links console.Link[]? more links, which the plugin that added it gives
-
----A link of an entry's, after its place: a text, and what a click on it does.
----@class console.Link
----@field text string
----@field tooltip string?
----@field onClick fun()
-
 local entries = {} ---@type console.Entry[]
 local added = 0 -- grows with each add, so a panel knows when its filtered entries are old
 local panels = {} ---@type table<ecs.Panel, table>
@@ -476,14 +459,14 @@ ecs.panel.registerType({
 })
 
 ecs.service.register({
-  add = { sig = "void(string text, string level, value links, string source)", doc = "Add an entry to the console, which stacks on the last one when it is equal, from the same source\n@param text The entry's text, which may hold many lines\n@param level debug, info, warn or error; info when it is none of them\n@param links Lua only, or nil: more links after the place it names, each a table of its text, tooltip and onClick (console.Link)\n@param source Where it comes from, such as \"game\", which the console's checkboxes show or hide; \"output\" when empty or nil", fn = function(text, level, links, source)
+  add = { sig = "void(string text, string level, value<console.Link[]?> links, string source)", doc = "Add an entry to the console, which stacks on the last one when it is equal, from the same source\n@param text The entry's text, which may hold many lines\n@param level debug, info, warn or error; info when it is none of them\n@param links Lua only, or nil: more links after the place it names, each a table of its text, tooltip and onClick (console.Link)\n@param source Where it comes from, such as \"game\", which the console's checkboxes show or hide; \"output\" when empty or nil", fn = function(text, level, links, source)
     add(text, level, links, source)
   end },
   clear = { sig = "void()", doc = "Clear the console", fn = function()
     entries = {}
     redraw()
   end },
-  entries = { sig = "value()", doc = "The console's entries\n@return The entries, each a table of its text, level, time, count, and the file and line it names (console.Entry)", fn = function()
+  entries = { sig = "value<console.Entry[]>()", doc = "The console's entries\n@return The entries, each a table of its text, level, time, count, and the file and line it names (console.Entry)", fn = function()
     return entries
   end },
   setFolder = { sig = "void(string folder)", doc = "Say which folder the files that the entries name are in\n@param folder The folder's path, ending with a slash", fn = function(path)

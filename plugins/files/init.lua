@@ -14,15 +14,7 @@ local folder = "" -- the shown folder, ending with a slash
 local watching = nil -- the watch of the folder, or nil
 local panels = {} ---@type table<ecs.Panel, table>
 
----What the tool gives the files panel. Every field may be left out.
----@class files.Handlers
----@field open? fun(path: string) opens a file, by its path in the folder, at a double click
----@field choose? fun(path: string) shows a file that a click or a key chose, by its path in the folder, such as in a preview
----@field kinds? {label: string, make: fun(path: string): boolean?, string?}[] the files that New makes: make gets the new file's path in the folder
----@field rename? fun(from: string, to: string): boolean?, string? renames or moves a file in place of the panel
----@field deleteNote? fun(path: string): string? a text for the question before a file is deleted, such as the files that name it
----@field icon? fun(path: string, folder: boolean): {image: string?, icon: string?, label: string?, color: string?}? a file's or a folder's icon in the grid, folder true for a folder: an image by its path in the folder, or one of ui's icons, its label and its colour
-local handlers = {}
+local handlers = {} ---@type files.Handlers
 local menu
 
 -- every files panel draws again when it comes (redrawOn)
@@ -763,7 +755,7 @@ ecs.service.register({
   folder = { sig = "string()", doc = "The shown folder\n@return The folder's path, ending with a slash, or an empty text", fn = function()
     return folder
   end },
-  setHandlers = { sig = "void(value handlers)", doc = "Say how files open, which files New makes, and what a rename does\n@param handlers The handlers (files.Handlers)", fn = function(given)
+  setHandlers = { sig = "void(value<files.Handlers> handlers)", doc = "Say how files open, which files New makes, and what a rename does\n@param handlers The handlers (files.Handlers)", fn = function(given)
     handlers = given or {}
   end },
   selected = { sig = "string(handle<ecs.panel> panel)", doc = "The chosen file or folder in a files panel's grid\n@param panel The files panel\n@return Its path in the folder, or an empty text", fn = function(panel)
