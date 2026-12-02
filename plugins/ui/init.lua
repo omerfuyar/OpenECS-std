@@ -3720,7 +3720,14 @@ function paint(node, surface, state)
   elseif node.type == "dropdown" then
     draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, pressed and "accent" or hover and "buttonHover" or "button")
     local room = box.width - 3 * size.paddingX - line / 2
-    draw.text(surface, font, ellipsize(font, tostring(node.value or ""), textSize, room), box.x + size.paddingX, textY, textSize, node.color or "text")
+    -- with nothing chosen, it shows its placeholder, dimmed, as a field does
+    local shown, color = tostring(node.value or ""), node.color or "text"
+
+    if node.value == nil and node.placeholder then
+      shown, color = tostring(node.placeholder), "textDim"
+    end
+
+    draw.text(surface, font, ellipsize(font, shown, textSize, room), box.x + size.paddingX, textY, textSize, color)
     arrow(surface, box.x + box.width - size.paddingX - line / 4, box.y + box.height / 2, line / 4, "textDim")
   elseif node.type == "selector" and node.look == "tabs" then
     paintTabs(node, surface, state)

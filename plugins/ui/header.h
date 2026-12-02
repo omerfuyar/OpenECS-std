@@ -139,7 +139,7 @@ struct UiProps
     const char *gutter;            // what a text shows, dimmed, before its first line, such as its line's number; its lines start after it, and a wrapMark stands at its end
     UiFlag vertical;               // a separator up a row
     const char *label;             // a toggle's label
-    const char *placeholder;       // the text an empty field shows, dimmed, until it is typed in
+    const char *placeholder;       // the text an empty field, or a dropdown with nothing chosen, shows, dimmed
     const char *look;              // a toggle's look: "check" or "switch"
     const char *anchor;            // a list's edge that keeps it there, "start" or "end", as new items come; elsewhere the item at its top stays in place
     f64 min;                       // a slider's or number's least value; min and max count when they differ
