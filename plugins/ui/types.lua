@@ -8,6 +8,9 @@
 ---A child of a container: an element, or false, which is left out, so a child shows on a condition.
 ---@alias ui.Child ui.Element|false
 
+---What an image element shows: an image file's path, or an image of draw, such as one that draw.newImage made.
+---@alias ui.ImageSource string|draw.image
+
 ---An element's rectangle in the last layout, in layout units.
 ---@class ui.Rect
 ---@field x number

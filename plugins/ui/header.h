@@ -277,6 +277,16 @@ static inline void Ui_SetString(ECSValue *table, const char *name, const char *t
     }
 }
 
+static inline void Ui_SetHandle(ECSValue *table, const char *name, const char *type, void *object)
+{
+    ECSValue *field = object == nullptr ? nullptr : Ui_NewField(table, name);
+
+    if (field != nullptr && ECSValue_SetHandle(field, type, object))
+    {
+        Ui_current->failed = true;
+    }
+}
+
 static inline void Ui_SetNumber(ECSValue *table, const char *name, f64 number)
 {
     ECSValue *field = Ui_NewField(table, name);
@@ -1509,6 +1519,8 @@ static inline const char *Ui_OpenedBlock(const char *id)
 #define UI_SEPARATOR(...) ((void)Ui_Add("separator", &(UiProps){__VA_ARGS__}))
 #define UI_SPACE(...) ((void)Ui_Add("space", &(UiProps){__VA_ARGS__}))
 #define UI_IMAGE(path, ...) Ui_SetString(Ui_Add("image", &(UiProps){__VA_ARGS__}), "value", (path))
+// an image element of an image of draw, such as draw.newImage makes, in place of a file's path, as ui.image takes either
+#define UI_PICTURE(image, ...) Ui_SetHandle(Ui_Add("image", &(UiProps){__VA_ARGS__}), "value", "draw.image", (image))
 #define UI_LABEL(...) ((const UiSpan[]){__VA_ARGS__, {0}})
 #define UI_PIN(id, ...) Ui_Pin((id), &(UiProps){__VA_ARGS__})
 #define UI_ICON(name, ...) Ui_SetString(Ui_Add("icon", &(UiProps){__VA_ARGS__}), "value", (name))
