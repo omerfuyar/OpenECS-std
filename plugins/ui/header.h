@@ -20,7 +20,7 @@
 // writes the new state into its bool. Where ui needs an answer at once, or a callback reads more naturally, the props take C functions, as Lua's take
 // Lua functions: onDrag, onDragOver, onDrop and onMenu, which get the props' user first. The plugin's Init calls Ui_Init, and the panel's Event gives
 // each event to Ui_Event.
-// The macros cover every element of Lua's ui, with the same props, so a plugin in C builds the same interface as one in Lua.
+// The macros cover every element of Lua's ui but graph, with the same props, so a plugin in C builds the same interface as one in Lua.
 
 #include <ctype.h>
 #include <stdio.h>
