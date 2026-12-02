@@ -129,7 +129,7 @@
 ---@class ui.TreeNode
 ---@field id any
 ---@field label? ui.Text The id as text if missing.
----@field color? ecs.Color
+---@field color? ecs.Color The label's colour, the text's if missing.
 ---@field children? ui.TreeNode[]
 ---@field marks? ui.TreeMark[] Short labels at the end of the node's row, each on or off, such as an eye and a lock.
 
@@ -255,6 +255,7 @@
 ---the choice's tooltip names; a missing or empty one names none.
 ---@field onChange? fun(choice: integer) Gets the number of the chosen one, from 1, when it is another.
 ---@field folders? string A dropdown's separator of folders, such as ".": its choices are paths, shown a folder at a time.
+---@field placeholder? string The text a dropdown shows, dimmed, while nothing is chosen.
 
 ---A field; it needs an id, which keeps what is typed.
 ---@class ui.FieldProps: ui.Props
@@ -276,7 +277,7 @@
 ---@field id string
 ---@field onChange? fun(combination: string) Gets the combination that a key press gives, when it is another.
 
----A path; it needs an id, which keeps what is typed.
+---A search, a field with a button that clears it; its id is "search" unless given.
 ---@class ui.SearchProps: ui.Props
 ---@field id? string The field's id; "search" if missing.
 ---@field onChange? fun(query: string) Gets each edit, and "" when the search is cleared.
@@ -340,4 +341,9 @@
 ---@class ui.Taken
 ---@field value boolean|number|string|nil The callback's first argument: a new state, number, text or choice, an item's number, or a node's or column's id.
 ---@field open? boolean onToggle's second argument: whether the node is open now.
+---@field dragging? boolean onChange's second argument: whether a drag gave the value.
+---@field mark? any onMark's second argument: the mark's id.
+---@field on? boolean onMark's third argument: whether the mark is on now.
+---@field how? "toggle"|"range" A board's onSelect's second argument: how the press chose, or nil for a plain press.
+---@field between? any[] A board's onSelect's third argument: the blocks a rectangle touched.
 

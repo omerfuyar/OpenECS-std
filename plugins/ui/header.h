@@ -1,5 +1,5 @@
 // ui in C. Each draw describes the elements in an immediate style, with macros in the manner of Clay's CLAY, and ui builds them with the same element
-// functions as for Lua (DESIGN 12). A container's block holds its children:
+// functions as for Lua (DESIGN 5). A container's block holds its children:
 //
 //     UI_SHOW(&ui, panel, surface)
 //     {
@@ -20,7 +20,7 @@
 // writes the new state into its bool. Where ui needs an answer at once, or a callback reads more naturally, the props take C functions, as Lua's take
 // Lua functions: onDrag, onDragOver, onDrop and onMenu, which get the props' user first. The plugin's Init calls Ui_Init, and the panel's Event gives
 // each event to Ui_Event.
-// The macros cover every element of Lua's ui, with the same props, so a plugin in C builds the same interface as one in Lua.
+// The macros cover every element of Lua's ui but graph, with the same props, so a plugin in C builds the same interface as one in Lua.
 
 #include <ctype.h>
 #include <stdio.h>
@@ -139,7 +139,7 @@ struct UiProps
     const char *gutter;            // what a text shows, dimmed, before its first line, such as its line's number; its lines start after it, and a wrapMark stands at its end
     UiFlag vertical;               // a separator up a row
     const char *label;             // a toggle's label
-    const char *placeholder;       // the text an empty field shows, dimmed, until it is typed in
+    const char *placeholder;       // the text an empty field, or a dropdown with nothing chosen, shows, dimmed
     const char *look;              // a toggle's look: "check" or "switch"
     const char *anchor;            // a list's edge that keeps it there, "start" or "end", as new items come; elsewhere the item at its top stays in place
     f64 min;                       // a slider's or number's least value; min and max count when they differ
@@ -220,6 +220,7 @@ typedef struct UiTreeNode
     bool *open;
     const UiTreeMark *marks; // nullptr for none
     const UiSpan *spans;     // the label as spans, in place of label; nullptr for the label
+    const char *color;       // the label's colour; nullptr for the text's
 } UiTreeNode;
 
 /// @brief A wire of a board, from a pin to a pin, by their ids. A list of wires ends with one whose from is nullptr.
@@ -1240,6 +1241,7 @@ static inline void Ui_AddTreeNodes(ECSValue *list, ECSValue *open, const UiTreeN
         ECSValue_SetTable(item);
         Ui_SetString(item, "id", node->id);
         Ui_SetLabel(item, "label", node->label, node->spans);
+        Ui_SetString(item, "color", node->color);
 
         if (node->children != nullptr)
         {

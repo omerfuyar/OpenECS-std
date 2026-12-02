@@ -3710,7 +3710,7 @@ function paint(node, surface, state)
     end
   elseif node.type == "color" then
     -- the swatch shows a colour with alpha over a light and a dark half, so its alpha shows
-    draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, (pressed or hover) and "buttonHover" or "button")
+    draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, pressed and "accent" or hover and "buttonHover" or "button")
     local inset = size.paddingY
     local width, height = box.width - 2 * inset, box.height - 2 * inset
     draw.fill(surface, box.x + inset, box.y + inset, width / 2, height, "#FFFFFF")
@@ -3718,9 +3718,16 @@ function paint(node, surface, state)
     draw.fill(surface, box.x + inset, box.y + inset, width, height, node.value)
     draw.outline(surface, box.x + inset, box.y + inset, width, height, 1, "textDim")
   elseif node.type == "dropdown" then
-    draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, (pressed or hover) and "buttonHover" or "button")
+    draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, pressed and "accent" or hover and "buttonHover" or "button")
     local room = box.width - 3 * size.paddingX - line / 2
-    draw.text(surface, font, ellipsize(font, tostring(node.value or ""), textSize, room), box.x + size.paddingX, textY, textSize, node.color or "text")
+    -- with nothing chosen, it shows its placeholder, dimmed, as a field does
+    local shown, color = tostring(node.value or ""), node.color or "text"
+
+    if node.value == nil and node.placeholder then
+      shown, color = tostring(node.placeholder), "textDim"
+    end
+
+    draw.text(surface, font, ellipsize(font, shown, textSize, room), box.x + size.paddingX, textY, textSize, color)
     arrow(surface, box.x + box.width - size.paddingX - line / 4, box.y + box.height / 2, line / 4, "textDim")
   elseif node.type == "selector" and node.look == "tabs" then
     paintTabs(node, surface, state)
@@ -7238,7 +7245,7 @@ ecs.service.register({
   styles = {
     sig = "value<ui.Styles>()",
     doc = "Give ui's own styles, which its views and the first-party views use so they look alike\n"
-        .. "@return Copies of the styles view, item, title, heading and note, which an element's style prop takes",
+        .. "@return Copies of the styles view, item, title, heading, note and bar, which an element's style prop takes",
     fn = services.styles,
   },
   inspect = {
@@ -7580,7 +7587,7 @@ ecs.service.register({
         .. "@param panel The panel that showed the description\n"
         .. "@param id The described element's id; \"\" for the link that a click gave in a described text without an id\n"
         .. "@param callback The callback's name, such as \"onClick\", \"onChange\" or \"onToggle\"\n"
-        .. "@return What the callback got, as value and, for onToggle, open; nil if it did not run or was taken already",
+        .. "@return What the callback got, as value and, for onToggle, open, for onChange, dragging, for onMark, mark and on, and for a board's onSelect, how and between; nil if it did not run or was taken already",
     fn = services.take,
   },
 })

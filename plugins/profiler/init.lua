@@ -1,4 +1,4 @@
--- The profiler: a panel of where the main thread's time goes, by step of the main loop, by plugin and by panel (DESIGN 32).
+-- The profiler: a panel of where the main thread's time goes, by step of the main loop, by plugin, by panel and by Lua function (DESIGN 32).
 -- The core measures while the setting ecs.profile is on (OpenECS DESIGN 3.5); the panel shows what it measured, built with the ui standard plugin.
 
 local ecs = require("ecs")
