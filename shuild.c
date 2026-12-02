@@ -145,6 +145,7 @@ static const char *const STB_FOLDERS[] = {"stb", "other/stb"};
 // every standard plugin links nothing but OpenECS and the SDL libraries beside it, and on Windows the system's libraries it uses; the code of its other libraries is compiled into it
 static const PluginNeeds PLUGIN_NEEDS[] = {
     {"image", {"nanosvg/src", NULL}, NULL, {NULL}, {NULL}, false},
+    {"fs", {NULL}, NULL, {NULL}, {"shell32", NULL}, false},
     {"audio", {"dr_libs", NULL}, NULL, {NULL}, {NULL}, false},
     {"net", {"SDL_net", "SDL_net/include", NULL}, MBEDTLS_FLAGS, {&MBEDTLS, NULL}, {"ws2_32", "iphlpapi", "crypt32", NULL}, false},
     {"gltf", {"cgltf", "cglm/include", NULL}, NULL, {NULL}, {NULL}, false},

@@ -9,6 +9,7 @@
 local ecs = require("ecs")
 local ui = require("ui")
 local process = require("process")
+local fs = require("fs")
 
 local STYLES = ui.styles()
 local LIMIT = 2000
@@ -96,11 +97,8 @@ end
 local isWindows = package.config:sub(1, 1) == "\\"
 
 local function isFile(path)
-  local file = io.open(path, "rb")
-  if file then
-    file:close()
-  end
-  return file ~= nil
+  local info = fs.info(path)
+  return info ~= nil and info.type == "file"
 end
 
 -- The path of a command's program: a path as it is, and a name in the folders of PATH. On Windows, a name may lack its ending,
