@@ -1560,8 +1560,31 @@ typedef struct UiPopupDesc
     void (*Event)(void *user, const ECSPanelEvent *event); // gets the events that ui did not take, or nullptr
     void (*Closed)(void *user);                            // runs when the popup closes, after ui forgets it, or nullptr
     const char *edit;                                      // the id of the element that gets the keys at the first show, such as a field, which then takes typed text, or nullptr
+    const char *background;                                // its background: a colour, nullptr for overlay, or "" for none
+    const char *border;                                    // the line around it: a colour, nullptr for frame, or "" for none
     void *user;                                            // what the functions get
 } UiPopupDesc;
+
+/// @brief Sets a field of the look that Ui_OpenPopup gives ui: a text, false for "", or nothing for nullptr.
+static inline SHUResult Ui__SetLook(ECSValue *look, const char *name, const char *text)
+{
+    ECSValue *field = nullptr;
+
+    if (text == nullptr)
+    {
+        return SHUResult_Ok;
+    }
+
+    SHU_ReturnResult(ECSValue_SetTableField(look, name, &field));
+
+    if (text[0] == '\0')
+    {
+        ECSValue_SetBool(field, false);
+        return SHUResult_Ok;
+    }
+
+    return ECSValue_SetString(field, text);
+}
 
 /// @brief A popup that Ui_OpenPopup opened: its description and the Ui it shows with. Its Closed function frees it.
 typedef struct Ui__Popup
@@ -1643,8 +1666,31 @@ static inline SHUWUR SHUResult Ui_OpenPopup(Ui *ui, ECSPanel panel, const UiPopu
         return result;
     }
 
-    // the element's id is copied by ui, so the description may be gone after the call
-    ui->functions.hostPopup(made->popup, desc->edit != nullptr ? desc->edit : "");
+    // ui copies the look, so the description may be gone after the call
+    ECSValue *look = nullptr;
+    result = ECSValue_Create(&look);
+
+    if (result == SHUResult_Ok)
+    {
+        ECSValue_SetTable(look);
+        result = Ui__SetLook(look, "edit", desc->edit);
+        result = result == SHUResult_Ok ? Ui__SetLook(look, "background", desc->background) : result;
+        result = result == SHUResult_Ok ? Ui__SetLook(look, "border", desc->border) : result;
+    }
+
+    if (result == SHUResult_Ok)
+    {
+        ui->functions.hostPopup(made->popup, look);
+    }
+
+    ECSValue_Destroy(&look);
+
+    if (result != SHUResult_Ok)
+    {
+        ECSPopup_Close(&made->popup);
+        return result;
+    }
+
     *retPopup = made->popup;
     return SHUResult_Ok;
 }
