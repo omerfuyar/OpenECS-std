@@ -85,7 +85,7 @@ local styles = {
 local TOOLTIP_DELAY, TOOLTIP_TIME = 0.5, 5
 
 -- the elements that take the pointer
-local INTERACTIVE = { button = true, toggle = true, selector = true, dropdown = true, slider = true, field = true, key = true, color = true }
+local INTERACTIVE = { button = true, toggle = true, selector = true, dropdown = true, slider = true, field = true, key = true, color = true, pin = true }
 
 -- the elements that take typing while they have the keys
 local TAKES_TYPING = { field = true, key = true }
@@ -205,6 +205,29 @@ local recorded = 0 -- how many calls the show has recorded
 local recordClip -- the clip of the calls now, { left, top, right, bottom, x, y, width, height, outer, scroll }, or nil
 local recordScroll -- the scroll element whose children the calls now draw, { id, outer }, or nil
 
+-- A board's blocks are laid out in the board's own units, which its view moves and zooms (DESIGN 5): while a board draws them, view is
+-- { x, y, zoom }, and draw below puts a point x, y of the board at view.x + x * zoom, view.y + y * zoom of the panel, and scales sizes,
+-- thicknesses and text; it is nil out of a board. The table also holds the board's functions, as the main chunk has room for few more locals
+local board = { view = nil }
+
+-- a rectangle of the board that draws now, in the panel's layout units
+function board.rect(x, y, width, height)
+  local view = board.view
+
+  if not view then
+    return x, y, width, height
+  end
+
+  local zoom = view.zoom
+  return view.x + x * zoom, view.y + y * zoom, width * zoom, height * zoom
+end
+
+-- a length of the board that draws now, such as a radius or a thickness, in the panel's layout units
+function board.length(length)
+  local view = board.view
+  return view and length * view.zoom or length
+end
+
 -- room around a call's rectangle, in layout units, for smooth edges and slanted letters
 local CALL_EDGE = 2
 
@@ -275,6 +298,8 @@ end
 draw = setmetatable({}, { __index = drawn })
 
 function draw.fill(surface, x, y, width, height, color)
+  x, y, width, height = board.rect(x, y, width, height)
+
   if not recording then
     return onGpu.painterOf(surface).fill(surface, x, y, width, height, color)
   end
@@ -284,6 +309,9 @@ function draw.fill(surface, x, y, width, height, color)
 end
 
 function draw.outline(surface, x, y, width, height, thickness, color)
+  x, y, width, height = board.rect(x, y, width, height)
+  thickness = board.length(thickness)
+
   if not recording then
     return onGpu.painterOf(surface).outline(surface, x, y, width, height, thickness, color)
   end
@@ -293,6 +321,9 @@ function draw.outline(surface, x, y, width, height, thickness, color)
 end
 
 function draw.rounded(surface, x, y, width, height, radius, color)
+  x, y, width, height = board.rect(x, y, width, height)
+  radius = board.length(radius)
+
   if not recording then
     return onGpu.painterOf(surface).rounded(surface, x, y, width, height, radius, color)
   end
@@ -302,6 +333,9 @@ function draw.rounded(surface, x, y, width, height, radius, color)
 end
 
 function draw.roundedOutline(surface, x, y, width, height, radius, thickness, color)
+  x, y, width, height = board.rect(x, y, width, height)
+  radius, thickness = board.length(radius), board.length(thickness)
+
   if not recording then
     return onGpu.painterOf(surface).roundedOutline(surface, x, y, width, height, radius, thickness, color)
   end
@@ -311,6 +345,9 @@ function draw.roundedOutline(surface, x, y, width, height, radius, thickness, co
 end
 
 function draw.circle(surface, x, y, radius, thickness, color)
+  x, y = board.rect(x, y, 0, 0)
+  radius, thickness = board.length(radius), board.length(thickness)
+
   if not recording then
     return onGpu.painterOf(surface).circle(surface, x, y, radius, thickness, color)
   end
@@ -320,6 +357,8 @@ function draw.circle(surface, x, y, radius, thickness, color)
 end
 
 function draw.image(surface, picture, x, y, width, height)
+  x, y, width, height = board.rect(x, y, width, height)
+
   if not recording then
     return onGpu.painterOf(surface).image(surface, picture, x, y, width, height)
   end
@@ -329,6 +368,9 @@ function draw.image(surface, picture, x, y, width, height)
 end
 
 function draw.text(surface, font, text, x, y, textSize, color)
+  x, y = board.rect(x, y, 0, 0)
+  textSize = board.length(textSize)
+
   if not recording then
     return onGpu.painterOf(surface).text(surface, font, text, x, y, textSize, color)
   end
@@ -336,7 +378,6 @@ function draw.text(surface, font, text, x, y, textSize, color)
   local width, line = measureKept(font, text, textSize)
   local call = record("text", x, y, x + width, y + line)
   call[1], call[2], call[3], call[4], call[5], call[6], call.n = font, text, x, y, textSize, color, 6
-  return width
 end
 
 -- a buffer's bytes as a string: a buffer is a string, a string.buffer or an FFI array
@@ -346,6 +387,21 @@ end
 
 -- triangles compare by the bytes of their buffers, which a plugin may fill again in place, so their call keeps the bytes as its key
 function draw.triangles(surface, points, indices, color)
+  local view = board.view
+
+  -- a board's points are put where the board shows them, in a copy, as the buffer is the plugin's
+  if view then
+    local bytes = bytesOf(points)
+    local count = #bytes / 4
+    local from, to = ffi.cast("const float *", bytes), ffi.new("float[?]", count)
+
+    for i = 0, count - 2, 2 do
+      to[i], to[i + 1] = view.x + from[i] * view.zoom, view.y + from[i + 1] * view.zoom
+    end
+
+    points = to
+  end
+
   if not recording then
     return onGpu.painterOf(surface).triangles(surface, points, indices, color)
   end
@@ -388,6 +444,8 @@ function inside.arguments()
 end
 
 function draw.clip(surface, x, y, width, height, body)
+  x, y, width, height = board.rect(x, y, width, height)
+
   if not recording then
     return onGpu.painterOf(surface).clip(surface, x, y, width, height, body)
   end
@@ -1390,7 +1448,8 @@ local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step valid open up alpha placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
-  .. "anchor onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag"):gmatch("%S+") do
+  .. "anchor x y side shape wires grid minZoom maxZoom onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag "
+  .. "onMove"):gmatch("%S+") do
   PROPS[name] = true
 end
 
@@ -1886,6 +1945,47 @@ function elements.group(props, children)
   return node
 end
 
+-- A board shows blocks at their places, which its view moves and zooms, and wires between their pins (DESIGN 5). The plugin keeps the
+-- places, the wires and which blocks are chosen, and gives them at each show: selected is the chosen block's id or a list of the chosen
+-- ones' ids, as a tree's. The board does not move its blocks: a drag gives the new places to onMove at the release
+function elements.board(props, blocks)
+  local node = element("board", props, blocks or {})
+  ecs.check(node.id, "A board needs an id, which keeps its view.")
+
+  if node.grow == nil then
+    node.grow = 1
+  end
+
+  for _, block in ipairs(node.children) do
+    ecs.check(block.type == "block", "A board holds blocks, which ui.block makes.")
+  end
+
+  return node
+end
+
+-- a block of a board: a title bar, and its children below it at x, y of the board
+function elements.block(props, children)
+  local node = element("block", props, {})
+  ecs.check(node.id and type(node.x) == "number" and type(node.y) == "number", "A block needs an id, and its place on the board as x and y.")
+  node.background, node.border = node.background or "overlay", node.border or "frame"
+  node.children[1] = elements.row({ id = node.id .. ":title", padding = size.paddingY, background = node.color or "tabRow" }, {
+    elements.text(node.title or "", { grow = 1 }),
+  })
+  node.children[2] = elements.column({ id = node.id .. ":body", padding = node.padding or styles.item.padding, gap = node.gap or styles.item.padding / 2 }, children or {})
+  node.padding, node.gap = nil, nil
+  return node
+end
+
+-- a pin of a block, where wires leave and arrive: an element placed anywhere in the block, which drags as other elements do (DESIGN 5)
+function elements.pin(id, props)
+  local node = element("pin", props, nil)
+  node.id = id
+  ecs.check(id ~= nil, "A pin needs an id, which wires name.")
+  ecs.check(node.side == nil or node.side == "in" or node.side == "out", "A pin's side is \"in\" or \"out\".")
+  ecs.check(node.shape == nil or node.shape == "dot" or node.shape == "triangle", "A pin's shape is \"dot\" or \"triangle\".")
+  return node
+end
+
 function elements.separator(props)
   return element("separator", props)
 end
@@ -2224,7 +2324,7 @@ end
 -- Layout keeps its results in each node's layout table: its natural size, its rectangle in the surface, and what was measured to draw it.
 -- The node's own fields stay the props it was described with.
 
-local CONTAINERS = { column = true, row = true, scroll = true }
+local CONTAINERS = { column = true, row = true, scroll = true, block = true }
 
 -- elements that take the whole width of a column when nothing says otherwise
 local WIDE = { field = true, key = true, dropdown = true, selector = true, slider = true, separator = true, graph = true }
@@ -2245,7 +2345,7 @@ local function stretches(node, row)
     return node.stretch
   end
 
-  return CONTAINERS[node.type] or node.type == "separator" or (not row and WIDE[node.type])
+  return CONTAINERS[node.type] or node.type == "board" or node.type == "separator" or (not row and WIDE[node.type])
 end
 
 -- the widths of a selector's choices
@@ -2589,6 +2689,15 @@ function measure(node, state, room)
     width, height = line, line
   elseif node.type == "disclosure" then
     width, height = size.checkSize, line
+  elseif node.type == "pin" then
+    width, height = size.checkSize, size.checkSize
+  elseif node.type == "board" then
+    -- each block is as large as it needs, at any place; the board shows a part of them, so it needs little room
+    for _, block in ipairs(node.children) do
+      measure(block, state, nil)
+    end
+
+    width, height = 0, 0
   else
     -- the spaces of a long list's items that are not built are as tall as those items were when they were last shown
     local kept = node.items and listKept(state, node.id)
@@ -2647,6 +2756,10 @@ local arrangeLine
 local function arrange(node, x, y, width, height, state)
   local layout = node.layout
   layout.x, layout.y, layout.width, layout.height = x, y, width, height
+
+  if node.type == "board" then
+    return board.arrange(node, state)
+  end
 
   if not CONTAINERS[node.type] then
     return
@@ -2771,6 +2884,12 @@ end
 
 local function contains(node, x, y)
   local box = node.layout
+
+  -- a block and what it holds are placed on their board, whose view moves and zooms them
+  if box.board then
+    x, y = board.point(box.board, x, y)
+  end
+
   return x >= box.x and x < box.x + box.width and y >= box.y and y < box.y + box.height
 end
 
@@ -3653,9 +3772,13 @@ function paint(node, surface, state)
     draw.fill(surface, box.x, box.y + box.height / 2 - 0.5, box.width, 1, node.color or "frame")
   elseif node.type == "scroll" then
     paintScroll(node, surface, state)
+  elseif node.type == "board" then
+    board.paint(node, surface, state)
+  elseif node.type == "pin" then
+    board.paintPin(node, surface, state, hover)
   end
 
-  if node.type ~= "scroll" then
+  if node.type ~= "scroll" and node.type ~= "board" then
     for _, child in ipairs(node.children or {}) do
       paint(child, surface, state)
     end
@@ -4026,7 +4149,7 @@ local function openDropdown(panel, state, node)
 
   local message
   popup, message = inside.popup(panel, {
-    anchor = { x = box.x * scale, y = box.y * scale, height = box.height * scale },
+    anchor = board.anchor(node, scale),
     width = width,
     height = height(),
     -- the list has the keys: Up and Down move the hover, and Return chooses
@@ -4257,7 +4380,7 @@ local function openColorPicker(panel, state, node)
 
   local message
   popup, message = inside.popup(panel, {
-    anchor = { x = box.x * scale, y = box.y * scale, height = box.height * scale },
+    anchor = board.anchor(node, scale),
     width = width,
     height = height,
     view = function(surface)
@@ -4336,6 +4459,8 @@ end
 -- does what a click on an element does; x and y are where, for a selector and a text's links, and nil for a key, and clicks is the press's
 -- place in a row of quick presses, which a clickable element's onClick gets: 2 for a double click, and 1 for a key
 local function activate(panel, state, node, x, y, clicks)
+  x, y = board.into(node, x, y)
+
   if node.type == "text" then
     -- a key gives the link that Tab stopped at
     local span = not x and linkSpans(node)[state.keyLink or 1]
@@ -4539,7 +4664,12 @@ end
 -- the elements that Tab goes through, in the order of the tree: the interactive ones, each list once, in place of its items and what is in
 -- them, which Left and Right reach, and each scroll element with more than it shows, which the keys scroll
 local function tabOrder(node, list)
-  if isList(node) or scrollable(node) or (interactive(node) and not isListItem(node)) then
+  -- Tab goes through the elements of a board's chosen blocks only
+  if node.type == "block" and not board.chosen(node) then
+    return list
+  end
+
+  if isList(node) or scrollable(node) or node.type == "board" or (interactive(node) and not isListItem(node)) then
     list[#list + 1] = node
   end
 
@@ -4741,6 +4871,12 @@ local function handleKeyDown(panel, state, event)
   end
 
   local node = state.keyTarget and findById(state.root, state.keyTarget)
+
+  if node and node.type == "board" and board.key(node, event) then
+    panel:redraw()
+    return true
+  end
+
   local list = keyList(state)
   local enter = isEnter(event) or event.key == "Space"
   local leftOrRight = event.key == "Left" or event.key == "Right"
@@ -5038,6 +5174,7 @@ local function handlePointerMove(panel, state, x, y, shift)
 
   if dragged then
     local node = dragged
+    x, y = board.into(node, x, y)
     local _, length = thumb(node)
     local travel = node.layout.height - length
 
@@ -5053,7 +5190,7 @@ local function handlePointerMove(panel, state, x, y, shift)
 
   if drag then
     local node = findById(root, drag.id)
-    local moved = x - drag.x
+    local moved = node and board.into(node, x, y) - drag.x or 0
 
     -- a drag of a few units, so a click that shakes is still a click; then each unit is a step, or a tenth of one with Shift
     if node and (drag.moved or math.abs(moved) > NUMBER_DRAG_START) then
@@ -5075,7 +5212,7 @@ local function handlePointerMove(panel, state, x, y, shift)
     local node = findById(root, state.selecting)
 
     if node and state.editing == node.id then
-      state.cursorPosition = positionAt(node, state.typed, textStart(node, state), x)
+      state.cursorPosition = positionAt(node, state.typed, textStart(node, state), (board.into(node, x, y)))
     end
 
     panel:redraw()
@@ -5086,29 +5223,42 @@ local function handlePointerMove(panel, state, x, y, shift)
     local node = findById(root, state.sliding)
 
     if node then
-      slide(state, node, x)
+      slide(state, node, (board.into(node, x, y)))
     end
 
     panel:redraw()
     return true
   end
 
-  -- a press on an item of a list with onDrag, and a move of the drag threshold, drag what onDrag gives as the core's data
+  if state.boardDrag then
+    return board.drag(panel, state, x, y)
+  end
+
+  -- a press on an item of a list with onDrag, or on another element with onDrag, and a move of the drag threshold, drag what onDrag gives as
+  -- the core's data; a pin's drag draws its wire to the pointer
   local itemDrag = state.itemDrag
 
   if itemDrag and math.abs(x - itemDrag.x) + math.abs(y - itemDrag.y) > (tonumber(ecs.setting.get("ecs.dragThreshold")) or 8) then
-    local list = findById(root, itemDrag.list)
+    local source = findById(root, itemDrag.element or itemDrag.list)
     state.itemDrag = nil
+    local dataType, value = nil, nil
 
-    if list and list.onDrag then
-      local dataType, value = list.onDrag(itemDrag.index)
+    if source and itemDrag.element then
+      dataType, value = source.onDrag()
+    elseif source and source.onDrag then
+      dataType, value = source.onDrag(itemDrag.index)
+    end
 
-      -- a popup's elements drag as a panel's do, from the popup (OpenECS DESIGN 4.6)
-      if dataType then
-        state.pressed = nil
-        panel:startDrag(dataType, value)
-        return true
+    -- a popup's elements drag as a panel's do, from the popup (OpenECS DESIGN 4.6)
+    if dataType then
+      state.pressed = nil
+
+      if source.type == "pin" and source.layout.board then
+        board.startWire(state, source, dataType, value)
       end
+
+      panel:startDrag(dataType, value)
+      return true
     end
   end
 
@@ -5164,9 +5314,23 @@ local function handlePointerDown(panel, state, event, x, y)
   -- clicks count alike on a slow computer
   state.pressClicks = event.clicks or 1
   local scroll = find(root, x, y, scrollable)
+  local scrollX, scrollY = x, y
 
-  if scroll and x >= scroll.layout.x + scroll.layout.width - size.scrollbarWidth then
-    return grabScrollbar(panel, state, scroll, y)
+  if scroll then
+    scrollX, scrollY = board.into(scroll, x, y)
+  end
+
+  if scroll and scrollX >= scroll.layout.x + scroll.layout.width - size.scrollbarWidth then
+    return grabScrollbar(panel, state, scroll, scrollY)
+  end
+
+  -- a press on a board chooses and moves its blocks, but on an element in a block, which takes it as elsewhere
+  local onBoard = find(root, x, y, function(candidate)
+    return candidate.type == "board"
+  end)
+
+  if onBoard and board.press(panel, state, event, onBoard, x, y) then
+    return true
   end
 
   -- a press on a list's item chooses it; the element under the pointer still gets the press. A tree's mark keeps the choice.
@@ -5183,6 +5347,15 @@ local function handlePointerDown(panel, state, event, x, y)
 
   state.itemDrag = item and not keeps and item.list.onDrag and { list = item.list.id, index = item.itemIndex, x = x, y = y } or nil
 
+  -- another element with onDrag, such as a board's pin, drags as an item does
+  local source = not state.itemDrag and find(root, x, y, function(candidate)
+    return candidate.onDrag ~= nil and not isList(candidate)
+  end)
+
+  if source then
+    state.itemDrag = { element = source.id, x = x, y = y }
+  end
+
   local node = find(root, x, y, interactive)
 
   if not node or not TAKES_TYPING[node.type] then
@@ -5197,20 +5370,20 @@ local function handlePointerDown(panel, state, event, x, y)
   if node and node.isNumber and state.editing ~= node.id then
     -- a press on a number that is not typed in waits: a drag sideways changes the number, and a release without one types in it
     stopEditing(panel, state)
-    state.numberDrag = { id = node.id, x = x, value = node.value, moved = false }
+    state.numberDrag = { id = node.id, x = (board.into(node, x, y)), value = node.value, moved = false }
   elseif node and node.type == "field" then
     -- the press puts the cursor where it is, with Shift it selects up to there, and a drag selects
     local edited = state.editing == node.id
     local textX = textStart(node, state)
     startEditing(panel, state, node)
-    local to = positionAt(node, state.typed, textX, x)
+    local to = positionAt(node, state.typed, textX, (board.into(node, x, y)))
     state.anchor = (edited and event.shift) and (state.anchor or state.cursorPosition) or to
     state.cursorPosition, state.selecting = to, node.id
   elseif node and node.type == "key" then
     startEditing(panel, state, node)
   elseif node and node.type == "slider" then
     state.sliding, state.slid = node.id, nil
-    slide(state, node, x)
+    slide(state, node, (board.into(node, x, y)))
   end
 
   if node or item then
@@ -5222,6 +5395,15 @@ end
 
 -- a release of the first button: a click is a press and a release on the same element
 local function handlePointerUp(panel, state, x, y)
+  local boardDrag = state.boardDrag
+  state.boardDrag, state.wire = nil, nil
+
+  if boardDrag then
+    board.release(state, boardDrag)
+    panel:redraw()
+    return true
+  end
+
   local pressed = state.pressed
   local drag = state.numberDrag
   local slid = state.sliding and findById(state.root, state.sliding)
@@ -5262,6 +5444,20 @@ end
 -- a press of the right button on a list's item that is not chosen chooses it alone, so the menu that the release opens is about it
 local function handleMenuDown(panel, state, x, y)
   local item = find(state.root, x, y, isListItem)
+  local onBoard = not item and find(state.root, x, y, function(node)
+    return node.type == "board"
+  end)
+
+  -- so does a press on a board's block
+  if onBoard then
+    local block = board.blockAt(onBoard, x, y)
+
+    if block and not onBoard.layout.chosen[block] then
+      call(onBoard.onSelect, block, nil, nil)
+      panel:redraw()
+      return true
+    end
+  end
 
   if item and not item.chosen then
     selectItem(item.list, item.itemIndex, nil)
@@ -5286,6 +5482,9 @@ local function handleMenuUp(state, x, y)
     node.list.onMenu(node.itemIndex, x, y)
   elseif isList(node) then
     node.onMenu(nil, x, y)
+  elseif node.type == "board" then
+    -- a board gives the block under the place too, or nil beside its blocks
+    node.onMenu(x, y, board.blockAt(node, x, y))
   else
     node.onMenu(x, y)
   end
@@ -5303,6 +5502,19 @@ local function handleDrop(panel, state, x, y, event)
     return node.onDrop ~= nil or (isListItem(node) and node.list.onDrop ~= nil)
   end) or nil
   local where = nil
+  -- a board gives the block under the place too, or nil beside its blocks
+  local block = node and node.type == "board" and board.blockAt(node, x, y) or nil
+
+  -- a pin's wire follows the pointer over its panel
+  if state.wire and event.type ~= "drop" then
+    state.wire.x, state.wire.y = event.type == "dragOver" and x or nil, y
+    panel:redraw()
+  end
+
+  -- the place in the element's own units, which are a board's for a board and what its blocks hold
+  if node then
+    x, y = board.into(node, x, y)
+  end
 
   if node and node.onDrop == nil then
     local box = node.layout
@@ -5324,7 +5536,7 @@ local function handleDrop(panel, state, x, y, event)
   elseif isList(node) then
     answer = node.onDragOver and node.onDragOver(nil, nil, event.dataType, event.value)
   else
-    answer = node.onDragOver and node.onDragOver(event.dataType, event.value, x, y)
+    answer = node.onDragOver and node.onDragOver(event.dataType, event.value, x, y, block)
   end
 
   ecs.check(answer == nil or answer == true or answer == false or answer == "before" or answer == "after" or answer == "into",
@@ -5355,10 +5567,570 @@ local function handleDrop(panel, state, x, y, event)
   elseif isList(node) then
     node.onDrop(nil, nil, event.dataType, event.value)
   else
-    node.onDrop(event.dataType, event.value, x, y)
+    node.onDrop(event.dataType, event.value, x, y, block)
   end
 
   return true
+end
+
+-- boards ---------------------------------------------------------------------
+
+-- A board (DESIGN 5) keeps its view under its id: the point of the board at its top left, and its zoom. Its blocks are laid out at their
+-- places in the board's units, and what they hold in the same units, each with layout.board, its board; contains and board.point move
+-- a point of the panel into them, and the draw functions above move what they draw out of them
+
+-- the grid's step of a board, or nil without one
+function board.grid(node)
+  if node.grid == nil then
+    return 16
+  end
+
+  return node.grid and node.grid > 0 and node.grid or nil
+end
+
+-- the view that a board keeps under its id, made at its first show
+function board.viewOf(state, id)
+  state.boards = state.boards or {}
+  local view = state.boards[id]
+
+  if view == nil then
+    view = { x = 0, y = 0, zoom = 1 }
+    state.boards[id] = view
+  end
+
+  return view
+end
+
+-- a point of the panel as a point of a board
+function board.point(on, x, y)
+  local box = on.layout
+  local view = box.view
+  return view.x + (x - box.x) / view.zoom, view.y + (y - box.y) / view.zoom
+end
+
+-- a point of the panel in an element's own units: a board's and what its blocks hold are the board's, and the others' the panel's
+function board.into(node, x, y)
+  local on = node.type == "board" and node or node.layout.board
+
+  -- a key gives no place
+  if on and x and y then
+    return board.point(on, x, y)
+  end
+
+  return x, y
+end
+
+-- an element's rectangle in the panel's units, where the board's view puts it
+function board.panelRect(node)
+  local box = node.layout
+  local on = box.board
+
+  if not on then
+    return box.x, box.y, box.width, box.height
+  end
+
+  local at, view = on.layout, on.layout.view
+  local zoom = view.zoom
+  return at.x + (box.x - view.x) * zoom, at.y + (box.y - view.y) * zoom, box.width * zoom, box.height * zoom
+end
+
+-- a point in an element's units as a point of the panel
+function board.toPanel(node, x, y)
+  local on = node.layout.board
+
+  if not on then
+    return x, y
+  end
+
+  local at, view = on.layout, on.layout.view
+  return at.x + (x - view.x) * view.zoom, at.y + (y - view.y) * view.zoom
+end
+
+-- where a popup of an element opens, below it or above it, in the panel's pixels
+function board.anchor(node, scale)
+  local x, y, _, height = board.panelRect(node)
+  return { x = x * scale, y = y * scale, height = height * scale }
+end
+
+-- whether a block of a board is chosen
+function board.chosen(block)
+  local on = block.layout.board
+  return on ~= nil and on.layout.chosen[block.id] == true
+end
+
+-- marks an element and what it holds as placed on a board, and keeps the board's pins by id
+function board.adopt(node, on, pins)
+  node.layout.board = on
+
+  if node.type == "pin" then
+    pins[node.id] = node
+  end
+
+  for _, child in ipairs(node.children or {}) do
+    board.adopt(child, on, pins)
+  end
+end
+
+-- a board's view moved and zoomed so that blocks show whole in the middle of it: the blocks of ids, or all
+function board.fitView(node, view, ids)
+  local wanted = nil
+
+  if type(ids) == "table" then
+    wanted = {}
+
+    for _, id in ipairs(ids) do
+      wanted[id] = true
+    end
+  end
+
+  local left, top, right, bottom = math.huge, math.huge, -math.huge, -math.huge
+
+  for _, block in ipairs(node.children) do
+    if not wanted or wanted[block.id] then
+      local box = block.layout
+      left, top = math.min(left, box.x), math.min(top, box.y)
+      right, bottom = math.max(right, box.x + box.width), math.max(bottom, box.y + box.height)
+    end
+  end
+
+  if left > right then
+    return
+  end
+
+  -- a margin of a grid's step, or of a block's padding without a grid, around them
+  local margin = board.grid(node) or styles.item.padding
+  local box = node.layout
+  local width, height = right - left + 2 * margin, bottom - top + 2 * margin
+  view.zoom = clamp(math.min(box.width / width, box.height / height), node.minZoom or 0.25, node.maxZoom or 2)
+  view.x = (left + right) / 2 - box.width / view.zoom / 2
+  view.y = (top + bottom) / 2 - box.height / view.zoom / 2
+end
+
+-- places the blocks of a board at their places, those that a drag moves where it moves them, and fits the view that ui.fit asked
+function board.arrange(node, state)
+  local layout = node.layout
+  local view = board.viewOf(state, node.id)
+  local chosen, selected = {}, node.selected
+
+  if type(selected) == "table" then
+    for _, id in ipairs(selected) do
+      chosen[id] = true
+    end
+  elseif selected ~= nil then
+    chosen[selected] = true
+  end
+
+  local drag = state.boardDrag
+  local moving = drag and drag.board == node.id and drag.moved and drag.ids
+  layout.chosen, layout.pins, layout.view = chosen, {}, view
+  view.zoom = clamp(view.zoom, node.minZoom or 0.25, node.maxZoom or 2)
+
+  for _, block in ipairs(node.children) do
+    local box = block.layout
+    local moved = moving and moving[block.id]
+    arrange(block, block.x + (moved and drag.dx or 0), block.y + (moved and drag.dy or 0), box.naturalWidth, box.naturalHeight, state)
+    board.adopt(block, node, layout.pins)
+  end
+
+  local fit = state.fits and state.fits[node.id]
+
+  if fit then
+    state.fits[node.id] = nil
+    board.fitView(node, view, fit)
+  end
+end
+
+-- the middle of a pin, in its board's units
+function board.pinCentre(pin)
+  local box = pin.layout
+  return box.x + box.width / 2, box.y + box.height / 2
+end
+
+-- a wire's curve: it leaves its first point and reaches its last sideways, the way each side's pin faces, as a strip of triangles
+board.WIRE_STEPS = 24
+
+function board.paintWire(surface, x1, y1, out1, x2, y2, out2, color)
+  local steps = board.WIRE_STEPS
+  local reach = math.max(math.abs(x2 - x1) / 2, 2 * size.checkSize)
+  local cx1, cx2 = x1 + (out1 and reach or -reach), x2 + (out2 and reach or -reach)
+  local points, indices = ffi.new("float[?]", (steps + 1) * 4), ffi.new("uint32_t[?]", steps * 6)
+
+  -- a point of the curve, from 0 to 1
+  local function at(t)
+    local u = 1 - t
+    local a, b, c, d = u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t
+    return a * x1 + b * cx1 + c * cx2 + d * x2, (a + b) * y1 + (c + d) * y2
+  end
+
+  for i = 0, steps do
+    local x, y = at(i / steps)
+    -- across the curve, along the line between the points before and after
+    local beforeX, beforeY = at(math.max(0, i - 1) / steps)
+    local afterX, afterY = at(math.min(steps, i + 1) / steps)
+    local dx, dy = afterX - beforeX, afterY - beforeY
+    local length = math.sqrt(dx * dx + dy * dy)
+    local nx, ny = 0, 1
+
+    if length > 0 then
+      nx, ny = -dy / length, dx / length
+    end
+
+    points[i * 4], points[i * 4 + 1], points[i * 4 + 2], points[i * 4 + 3] = x + nx, y + ny, x - nx, y - ny
+
+    if i > 0 then
+      local first, place = (i - 1) * 2, (i - 1) * 6
+      indices[place], indices[place + 1], indices[place + 2] = first, first + 1, first + 2
+      indices[place + 3], indices[place + 4], indices[place + 5] = first + 1, first + 3, first + 2
+    end
+  end
+
+  draw.triangles(surface, points, indices, color)
+end
+
+-- the lines of a board's grid, across its view; lines closer than a grid's step at zoom 1 are drawn every second step, or fourth, and so on
+function board.paintGrid(node, surface)
+  local box, view = node.layout, node.layout.view
+  local step = board.grid(node)
+
+  if not step or step <= 0 then
+    return
+  end
+
+  while step * view.zoom < board.grid(node) do
+    step = step * 2
+  end
+
+  local across = step * view.zoom
+  local x = box.x + (math.ceil(view.x / step) * step - view.x) * view.zoom
+  local y = box.y + (math.ceil(view.y / step) * step - view.y) * view.zoom
+
+  while x < box.x + box.width do
+    draw.fill(surface, x, box.y, 1, box.height, "tabRow")
+    x = x + across
+  end
+
+  while y < box.y + box.height do
+    draw.fill(surface, box.x, y, box.width, 1, "tabRow")
+    y = y + across
+  end
+end
+
+-- what board.paint clips: the grid, then, where the view puts them, the wires, the blocks in view with a frame around the chosen ones, the
+-- wire that a pin's drag draws, and the rectangle that a drag chooses with
+function inside.board()
+  local node, surface, state = inside.arguments()
+  local box, view = node.layout, node.layout.view
+  local zoom = view.zoom
+  board.paintGrid(node, surface)
+  board.view = { x = box.x - view.x * zoom, y = box.y - view.y * zoom, zoom = zoom }
+  local pins = box.pins
+
+  for _, wire in ipairs(node.wires or {}) do
+    local from, to = pins[wire.from], pins[wire.to]
+
+    if from and to then
+      local x1, y1 = board.pinCentre(from)
+      local x2, y2 = board.pinCentre(to)
+      board.paintWire(surface, x1, y1, from.side ~= "in", x2, y2, to.side == "out", wire.color or from.color or "accent")
+    end
+  end
+
+  local left, top = view.x, view.y
+  local right, bottom = left + box.width / zoom, top + box.height / zoom
+
+  for _, block in ipairs(node.children) do
+    local at = block.layout
+
+    if at.x < right and at.x + at.width > left and at.y < bottom and at.y + at.height > top then
+      paint(block, surface, state)
+
+      if box.chosen[block.id] then
+        draw.roundedOutline(surface, at.x - 1, at.y - 1, at.width + 2, at.height + 2, size.radius + 1, 2, "accent")
+      end
+    end
+  end
+
+  -- a pin's drag draws its wire to the pointer: from it when it is an output, and to it when it is an input
+  local wire = state.wire
+  local from = wire and wire.board == node.id and wire.x and pins[wire.from]
+
+  if from then
+    local x1, y1 = board.pinCentre(from)
+    local x2, y2 = board.point(node, wire.x, wire.y)
+
+    if from.side == "in" then
+      board.paintWire(surface, x2, y2, true, x1, y1, false, from.color or "accent")
+    else
+      board.paintWire(surface, x1, y1, true, x2, y2, false, from.color or "accent")
+    end
+  end
+
+  local drag = state.boardDrag
+
+  if drag and drag.board == node.id and drag.rect then
+    local x, y = math.min(drag.x, drag.toX), math.min(drag.y, drag.toY)
+    draw.outline(surface, x, y, math.abs(drag.toX - drag.x), math.abs(drag.toY - drag.y), 1 / zoom, "accent")
+  end
+
+  board.view = nil
+end
+
+function board.paint(node, surface, state)
+  local box = node.layout
+  inside.clip(surface, box.x, box.y, box.width, box.height, inside.board, node, state)
+  board.view = nil
+end
+
+-- a pin: a dot, or a triangle that points along the flow, larger under the pointer. While a pin's wire is dragged, the pins that would take
+-- it show a ring, and the others are dimmed
+function board.paintPin(node, surface, state, hover)
+  local box = node.layout
+  local x, y = box.x + box.width / 2, box.y + box.height / 2
+  local wire = state.wire
+  local accepted = wire and wire.accepted
+  local color = node.color or "accent"
+  local half = box.width * ((hover or state.pressed == node) and 0.4 or 0.3)
+
+  if accepted and node.id ~= wire.from then
+    if accepted[node.id] then
+      draw.circle(surface, x, y, box.width / 2, 1, "text")
+    else
+      color = "textDim"
+    end
+  end
+
+  if node.shape == "triangle" then
+    triangle(surface, x - half, y - half, x - half, y + half, x + half, y, color)
+  else
+    draw.circle(surface, x, y, half, 0, color)
+  end
+end
+
+-- a press of the first button on a board, but on an element in a block, which takes it as it would elsewhere: with Alt it moves the view, on
+-- a block it chooses it and starts to move the chosen blocks, and beside the blocks it starts a rectangle that chooses. A press on an element in
+-- a block chooses the block too. Whether the board took the press
+function board.press(panel, state, event, node, x, y)
+  local block = find(node, x, y, function(candidate)
+    return candidate.type == "block"
+  end)
+  local control = find(node, x, y, interactive)
+  local chosen = node.layout.chosen
+  local how = (event.shift or event.ctrl) and "toggle" or nil
+
+  -- an element in a block takes its press with Alt too, such as a pin that a click with Alt unwires
+  if event.alt and not (control and control.type ~= "block") then
+    return board.pan(panel, state, node, x, y)
+  end
+
+  if control and control.type ~= "block" then
+    if block and not chosen[block.id] then
+      call(node.onSelect, block.id, how, nil)
+    end
+
+    return false
+  end
+
+  stopEditing(panel, state)
+  state.keyTarget, state.showRing, state.pressed = node.id, false, nil
+  local bx, by = board.point(node, x, y)
+
+  if block then
+    call(node.onSelect, block.id, how, nil)
+
+    if how or not chosen[block.id] then
+      chosen = {}
+    end
+
+    -- the blocks that move: this one, with the chosen ones when it is one of them; a toggle that takes it out moves none
+    if not (how and node.layout.chosen[block.id]) then
+      local ids = { [block.id] = true }
+
+      for id in pairs(chosen) do
+        ids[id] = true
+      end
+
+      state.boardDrag = { board = node.id, block = block.id, ids = ids, x = bx, y = by, fromX = block.x, fromY = block.y, dx = 0, dy = 0,
+        moved = false, alone = how == nil and chosen[block.id] == true, clicks = event.clicks or 1, modified = event.ctrl or event.shift }
+    end
+  else
+    state.boardDrag = { board = node.id, rect = true, x = bx, y = by, toX = bx, toY = by, add = event.shift or event.ctrl }
+  end
+
+  panel:redraw()
+  return true
+end
+
+-- a press of the middle button, or of the first with Alt, on a board starts to move its view
+function board.pan(panel, state, node, x, y)
+  local view = node.layout.view
+  state.boardDrag = { board = node.id, pan = true, x = x, y = y, viewX = view.x, viewY = view.y }
+  panel:redraw()
+  return true
+end
+
+-- a move of the pointer while a press on a board drags: the view moves, the rectangle grows, or the blocks move, by whole grid steps
+function board.drag(panel, state, x, y)
+  local drag = state.boardDrag
+  local node = findById(state.root, drag.board)
+
+  if not node then
+    state.boardDrag = nil
+    return false
+  end
+
+  local view = node.layout.view
+
+  if drag.pan then
+    view.x, view.y = drag.viewX - (x - drag.x) / view.zoom, drag.viewY - (y - drag.y) / view.zoom
+  elseif drag.rect then
+    drag.toX, drag.toY = board.point(node, x, y)
+  else
+    local bx, by = board.point(node, x, y)
+    local dx, dy = bx - drag.x, by - drag.y
+
+    if not drag.moved and (math.abs(dx) + math.abs(dy)) * view.zoom <= (tonumber(ecs.setting.get("ecs.dragThreshold")) or 8) then
+      return true
+    end
+
+    -- the pressed block lands on the grid, and the others move as far
+    local grid = board.grid(node)
+
+    if grid and grid > 0 then
+      dx = math.floor((drag.fromX + dx) / grid + 0.5) * grid - drag.fromX
+      dy = math.floor((drag.fromY + dy) / grid + 0.5) * grid - drag.fromY
+    end
+
+    drag.moved, drag.dx, drag.dy = true, dx, dy
+  end
+
+  panel:redraw()
+  return true
+end
+
+-- the release that ends a drag on a board: the moved blocks' places go to onMove, the rectangle's blocks to onSelect, and a click on a
+-- chosen block chooses it alone, as a second click opens it
+function board.release(state, drag)
+  local node = findById(state.root, drag.board)
+
+  if not node or drag.pan then
+    return
+  end
+
+  if drag.rect then
+    local left, right = math.min(drag.x, drag.toX), math.max(drag.x, drag.toX)
+    local top, bottom = math.min(drag.y, drag.toY), math.max(drag.y, drag.toY)
+    local clicked = (right - left + bottom - top) * node.layout.view.zoom <= (tonumber(ecs.setting.get("ecs.dragThreshold")) or 8)
+    local ids, seen = {}, {}
+
+    -- with Shift or Ctrl, the rectangle adds its blocks to the chosen ones
+    if drag.add then
+      for _, block in ipairs(node.children) do
+        if node.layout.chosen[block.id] then
+          ids[#ids + 1], seen[block.id] = block.id, true
+        end
+      end
+    end
+
+    for _, block in ipairs(node.children) do
+      local box = block.layout
+
+      if not clicked and not seen[block.id] and box.x < right and box.x + box.width > left and box.y < bottom and box.y + box.height > top then
+        ids[#ids + 1] = block.id
+      end
+    end
+
+    if not (clicked and drag.add) then
+      call(node.onSelect, ids[1], "range", ids)
+    end
+  elseif drag.moved then
+    local places = {}
+
+    for _, block in ipairs(node.children) do
+      if drag.ids[block.id] then
+        places[block.id] = { x = block.x + drag.dx, y = block.y + drag.dy }
+      end
+    end
+
+    call(node.onMove, places)
+  else
+    if drag.alone then
+      call(node.onSelect, drag.block, nil, nil)
+    end
+
+    if drag.clicks >= 2 and not drag.modified then
+      call(node.onOpen, drag.block)
+    end
+  end
+end
+
+-- the wheel on a board zooms it around the pointer, a step of a wheel by a fifth
+function board.zoom(panel, node, x, y, steps)
+  local view = node.layout.view
+  local bx, by = board.point(node, x, y)
+  local zoom = clamp(view.zoom * 1.2 ^ steps, node.minZoom or 0.25, node.maxZoom or 2)
+  view.x, view.y, view.zoom = bx - (x - node.layout.x) / zoom, by - (y - node.layout.y) / zoom, zoom
+  panel:redraw()
+  return true
+end
+
+-- a key on a board that has the keys: the arrows move the chosen blocks a grid's step, or a unit without a grid, through onMove, and
+-- Return gives the first chosen block to onOpen. Whether the board took it
+board.ARROWS = { Left = { -1, 0 }, Right = { 1, 0 }, Up = { 0, -1 }, Down = { 0, 1 } }
+
+function board.key(node, event)
+  local chosen = node.layout.chosen
+  local arrow = board.ARROWS[event.key]
+
+  if arrow and not (event.ctrl or event.alt or event.shift) then
+    local step = board.grid(node) or 1
+    local places = nil
+
+    for _, block in ipairs(node.children) do
+      if chosen[block.id] then
+        places = places or {}
+        places[block.id] = { x = block.x + arrow[1] * step, y = block.y + arrow[2] * step }
+      end
+    end
+
+    if places then
+      call(node.onMove, places)
+    end
+
+    return places ~= nil
+  elseif isEnter(event) then
+    for _, block in ipairs(node.children) do
+      if chosen[block.id] then
+        call(node.onOpen, block.id)
+        return true
+      end
+    end
+  end
+
+  return false
+end
+
+-- the id of a board's block at a point of the panel, or nil
+function board.blockAt(node, x, y)
+  local block = find(node, x, y, function(candidate)
+    return candidate.type == "block"
+  end)
+
+  return block and block.id
+end
+
+-- a pin's drag draws its wire to the pointer, and asks each pin of its board with onDrop, once, whether it takes the dragged data there
+function board.startWire(state, pin, dataType, value)
+  local on = pin.layout.board
+  local accepted = {}
+
+  for id, other in pairs(on.layout.pins) do
+    if other ~= pin and other.onDrop then
+      local x, y = board.pinCentre(other)
+      accepted[id] = not (other.onDragOver and other.onDragOver(dataType, value, x, y) == false)
+    end
+  end
+
+  state.wire = { board = on.id, from = pin.id, accepted = accepted, x = state.pointerX, y = state.pointerY }
 end
 
 -- handles a panel's event: calls the callbacks of the elements it reaches
@@ -5417,10 +6189,26 @@ local function handleEvent(panel, event)
     return handleMenuUp(state, x, y)
   elseif event.type == "drop" or event.type == "dragOver" or event.type == "dragLeave" then
     return handleDrop(panel, state, x, y, event)
-  elseif event.type == "wheel" then
-    local scroll = find(state.root, x, y, scrollable)
+  elseif event.type == "pointerDown" and event.button == 2 then
+    -- the middle button moves a board's view
+    local node = find(state.root, x, y, function(node)
+      return node.type == "board"
+    end)
 
-    if scroll then
+    return node ~= nil and board.pan(panel, state, node, x, y)
+  elseif event.type == "pointerUp" and event.button == 2 then
+    local panned = state.boardDrag ~= nil
+    state.boardDrag = nil
+    return panned
+  elseif event.type == "wheel" then
+    -- the wheel scrolls the innermost scroll element under the pointer, or zooms the board
+    local scroll = find(state.root, x, y, function(node)
+      return scrollable(node) or node.type == "board"
+    end)
+
+    if scroll and scroll.type == "board" then
+      return board.zoom(panel, scroll, x, y, event.scrollY)
+    elseif scroll then
       state.scroll[scroll.id] = (state.scroll[scroll.id] or 0) - event.scrollY * size.wheelStep
       panel:redraw()
       return true
@@ -5582,7 +6370,11 @@ end
 local function keepScrollOffsets(node, state)
   if node.type == "scroll" then
     state.scroll[node.id] = node.layout.offset
-    state.scrolls[node.id] = node.layout
+
+    -- a scroll element on a board moves where the board's view puts it, so its pixels are not moved as it scrolls
+    if not node.layout.board then
+      state.scrolls[node.id] = node.layout
+    end
   end
 
   if node.items then
@@ -5757,7 +6549,9 @@ function services.show(panel, surface, root)
 
   if edited and edited.type == "field" then
     local rect, scale = cursorRect(edited, state), surface.scale
-    panel:setTextInput(true, rect.x * scale, rect.y * scale, rect.width * scale, rect.height * scale)
+    local zoom = edited.layout.board and edited.layout.board.layout.view.zoom or 1
+    local x, y = board.toPanel(edited, rect.x, rect.y)
+    panel:setTextInput(true, x * scale, y * scale, rect.width * zoom * scale, rect.height * zoom * scale)
   end
 
   -- the elements of the show before are no one's now, so new elements are made from their tables
@@ -5933,7 +6727,28 @@ function services.rect(panel, id)
     return nil
   end
 
-  return { x = node.layout.x, y = node.layout.y, width = node.layout.width, height = node.layout.height }
+  local x, y, width, height = board.panelRect(node)
+  return { x = x, y = y, width = width, height = height }
+end
+
+-- moves and zooms a board's view at its next show so that blocks show whole in it: those of ids, or all of them (DESIGN 5)
+function services.fit(panel, id, ids)
+  local state = panelState(panel)
+  state.fits = state.fits or {}
+  state.fits[id] = ids or true
+  panel:redraw()
+end
+
+-- a point of a panel as a point of its board, such as where onMenu's menu opens, to put a block there; the point itself without the board
+function services.boardPoint(panel, id, x, y)
+  local root = panelState(panel).root
+  local node = root and findById(root, id)
+
+  if not (node and node.type == "board" and node.layout.view) then
+    return x, y
+  end
+
+  return board.point(node, x, y)
 end
 
 -- the id of the field or key element that is edited, or nil
@@ -6053,9 +6868,11 @@ end
 -- element gives the place
 function services.describedFunctions(props, items)
   local onDrag, onDragOver, onDrop, onMenu = services.callC(props.onDrag), services.callC(props.onDragOver), services.callC(props.onDrop), services.callC(props.onMenu)
+  local id = props.id
 
-  props.onDrag = items and onDrag and function(item)
-    local got = onDrag({ item = item })
+  -- an item's drag gives the item, and another element's its id
+  props.onDrag = onDrag and function(item)
+    local got = onDrag({ item = items and item or id })
 
     if got then
       return got.type, got.value
@@ -6073,14 +6890,15 @@ function services.describedFunctions(props, items)
       onMenu({ item = item, x = x, y = y })
     end
   else
-    props.onDragOver = onDragOver and function(dataType, value, x, y)
-      return onDragOver({ dataType = dataType, value = value, x = x, y = y })
+    -- a board gives the block under the place as the item, and another element its id
+    props.onDragOver = onDragOver and function(dataType, value, x, y, block)
+      return onDragOver({ item = block or id, dataType = dataType, value = value, x = x, y = y })
     end
-    props.onDrop = onDrop and function(dataType, value, x, y)
-      onDrop({ dataType = dataType, value = value, x = x, y = y })
+    props.onDrop = onDrop and function(dataType, value, x, y, block)
+      onDrop({ item = block or id, dataType = dataType, value = value, x = x, y = y })
     end
-    props.onMenu = onMenu and function(x, y)
-      onMenu({ x = x, y = y })
+    props.onMenu = onMenu and function(x, y, block)
+      onMenu({ item = block or id, x = x, y = y })
     end
   end
 end
@@ -6101,6 +6919,7 @@ local CALLBACKS = {
   list = { "onSelect" },
   table = { "onSelect" },
   tree = { "onSelect", "onToggle", "onMark" },
+  board = { "onSelect", "onMove" },
   section = { "onChange" },
   color = { "onChange" },
 }
@@ -6113,13 +6932,14 @@ local ASKED = {
   list = { "onClick", "onOpen" },
   table = { "onClick", "onOpen", "onSort" },
   tree = { "onClick", "onOpen" },
+  board = { "onOpen" },
 }
 
 -- what each type's element function takes besides its props: its children, a value, choices, columns and rows, or nodes; the others take a value
 local TAKES = {
   column = "children", row = "children", scroll = "children", list = "children", group = "children",
   selector = "choices", tabs = "choices", dropdown = "choices",
-  table = "table", tree = "tree", section = "section", separator = "none", space = "none",
+  table = "table", tree = "tree", section = "section", separator = "none", space = "none", board = "board", block = "block",
 }
 
 -- the props a description may have: those of ui.Props and of each element's, without the callbacks, and what asks for one
@@ -6127,7 +6947,7 @@ local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step valid alpha placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
-  .. "onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
+  .. "side shape grid minZoom maxZoom onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
 end
 
@@ -6143,6 +6963,12 @@ local function build(panel, description)
   end
 
   local elementType = description.type
+
+  -- a pin's id is its value, which its callbacks give C as the item
+  if elementType == "pin" then
+    props.id = description.value
+  end
+
   services.describedFunctions(props, elementType == "list" or elementType == "table" or elementType == "tree")
   local callbacks = shallowCopy(CALLBACKS[elementType] or {})
 
@@ -6170,6 +6996,9 @@ local function build(panel, description)
 
         if callback == "onMark" then
           taken[id .. "\0" .. callback] = { value = value, mark = second, on = third }
+        elseif elementType == "board" and callback == "onSelect" then
+          -- a board's choice: a block's id, how it chose, and the blocks between
+          taken[id .. "\0" .. callback] = { value = value, how = second, between = third }
         elseif callback == "onChange" then
           taken[id .. "\0" .. callback] = { value = value, dragging = second == true }
         else
@@ -6230,6 +7059,25 @@ local function build(panel, description)
     return make(description.value, props, children)
   elseif takes == "none" then
     return make(props)
+  elseif takes == "board" or takes == "block" then
+    -- a block's place is in its description, and a board's chosen blocks are those whose descriptions say so
+    local children, chosen = {}, {}
+
+    for i, child in ipairs(description.children or {}) do
+      children[i] = build(panel, child)
+
+      if child.chosen then
+        chosen[#chosen + 1] = child.props and child.props.id
+      end
+    end
+
+    if takes == "board" then
+      props.wires, props.selected = description.wires, chosen
+    else
+      props.x, props.y = description.x, description.y
+    end
+
+    return make(props, children)
   end
 
   return make(description.value, props)
@@ -6529,6 +7377,49 @@ ecs.service.register({
         .. "@param props The tree's properties (ui.TreeProps), which must have an id; open names the open nodes\n"
         .. "@return The tree",
     fn = elements.tree,
+  },
+  board = {
+    sig = "value<ui.Element>(value<ui.BoardProps> props, value<ui.Element[]?> blocks)",
+    doc = "Blocks at their places, which the view moves and zooms, and wires between their pins; the plugin keeps the places, the wires and the chosen blocks\n"
+        .. "@param props The board's properties (ui.BoardProps), which must have an id\n"
+        .. "@param blocks The blocks, which ui.block makes, the last on top; none if nil\n"
+        .. "@return The board",
+    fn = elements.board,
+  },
+  block = {
+    sig = "value<ui.Element>(value<ui.BlockProps> props, value<ui.Child[]?> children)",
+    doc = "A block of a board: a title bar over its children, at its place on the board\n"
+        .. "@param props The block's properties (ui.BlockProps), which must have an id, x and y\n"
+        .. "@param children The elements below the title bar, from the top; one that is false is left out; none if nil\n"
+        .. "@return The block",
+    fn = elements.block,
+  },
+  pin = {
+    sig = "value<ui.Element>(string id, value<ui.PinProps?> props)",
+    doc = "A pin of a block, anywhere in it, where the board's wires leave and arrive; it drags with onDrag and takes a wire with onDrop\n"
+        .. "@param id The pin's id, which wires name\n"
+        .. "@param props The pin's properties (ui.PinProps)\n"
+        .. "@return The pin",
+    fn = elements.pin,
+  },
+  fit = {
+    sig = "void(handle<ecs.panel> panel, string board, value<string[]?> blocks)",
+    doc = "Move and zoom a board's view at its next show so that blocks show whole in it\n"
+        .. "@param panel The panel that shows the board\n"
+        .. "@param board The board's id\n"
+        .. "@param blocks The ids of the blocks; all of them if nil",
+    fn = services.fit,
+  },
+  boardPoint = {
+    sig = "void(handle<ecs.panel> panel, string board, double x, double y, out double boardX, out double boardY)",
+    doc = "Give a point of a panel as a point of a board, such as the place of a board's onMenu, to put a block there\n"
+        .. "@param panel The panel that shows the board\n"
+        .. "@param board The board's id, in the last layout\n"
+        .. "@param x The point's x, in the panel's layout units\n"
+        .. "@param y The point's y\n"
+        .. "@param boardX The point's x on the board; x itself if no board has the id\n"
+        .. "@param boardY The point's y on the board",
+    fn = services.boardPoint,
   },
   graph = {
     sig = "value<ui.Element>(value<ui.GraphValue[]> values, value<ui.GraphProps?> props)",
