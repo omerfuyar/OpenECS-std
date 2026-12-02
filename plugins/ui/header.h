@@ -23,6 +23,7 @@
 // The macros cover every element of Lua's ui, with the same props, so a plugin in C builds the same interface as one in Lua.
 
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -155,14 +156,20 @@ struct UiProps
     i32 first;                     // the number of a long list's first described item, from 1, as ui's range gives it
     bool onClick;                  // a column or row that is clicked like a button, which UI_CLICKED takes, or a list, table or tree whose items are
                                    // clicked, with a click, or Return without onOpen, which UI_CLICKED_ITEM and UI_CLICKED_NODE take
-    bool onOpen;                   // a list, table or tree whose items are opened, with a double click or Return; UI_OPENED takes the item
+    bool onOpen;                   // a list, table, tree or board whose items or blocks are opened, with a double click or Return; UI_OPENED,
+                                   // UI_OPENED_NODE and UI_OPENED_BLOCK take it
     bool onSort;                   // a table whose titles are clicked to sort; UI_SORTED takes the column
     const char *dialog;            // a path's file dialog: "openFile", "saveFile" or "openFolder"
     const char *pattern;           // the extensions a path's file dialog shows, such as "ttf;otf"
     const char *results;           // a search's list that shows what matches, which Up and Down choose in while the search has the keys
     const char *folders;           // a dropdown's separator of folders, such as ".": its choices are paths, shown a folder at a time
+    const char *side;              // a pin's side, which its wires leave it to: "out", to the right, or "in", to the left
+    const char *shape;             // a pin's shape: "dot" or "triangle"
+    f64 grid;                      // a board's grid step, which a drag puts moved blocks on and an arrow moves them by; 16 if 0, none for UI_ZERO
+    f64 minZoom;                   // a board's least zoom, 0.25 if 0
+    f64 maxZoom;                   // a board's greatest zoom, 2 if 0
     void *user;                    // what onDrag, onDragOver, onDrop and onMenu get first
-    UiDragFunction onDrag;         // a list's, a table's or a tree's items are dragged
+    UiDragFunction onDrag;         // a list's, a table's or a tree's items are dragged, or another element, such as a pin, with its id as the item
     UiDragOverFunction onDragOver; // says where dropped data may land; it needs onDrop
     UiDropFunction onDrop;         // data of a type that the panel accepts is dropped on it
     UiMenuFunction onMenu;         // a release of the right button on it, such as to open ECSPanel_OpenMenu there
@@ -215,6 +222,14 @@ typedef struct UiTreeNode
     const UiSpan *spans;     // the label as spans, in place of label; nullptr for the label
 } UiTreeNode;
 
+/// @brief A wire of a board, from a pin to a pin, by their ids. A list of wires ends with one whose from is nullptr.
+typedef struct UiWire
+{
+    const char *from;  // the pin it leaves, usually an output
+    const char *to;    // the pin it reaches, usually an input
+    const char *color; // nullptr for the colour of the pin it leaves
+} UiWire;
+
 /// @brief What UI_SHOW describes into. Ui_Init prepares it.
 typedef struct Ui
 {
@@ -225,6 +240,7 @@ typedef struct Ui
     ECSValue *root;               // a list that holds the element that UI_SHOW shows
     ECSValue *changed;            // the ids of the elements whose value a macro changed in this UI_SHOW, which UI_CHANGED reads
     ECSValue *submitted;          // the ids of the elements submitted since the last draw, which a macro took in this UI_SHOW, for UI_SUBMITTED
+    ECSValue *kept;               // copies of what boards took in this UI_SHOW, which their blocks read after other takes
     ECSValue *children[UI_DEPTH]; // the children of each open container, the innermost last
     usz depth;
     i32 caller;                                // the number that ui.dispatcher gave, which names the plugin's callbacks in descriptions
@@ -392,6 +408,8 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetString(table, "pattern", props->pattern);
     Ui_SetString(table, "results", props->results);
     Ui_SetString(table, "folders", props->folders);
+    Ui_SetString(table, "side", props->side);
+    Ui_SetString(table, "shape", props->shape);
     Ui_SetString(table, "wrapMark", props->wrapMark);
     Ui_SetString(table, "gutter", props->gutter);
 
@@ -399,7 +417,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         f64 number;
-    } numbers[] = {{"width", props->width}, {"height", props->height}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"step", props->step}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}};
+    } numbers[] = {{"width", props->width}, {"height", props->height}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"step", props->step}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
 
     for (usz i = 0; i < UI__COUNT(numbers); i++)
     {
@@ -637,7 +655,7 @@ static inline void Ui_Begin(Ui *ui, ECSPanel panel)
     ui->panel = panel;
     ui->popup = nullptr;
     ui->depth = 1;
-    ui->failed = !Ui__NewTable(&ui->root) || !Ui__NewTable(&ui->changed) || !Ui__NewTable(&ui->submitted);
+    ui->failed = !Ui__NewTable(&ui->root) || !Ui__NewTable(&ui->changed) || !Ui__NewTable(&ui->submitted) || !Ui__NewTable(&ui->kept);
     ui->children[0] = ui->root;
 }
 
@@ -665,6 +683,7 @@ static inline void Ui_End(ECSSurface *surface)
     ECSValue_Destroy(&ui->root);
     ECSValue_Destroy(&ui->changed);
     ECSValue_Destroy(&ui->submitted);
+    ECSValue_Destroy(&ui->kept);
     Ui_current = nullptr;
 }
 
@@ -1321,6 +1340,130 @@ static inline const char *Ui_OpenedNode(const char *id, const UiTreeNode *nodes)
     return node != nullptr ? node->id : nullptr;
 }
 
+/// @brief Copies what a callback got into the Ui's kept values under a name, as a take is valid only until the next, and gives the copy, valid until
+/// UI_SHOW ends, or nullptr if nothing was taken.
+static inline const ECSValue *Ui__Keep(const ECSValue *taken, const char *name)
+{
+    ECSValue *copy = taken != nullptr ? Ui_NewField(Ui_current->kept, name) : nullptr;
+
+    if (copy == nullptr || ECSValue_Copy(copy, taken) != SHUResult_Ok)
+    {
+        return nullptr;
+    }
+
+    return copy;
+}
+
+/// @brief The name of a board's kept take for its blocks: the depth of its blocks, so a board in a block keeps its own.
+static inline const char *Ui__BoardKey(char *buffer, usz capacity, const char *callback)
+{
+    snprintf(buffer, capacity, "%s:%zu", callback, Ui_current->depth);
+    return buffer;
+}
+
+/// @brief Opens a board: blocks at their places, which the view moves and zooms, and wires between their pins, until Ui_Close; the next
+/// descriptions are its blocks, which Ui_OpenBlock opens. It takes what the board got, a choice and a move, which its blocks apply to their places
+/// and to whether they are chosen. Its props need an id, which keeps the view.
+static inline void Ui_OpenBoard(const UiWire *wires, const UiProps *props)
+{
+    ECSValue *description = Ui_Open("board", props);
+    ECSValue *list = Ui_SetTable(description, "wires");
+
+    for (usz i = 0; wires != nullptr && wires[i].from != nullptr; i++)
+    {
+        ECSValue *wire = Ui_AddItem(list);
+        ECSValue_SetTable(wire);
+        Ui_SetString(wire, "from", wires[i].from);
+        Ui_SetString(wire, "to", wires[i].to);
+        Ui_SetString(wire, "color", wires[i].color);
+    }
+
+    // each take is kept at once, as the next take ends it, under the depth of the board's blocks, which read them after the takes of their own elements
+    char key[32];
+    bool chose = Ui__Keep(Ui_Take(props->id, "onSelect"), Ui__BoardKey(key, sizeof(key), "onSelect")) != nullptr;
+    bool moved = Ui__Keep(Ui_Take(props->id, "onMove"), Ui__BoardKey(key, sizeof(key), "onMove")) != nullptr;
+    Ui__Note(Ui_current->changed, props->id, chose || moved);
+
+    // a board before this one at the same depth kept its own, which this one's blocks must not read
+    ECSValue *stale = chose ? nullptr : Ui_NewField(Ui_current->kept, Ui__BoardKey(key, sizeof(key), "onSelect"));
+
+    if (stale != nullptr)
+    {
+        ECSValue_SetNil(stale);
+    }
+
+    stale = moved ? nullptr : Ui_NewField(Ui_current->kept, Ui__BoardKey(key, sizeof(key), "onMove"));
+
+    if (stale != nullptr)
+    {
+        ECSValue_SetNil(stale);
+    }
+}
+
+/// @brief Opens a block of the board that is open: a title bar of its props' title, in their colour, over the next descriptions, until Ui_Close, at x, y
+/// of the board. A drag of the board's blocks or an arrow writes their new places in x and y, and a press, a Ctrl click or a rectangle writes whether
+/// it is chosen in chosen. Its props need an id.
+/// @return Whether its place or its choice changed, which UI_CHANGED says too; UI_CHANGED of the board says whether any did.
+static inline bool Ui_OpenBlock(f64 *x, f64 *y, bool *chosen, const UiProps *props)
+{
+    char key[32];
+    const ECSValue *kept = Ui_current->kept;
+    const ECSValue *place = ECSValue_GetTableField(ECSValue_GetTableField(ECSValue_GetTableField(kept, Ui__BoardKey(key, sizeof(key), "onMove")), "value"), props->id);
+    const ECSValue *chose = ECSValue_GetTableField(kept, Ui__BoardKey(key, sizeof(key), "onSelect"));
+    f64 wasX = *x, wasY = *y;
+    bool was = *chosen;
+    *x = ECSValue_GetNumber(ECSValue_GetTableField(place, "x"), *x);
+    *y = ECSValue_GetNumber(ECSValue_GetTableField(place, "y"), *y);
+
+    if (ECSValue_GetType(chose) == ECSValueType_Table)
+    {
+        const char *id = ECSValue_GetString(ECSValue_GetTableField(chose, "value"), nullptr);
+        const char *how = ECSValue_GetString(ECSValue_GetTableField(chose, "how"), "");
+        bool pressed = id != nullptr && props->id != nullptr && strcmp(id, props->id) == 0;
+
+        // a press chooses its block alone, a toggle turns its block, and a range chooses the blocks between
+        if (strcmp(how, "toggle") == 0)
+        {
+            *chosen = pressed ? !*chosen : *chosen;
+        }
+        else if (strcmp(how, "range") == 0)
+        {
+            const ECSValue *between = ECSValue_GetTableField(chose, "between");
+            *chosen = false;
+
+            for (usz i = 0; i < ECSValue_GetListCount(between); i++)
+            {
+                const char *other = ECSValue_GetString(ECSValue_GetListItem(between, i), nullptr);
+                *chosen = *chosen || (other != nullptr && props->id != nullptr && strcmp(other, props->id) == 0);
+            }
+        }
+        else
+        {
+            *chosen = pressed;
+        }
+    }
+
+    ECSValue *description = Ui_Open("block", props);
+    Ui_SetNumber(description, "x", *x);
+    Ui_SetNumber(description, "y", *y);
+    Ui_SetBool(description, "chosen", *chosen);
+    return Ui__Note(Ui_current->changed, props->id, *x != wasX || *y != wasY || *chosen != was);
+}
+
+/// @brief A pin of a block, where the board's wires leave and arrive, anywhere in the block; its props' onDrag drags it, with its id as the item,
+/// and their onDragOver and onDrop take a wire, as another element's.
+static inline void Ui_Pin(const char *id, const UiProps *props)
+{
+    Ui_SetString(Ui_Add("pin", props), "value", id);
+}
+
+/// @brief The id of the block of the board with an id that was opened, with a double click or Return, or nullptr if none was; valid until UI_SHOW ends.
+/// The board's props need onOpen = true.
+static inline const char *Ui_OpenedBlock(const char *id)
+{
+    return ECSValue_GetString(ECSValue_GetTableField(Ui__Keep(Ui_Take(id, "onOpen"), "onOpen"), "value"), nullptr);
+}
+
 #pragma endregion Elements
 
 #define UI__JOIN2(first, second) first##second
@@ -1338,6 +1481,8 @@ static inline const char *Ui_OpenedNode(const char *id, const UiTreeNode *nodes)
 
 /// @brief A list whose children are its items: selected points to the chosen item's number, from 1, which a press changes. UI_ACTIVATED gives a clicked item.
 #define UI_SECTION(open, title, ...) for (int UI__LATCH = (Ui_OpenSection((open), (title), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
+#define UI_BOARD(wires, ...) for (int UI__LATCH = (Ui_OpenBoard((wires), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
+#define UI_BLOCK(x, y, chosen, ...) for (int UI__LATCH = (Ui_OpenBlock((x), (y), (chosen), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 #define UI_LIST(selected, ...) for (int UI__LATCH = (Ui_OpenList((selected), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 
 /// @brief Elements without children. Those that take a pointer write what the user changed into it, and give whether it changed.
@@ -1363,6 +1508,7 @@ static inline const char *Ui_OpenedNode(const char *id, const UiTreeNode *nodes)
 #define UI_SPACE(...) ((void)Ui_Add("space", &(UiProps){__VA_ARGS__}))
 #define UI_IMAGE(path, ...) Ui_SetString(Ui_Add("image", &(UiProps){__VA_ARGS__}), "value", (path))
 #define UI_LABEL(...) ((const UiSpan[]){__VA_ARGS__, {0}})
+#define UI_PIN(id, ...) Ui_Pin((id), &(UiProps){__VA_ARGS__})
 #define UI_ICON(name, ...) Ui_SetString(Ui_Add("icon", &(UiProps){__VA_ARGS__}), "value", (name))
 
 /// @brief Whether the column or row with an id, whose props have onClick = true, was clicked since the last draw.
@@ -1383,6 +1529,9 @@ static inline const char *Ui_OpenedNode(const char *id, const UiTreeNode *nodes)
 
 /// @brief The id of the node of the tree with an id that was opened since the last draw, or nullptr.
 #define UI_OPENED_NODE(id, nodes) Ui_OpenedNode((id), (nodes))
+
+/// @brief The id of the board's block that was opened with a double click or Return, or nullptr; the board's props need onOpen = true.
+#define UI_OPENED_BLOCK(id) Ui_OpenedBlock(id)
 
 /// @brief Whether the element with an id, which its macro described before in this UI_SHOW, was submitted since the last draw: Return in a
 /// field, a number, a path or a search, a file chosen in a path's dialog, or the end of a slider's or a number's drag.
