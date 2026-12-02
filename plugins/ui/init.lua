@@ -2986,7 +2986,7 @@ local function paintSelector(node, surface, state, hover)
     local over = hover and (state.pointerX or 0) >= rect.x and (state.pointerX or 0) < rect.x + rect.width
 
     if choice == node.value or over then
-      draw.rounded(surface, rect.x, box.y, rect.width, box.height, size.radius, choice == node.value and "selected" or "buttonHover")
+      draw.rounded(surface, rect.x, box.y, rect.width, box.height, size.radius, choice == node.value and "accent" or "buttonHover")
     end
 
     if node.labels and node.labels[i] then
@@ -3710,7 +3710,7 @@ function paint(node, surface, state)
     end
   elseif node.type == "color" then
     -- the swatch shows a colour with alpha over a light and a dark half, so its alpha shows
-    draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, (pressed or hover) and "buttonHover" or "button")
+    draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, pressed and "accent" or hover and "buttonHover" or "button")
     local inset = size.paddingY
     local width, height = box.width - 2 * inset, box.height - 2 * inset
     draw.fill(surface, box.x + inset, box.y + inset, width / 2, height, "#FFFFFF")
@@ -3718,7 +3718,7 @@ function paint(node, surface, state)
     draw.fill(surface, box.x + inset, box.y + inset, width, height, node.value)
     draw.outline(surface, box.x + inset, box.y + inset, width, height, 1, "textDim")
   elseif node.type == "dropdown" then
-    draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, (pressed or hover) and "buttonHover" or "button")
+    draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, pressed and "accent" or hover and "buttonHover" or "button")
     local room = box.width - 3 * size.paddingX - line / 2
     draw.text(surface, font, ellipsize(font, tostring(node.value or ""), textSize, room), box.x + size.paddingX, textY, textSize, node.color or "text")
     arrow(surface, box.x + box.width - size.paddingX - line / 4, box.y + box.height / 2, line / 4, "textDim")
