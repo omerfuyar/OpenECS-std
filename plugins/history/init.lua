@@ -386,7 +386,7 @@ function List:view()
     ui.dropdown(selected, names, {
       id = "history",
       tooltip = "The history that shows; it follows the focused panel's until one is chosen here",
-      onSelect = function(index)
+      onChange = function(index)
         self.chosen = names[index]
       end,
     }),

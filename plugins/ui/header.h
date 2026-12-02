@@ -131,7 +131,6 @@ struct UiProps
     const char *const *tooltips;   // a selector's or tabs' tooltips, one for each choice, which shows over that choice; nullptr or "" for tooltip
     const char *const *choiceKeys; // a selector's or tabs' keys, one for each choice, which the choice's tooltip names, in place of keys; nullptr or "" for none
     UiFlag selectable;             // UI_FALSE for a list's child that is not an item, such as a heading
-    UiFlag clickable;              // a column or row that is clicked like a button; UI_CLICKED takes the click
     const char *title;             // a group's title
     UiFlag wrap;                   // text that breaks into lines at its width, or a row whose children go on more lines when they do not fit
     const char *wrapMark;          // what a text that wraps shows, dimmed, at the start of each line after a break, such as "↪ "; its lines start after it
@@ -154,7 +153,8 @@ struct UiProps
     i32 selected;                  // a list's chosen item, from 1; UI_LIST sets it
     i32 count;                     // a long list's number of items, when it describes only the items that ui's range gives
     i32 first;                     // the number of a long list's first described item, from 1, as ui's range gives it
-    bool onActivate;               // a list, table or tree whose items are activated, with a click, or Return without onOpen; UI_ACTIVATED takes the item
+    bool onClick;                  // a column or row that is clicked like a button, which UI_CLICKED takes, or a list, table or tree whose items are
+                                   // clicked, with a click, or Return without onOpen, which UI_CLICKED_ITEM and UI_CLICKED_NODE take
     bool onOpen;                   // a list, table or tree whose items are opened, with a double click or Return; UI_OPENED takes the item
     bool onSort;                   // a table whose titles are clicked to sort; UI_SORTED takes the column
     const char *dialog;            // a path's file dialog: "openFile", "saveFile" or "openFolder"
@@ -223,6 +223,8 @@ typedef struct Ui
     ECSPanel panel;
     ECSPopup popup;               // the popup that Ui_OpenPopup's View describes now, in place of the panel, or nullptr
     ECSValue *root;               // a list that holds the element that UI_SHOW shows
+    ECSValue *changed;            // the ids of the elements whose value a macro changed in this UI_SHOW, which UI_CHANGED reads
+    ECSValue *submitted;          // the ids of the elements submitted since the last draw, which a macro took in this UI_SHOW, for UI_SUBMITTED
     ECSValue *children[UI_DEPTH]; // the children of each open container, the innermost last
     usz depth;
     i32 caller;                                // the number that ui.dispatcher gave, which names the plugin's callbacks in descriptions
@@ -422,7 +424,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"clickable", props->clickable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"ascending", props->ascending}, {"onActivate", props->onActivate ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"ascending", props->ascending}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
@@ -614,6 +616,20 @@ static inline SHUWUR SHUResult Ui_Init(Ui *retUi, ECSPlugin plugin)
     return SHUResult_Ok;
 }
 
+/// @brief Makes an empty table in a value, or gives false if memory runs out.
+static inline bool Ui__NewTable(ECSValue **retValue)
+{
+    *retValue = nullptr;
+
+    if (ECSValue_Create(retValue) != SHUResult_Ok)
+    {
+        return false;
+    }
+
+    ECSValue_SetTable(*retValue);
+    return true;
+}
+
 /// @brief Starts describing a panel's elements.
 static inline void Ui_Begin(Ui *ui, ECSPanel panel)
 {
@@ -621,13 +637,7 @@ static inline void Ui_Begin(Ui *ui, ECSPanel panel)
     ui->panel = panel;
     ui->popup = nullptr;
     ui->depth = 1;
-    ui->failed = ECSValue_Create(&ui->root) != SHUResult_Ok;
-
-    if (!ui->failed)
-    {
-        ECSValue_SetTable(ui->root);
-    }
-
+    ui->failed = !Ui__NewTable(&ui->root) || !Ui__NewTable(&ui->changed) || !Ui__NewTable(&ui->submitted);
     ui->children[0] = ui->root;
 }
 
@@ -653,6 +663,8 @@ static inline void Ui_End(ECSSurface *surface)
     }
 
     ECSValue_Destroy(&ui->root);
+    ECSValue_Destroy(&ui->changed);
+    ECSValue_Destroy(&ui->submitted);
     Ui_current = nullptr;
 }
 
@@ -666,6 +678,46 @@ static inline const ECSValue *Ui_Take(const char *id, const char *callback)
 
     const ECSValue *taken = Ui_current->popup != nullptr ? Ui_current->functions.popupTake(Ui_current->popup, id, callback) : Ui_current->functions.take(Ui_current->panel, id, callback);
     return ECSValue_GetType(taken) == ECSValueType_Table ? taken : nullptr;
+}
+
+/// @brief Notes an element's id in one of the Ui's tables, changed or submitted, when it is true; gives it.
+static inline bool Ui__Note(ECSValue *table, const char *id, bool noted)
+{
+    if (noted && id != nullptr && table != nullptr && !Ui_current->failed)
+    {
+        Ui_SetBool(table, id, true);
+    }
+
+    return noted;
+}
+
+/// @brief Whether the element with an id is noted in one of the Ui's tables.
+static inline bool Ui__Noted(const ECSValue *table, const char *id)
+{
+    return id != nullptr && table != nullptr && ECSValue_GetBool(ECSValue_GetTableField(table, id), false);
+}
+
+/// @brief Takes the onSubmit of the element with an id, notes it for UI_SUBMITTED, and gives what it got, or nullptr.
+static inline const ECSValue *Ui__TakeSubmit(const char *id)
+{
+    const ECSValue *submitted = Ui_Take(id, "onSubmit");
+    Ui__Note(Ui_current->submitted, id, submitted != nullptr);
+    return submitted;
+}
+
+/// @brief Copies a text into a buffer of a capacity, cut to fit, as Ui_CopyText does, and gives whether the buffer changed; nullptr changes nothing.
+static inline bool Ui__CopyChanged(char *buffer, usz capacity, const char *text)
+{
+    if (text == nullptr || capacity == 0)
+    {
+        return false;
+    }
+
+    usz length = strlen(text) < capacity - 1 ? strlen(text) : capacity - 1;
+    bool changed = strncmp(buffer, text, length) != 0 || buffer[length] != '\0';
+    memmove(buffer, text, length);
+    buffer[length] = '\0';
+    return changed;
 }
 
 /// @brief Gives a panel's or a popup's event to ui, which runs what the elements it reaches do.
@@ -845,10 +897,10 @@ static inline bool Ui_Button(const char *label, const UiProps *props)
 
 static inline bool Ui_Toggle(bool *on, const UiProps *props)
 {
-    const ECSValue *taken = Ui_Take(props->id, "onChange");
-    *on = taken != nullptr ? ECSValue_GetBool(ECSValue_GetTableField(taken, "value"), *on) : *on;
+    bool was = *on;
+    *on = ECSValue_GetBool(ECSValue_GetTableField(Ui_Take(props->id, "onChange"), "value"), *on);
     Ui_SetBool(Ui_Add("toggle", props), "value", *on);
-    return taken != nullptr;
+    return Ui__Note(Ui_current->changed, props->id, *on != was);
 }
 
 /// @brief A slider or a number field: type is "slider" or "number". A number field's value changes at each edit that is a number. dragging, when
@@ -856,22 +908,32 @@ static inline bool Ui_Toggle(bool *on, const UiProps *props)
 /// for a typed one's Return.
 static inline bool Ui_Number(const char *type, f64 *value, bool *dragging, const UiProps *props)
 {
+    f64 was = *value;
     const ECSValue *taken = Ui_Take(props->id, "onChange");
-    *value = taken != nullptr ? ECSValue_GetNumber(ECSValue_GetTableField(taken, "value"), *value) : *value;
+    *value = ECSValue_GetNumber(ECSValue_GetTableField(taken, "value"), *value);
 
     if (dragging != nullptr)
     {
         *dragging = taken != nullptr && ECSValue_GetBool(ECSValue_GetTableField(taken, "dragging"), false);
     }
 
+    // a submit gives the value that the edit ends on, which a slider's drag or Left and Right gave to onChange too
+    *value = ECSValue_GetNumber(ECSValue_GetTableField(Ui__TakeSubmit(props->id), "value"), *value);
     Ui_SetNumber(Ui_Add(type, props), "value", *value);
-    return taken != nullptr;
+    return Ui__Note(Ui_current->changed, props->id, *value != was);
 }
 
-/// @brief Whether Return was pressed in the number field with an id, or a drag of the slider with an id ended, since the last draw.
+/// @brief Whether the element with an id was submitted since the last draw, which its macro took before in this UI_SHOW: Return in a field, a
+/// number, a path or a search, a file chosen in a path's dialog, or the end of a slider's or a number's drag.
 static inline bool Ui_Submitted(const char *id)
 {
-    return Ui_Take(id, "onSubmit") != nullptr;
+    return Ui__Noted(Ui_current->submitted, id);
+}
+
+/// @brief Whether the macro of the element with an id changed its value before in this UI_SHOW: what it writes, such as a list's chosen item.
+static inline bool Ui_Changed(const char *id)
+{
+    return Ui__Noted(Ui_current->changed, id);
 }
 
 /// @brief A selector, tabs or a dropdown: type is "selector", "tabs" or "dropdown". The choices end with nullptr, and selected is the chosen one's
@@ -879,8 +941,8 @@ static inline bool Ui_Submitted(const char *id)
 /// of the choices' texts, and the tooltip over a choice shows its own text and keys.
 static inline bool Ui_Choice(const char *type, i32 *selected, const char *const *choices, const UiProps *props)
 {
-    const ECSValue *taken = Ui_Take(props->id, "onSelect");
-    *selected = taken != nullptr ? (i32)ECSValue_GetInteger(ECSValue_GetTableField(taken, "value"), *selected) : *selected;
+    i32 was = *selected;
+    *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(props->id, "onChange"), "value"), *selected);
     ECSValue *description = Ui_Add(type, props);
     Ui_SetNumber(description, "selected", *selected);
     ECSValue *list = Ui_SetTable(description, "choices");
@@ -918,7 +980,7 @@ static inline bool Ui_Choice(const char *type, i32 *selected, const char *const 
         }
     }
 
-    return taken != nullptr;
+    return Ui__Note(Ui_current->changed, props->id, *selected != was);
 }
 
 /// @brief Copies a text into a buffer of a capacity, cut to fit, which always ends with a zero.
@@ -934,37 +996,38 @@ static inline void Ui_CopyText(char *buffer, usz capacity, const char *text)
     buffer[length] = '\0';
 }
 
-/// @brief A text field, whose text is in a buffer of a capacity, which each edit changes.
-/// @return Whether Return was pressed in it.
-static inline bool Ui_Field(char *buffer, usz capacity, const UiProps *props)
+/// @brief A text in a buffer of a capacity, which a field, a path and a search take: each edit, then the submitted text, which UI_SUBMITTED reads.
+/// @return Whether the text changed.
+static inline bool Ui__TypedText(const char *type, char *buffer, usz capacity, const UiProps *props)
 {
     // each take ends the one before, so the text is copied at once
-    Ui_CopyText(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(Ui_Take(props->id, "onChange"), "value"), nullptr));
-    const ECSValue *submitted = Ui_Take(props->id, "onSubmit");
-    Ui_CopyText(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(submitted, "value"), nullptr));
-    Ui_SetString(Ui_Add("field", props), "value", buffer);
-    return submitted != nullptr;
+    bool changed = Ui__CopyChanged(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(Ui_Take(props->id, "onChange"), "value"), nullptr));
+    changed = Ui__CopyChanged(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(Ui__TakeSubmit(props->id), "value"), nullptr)) || changed;
+    Ui_SetString(Ui_Add(type, props), "value", buffer);
+    return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
-/// @brief A path of a file in a buffer of a capacity, which each edit and the file dialog of its button change.
-/// @return Whether Return was pressed in it, or a file was chosen.
+/// @brief A text field, whose text is in a buffer of a capacity, which each edit changes. UI_SUBMITTED says whether Return was pressed in it.
+/// @return Whether the text changed.
+static inline bool Ui_Field(char *buffer, usz capacity, const UiProps *props)
+{
+    return Ui__TypedText("field", buffer, capacity, props);
+}
+
+/// @brief A path of a file in a buffer of a capacity, which each edit and the file dialog of its button change. UI_SUBMITTED says whether
+/// Return was pressed in it, or a file was chosen.
+/// @return Whether the path changed.
 static inline bool Ui_Path(char *buffer, usz capacity, const UiProps *props)
 {
-    Ui_CopyText(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(Ui_Take(props->id, "onChange"), "value"), nullptr));
-    const ECSValue *submitted = Ui_Take(props->id, "onSubmit");
-    Ui_CopyText(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(submitted, "value"), nullptr));
-    Ui_SetString(Ui_Add("path", props), "value", buffer);
-    return submitted != nullptr;
+    return Ui__TypedText("path", buffer, capacity, props);
 }
 
-/// @brief A search field, whose query is in a buffer of a capacity, which each edit and its clear button change. Ui_Matches tells which texts match.
+/// @brief A search field, whose query is in a buffer of a capacity, which each edit and its clear button change. Ui_Matches tells which texts
+/// match, and UI_SUBMITTED says whether Return was pressed in it.
 /// @return Whether the query changed.
 static inline bool Ui_Search(char *buffer, usz capacity, const UiProps *props)
 {
-    const ECSValue *changed = Ui_Take(props->id, "onChange");
-    Ui_CopyText(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(changed, "value"), nullptr));
-    Ui_SetString(Ui_Add("search", props), "value", buffer);
-    return changed != nullptr;
+    return Ui__TypedText("search", buffer, capacity, props);
 }
 
 /// @brief Whether a text matches a search, as ui.matches tells: each word of the query, whatever its case, is somewhere in it; an empty query matches
@@ -1014,17 +1077,17 @@ static inline bool Ui_Matches(const char *query, const char *text)
 /// @return Whether it changed.
 static inline bool Ui_Key(char *buffer, usz capacity, const UiProps *props)
 {
-    const ECSValue *taken = Ui_Take(props->id, "onChange");
-    Ui_CopyText(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(taken, "value"), nullptr));
+    bool changed = Ui__CopyChanged(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(Ui_Take(props->id, "onChange"), "value"), nullptr));
     Ui_SetString(Ui_Add("key", props), "value", buffer);
-    return taken != nullptr;
+    return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
-/// @brief Opens a list, whose chosen item, from 1, is in selected; 0 for none.
+/// @brief Opens a list, whose chosen item, from 1, is in selected; 0 for none. UI_CHANGED says whether a press chose another.
 static inline void Ui_OpenList(i32 *selected, const UiProps *props)
 {
-    const ECSValue *taken = Ui_Take(props->id, "onSelect");
-    *selected = taken != nullptr ? (i32)ECSValue_GetInteger(ECSValue_GetTableField(taken, "value"), *selected) : *selected;
+    i32 was = *selected;
+    *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(props->id, "onSelect"), "value"), *selected);
+    Ui__Note(Ui_current->changed, props->id, *selected != was);
     UiProps chosen = *props;
     chosen.selected = *selected;
     Ui_Open("list", &chosen);
@@ -1032,34 +1095,33 @@ static inline void Ui_OpenList(i32 *selected, const UiProps *props)
 
 /// @brief Opens a section: a heading of a title with an arrow, over the next descriptions, until Ui_Close. Whether it is open is in open, which a
 /// click on the heading changes; ui leaves out its children while it is closed, so the plugin may skip describing them. Its props need an id.
-/// @return Whether a click changed open.
+/// @return Whether a click changed open, which UI_CHANGED says too.
 static inline bool Ui_OpenSection(bool *open, const char *title, const UiProps *props)
 {
-    const ECSValue *taken = Ui_Take(props->id, "onToggle");
-    *open = taken != nullptr ? ECSValue_GetBool(ECSValue_GetTableField(taken, "value"), *open) : *open;
+    bool was = *open;
+    *open = ECSValue_GetBool(ECSValue_GetTableField(Ui_Take(props->id, "onChange"), "value"), *open);
     ECSValue *description = Ui_Open("section", props);
     Ui_SetLabel(description, "value", title, props->spans);
     Ui_SetBool(description, "open", *open);
-    return taken != nullptr;
+    return Ui__Note(Ui_current->changed, props->id, *open != was);
 }
 
 /// @brief A colour, "#RRGGBB" or "#RRGGBBAA", in a buffer of a capacity, which the picker that a click opens changes; 10 bytes hold any.
 /// @return Whether it changed.
 static inline bool Ui_Color(char *buffer, usz capacity, const UiProps *props)
 {
-    const ECSValue *taken = Ui_Take(props->id, "onChange");
-    Ui_CopyText(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(taken, "value"), nullptr));
+    bool changed = Ui__CopyChanged(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(Ui_Take(props->id, "onChange"), "value"), nullptr));
     Ui_SetString(Ui_Add("color", props), "value", buffer);
-    return taken != nullptr;
+    return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
-/// @brief The item of a list or the row of a table that was activated, with a click or Return, from 1, or 0 if none was. Its props need onActivate = true.
-static inline i32 Ui_Activated(const char *id)
+/// @brief The item of a list or the row of a table that was clicked, or given Return without onOpen, from 1, or 0 if none was. Its props need onClick = true.
+static inline i32 Ui_ClickedItem(const char *id)
 {
-    return (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(id, "onActivate"), "value"), 0);
+    return (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(id, "onClick"), "value"), 0);
 }
 
-/// @brief The click on the clickable column or row with an id since the last draw: its press's place in a row of quick presses, 2 for a double
+/// @brief The click on the column or row with an id, whose props have onClick = true, since the last draw: its press's place in a row of quick presses, 2 for a double
 /// click and 1 for a key, or 0 if it was not clicked.
 static inline i32 Ui_Clicks(const char *id)
 {
@@ -1074,10 +1136,11 @@ static inline i32 Ui_Opened(const char *id)
 
 /// @brief A table: its columns, which end with one whose id is nullptr, and its rows' cells, a text for each column, row after row. The chosen row,
 /// from 1, is in selected; 0 for none. The props' sort and ascending show the arrow of the column the rows are sorted by; the plugin sorts the rows.
-static inline void Ui_Table(i32 *selected, const UiColumn *columns, const char *const *cells, usz rowCount, const UiProps *props)
+/// @return Whether a press chose another row.
+static inline bool Ui_Table(i32 *selected, const UiColumn *columns, const char *const *cells, usz rowCount, const UiProps *props)
 {
-    const ECSValue *taken = Ui_Take(props->id, "onSelect");
-    *selected = taken != nullptr ? (i32)ECSValue_GetInteger(ECSValue_GetTableField(taken, "value"), *selected) : *selected;
+    i32 was = *selected;
+    *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(props->id, "onSelect"), "value"), *selected);
     UiProps chosen = *props;
     chosen.selected = *selected;
     ECSValue *description = Ui_Add("table", &chosen);
@@ -1116,6 +1179,8 @@ static inline void Ui_Table(i32 *selected, const UiColumn *columns, const char *
             Ui_SetString(values, columns[column].id, cells[row * columnCount + column]);
         }
     }
+
+    return Ui__Note(Ui_current->changed, props->id, *selected != was);
 }
 
 /// @brief The id of the column whose title of the table with an id was clicked since the last draw, or nullptr. It is valid until the next take.
@@ -1207,18 +1272,20 @@ static inline const UiTreeMark *Ui_FindTreeMark(const UiTreeNode *node, const ch
 
 /// @brief A tree of nodes, which end with one whose id is nullptr, which builds only the rows in view and near it. selected points to the chosen node's id, one of the nodes' own, or nullptr; a
 /// click on a node's arrow writes its new state into its open, and a click on a node's mark writes its new state into its on.
-/// @return Whether a node was chosen, opened or closed, or a mark turned since the last draw.
+/// @return Whether it wrote another value into any of them: another chosen node, a node opened or closed, or a mark turned, which UI_CHANGED says too.
 static inline bool Ui_Tree(const char **selected, const UiTreeNode *nodes, const UiProps *props)
 {
-    const ECSValue *taken = Ui_Take(props->id, "onSelect");
-    const UiTreeNode *chosen = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(taken, "value"), nullptr));
+    const UiTreeNode *chosen = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(Ui_Take(props->id, "onSelect"), "value"), nullptr));
+    bool changed = chosen != nullptr && chosen->id != *selected;
     *selected = chosen != nullptr ? chosen->id : *selected;
     const ECSValue *toggled = Ui_Take(props->id, "onToggle");
     const UiTreeNode *opened = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(toggled, "value"), nullptr));
 
     if (opened != nullptr && opened->open != nullptr)
     {
-        *opened->open = ECSValue_GetBool(ECSValue_GetTableField(toggled, "open"), false);
+        bool open = ECSValue_GetBool(ECSValue_GetTableField(toggled, "open"), false);
+        changed = changed || open != *opened->open;
+        *opened->open = open;
     }
 
     const ECSValue *marked = Ui_Take(props->id, "onMark");
@@ -1227,20 +1294,22 @@ static inline bool Ui_Tree(const char **selected, const UiTreeNode *nodes, const
 
     if (mark != nullptr && mark->on != nullptr)
     {
-        *mark->on = ECSValue_GetBool(ECSValue_GetTableField(marked, "on"), false);
+        bool on = ECSValue_GetBool(ECSValue_GetTableField(marked, "on"), false);
+        changed = changed || on != *mark->on;
+        *mark->on = on;
     }
 
     ECSValue *description = Ui_Add("tree", props);
     Ui_SetString(description, "selected", *selected);
     Ui_AddTreeNodes(Ui_SetTable(description, "nodes"), Ui_SetTable(description, "open"), nodes);
-    return chosen != nullptr || opened != nullptr || mark != nullptr;
+    return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
-/// @brief The id of the node of the tree with an id that was activated, with a click or Return, one of the nodes' own, or nullptr if none was.
-/// The tree's props need onActivate = true.
-static inline const char *Ui_ActivatedNode(const char *id, const UiTreeNode *nodes)
+/// @brief The id of the node of the tree with an id that was clicked, or given Return without onOpen, one of the nodes' own, or nullptr if none
+/// was. The tree's props need onClick = true.
+static inline const char *Ui_ClickedNode(const char *id, const UiTreeNode *nodes)
 {
-    const UiTreeNode *node = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(Ui_Take(id, "onActivate"), "value"), nullptr));
+    const UiTreeNode *node = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(Ui_Take(id, "onClick"), "value"), nullptr));
     return node != nullptr ? node->id : nullptr;
 }
 
@@ -1296,18 +1365,18 @@ static inline const char *Ui_OpenedNode(const char *id, const UiTreeNode *nodes)
 #define UI_LABEL(...) ((const UiSpan[]){__VA_ARGS__, {0}})
 #define UI_ICON(name, ...) Ui_SetString(Ui_Add("icon", &(UiProps){__VA_ARGS__}), "value", (name))
 
-/// @brief Whether the clickable column or row with an id was clicked since the last draw.
+/// @brief Whether the column or row with an id, whose props have onClick = true, was clicked since the last draw.
 #define UI_CLICKED(id) (Ui_Take((id), "onClick") != nullptr)
 
-/// @brief The click on the clickable column or row with an id since the last draw: its press's place in a row of quick presses, as the
-/// system counts them, 2 for a double click and 1 for a key, or 0 if it was not clicked. It takes the click, as UI_CLICKED does.
+/// @brief The click on the column or row with an id, whose props have onClick = true, since the last draw: its press's place in a row of quick
+/// presses, as the system counts them, 2 for a double click and 1 for a key, or 0 if it was not clicked. It takes the click, as UI_CLICKED does.
 #define UI_CLICKS(id) Ui_Clicks(id)
 
-/// @brief The item of the list with an id that was activated since the last draw, from 1, or 0.
-#define UI_ACTIVATED(id) Ui_Activated(id)
+/// @brief The item of the list or the row of the table with an id that was clicked since the last draw, from 1, or 0.
+#define UI_CLICKED_ITEM(id) Ui_ClickedItem(id)
 
-/// @brief The id of the node of the tree with an id that was activated since the last draw, or nullptr.
-#define UI_ACTIVATED_NODE(id, nodes) Ui_ActivatedNode((id), (nodes))
+/// @brief The id of the node of the tree with an id that was clicked since the last draw, or nullptr.
+#define UI_CLICKED_NODE(id, nodes) Ui_ClickedNode((id), (nodes))
 
 /// @brief The item of the list with an id that was opened since the last draw, with a double click or Return, from 1, or 0.
 #define UI_OPENED(id) Ui_Opened(id)
@@ -1315,8 +1384,13 @@ static inline const char *Ui_OpenedNode(const char *id, const UiTreeNode *nodes)
 /// @brief The id of the node of the tree with an id that was opened since the last draw, or nullptr.
 #define UI_OPENED_NODE(id, nodes) Ui_OpenedNode((id), (nodes))
 
-/// @brief Whether Return was pressed in the number field with an id, or a drag of the slider with an id ended, since the last draw.
+/// @brief Whether the element with an id, which its macro described before in this UI_SHOW, was submitted since the last draw: Return in a
+/// field, a number, a path or a search, a file chosen in a path's dialog, or the end of a slider's or a number's drag.
 #define UI_SUBMITTED(id) Ui_Submitted(id)
+
+/// @brief Whether the macro of the element with an id, before in this UI_SHOW, wrote another value: what every macro that writes a value
+/// returns, and the only way to read it for UI_LIST and UI_SECTION, which open a block.
+#define UI_CHANGED(id) Ui_Changed(id)
 
 /// @brief The id of the column whose title of the table with an id was clicked since the last draw, or nullptr.
 #define UI_SORTED(id) Ui_Sorted(id)

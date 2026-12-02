@@ -81,7 +81,7 @@
 ---@field first? integer The number of a long list's first child, from 1, as ui.range gives it.
 ---@field anchor? "start"|"end" Keeps the list's place as its items change: at this edge it stays there, so new items there show, and scrolled elsewhere the item at the top of its view stays in place. A scroll of the user's wins.
 ---@field onSelect? fun(item: integer, how: "toggle"|"range"|nil, between: integer[]?) A press on an item gives its number; with Ctrl, how is "toggle", and with Shift "range", with the numbers from the first chosen item to it.
----@field onActivate? fun(item: integer) A click on an item gives its number.
+---@field onClick? fun(item: integer) A click on an item gives its number, and Return too when the list has no onOpen.
 ---@field onOpen? fun(item: integer) A double click on an item, or Return, gives its number.
 ---@field onMenu? fun(item: integer?, x: number, y: number) A right click gives the item under it, which a right press chose if it was not, or nil beside the items, and the place.
 ---@field onDrag? fun(item: integer): string?, any A press on an item and a move of the drag threshold give the item; the type and the value that it gives are dragged as the core's data, and nil drags nothing.
@@ -94,12 +94,12 @@
 ---A section: a heading with an arrow over its children. The plugin keeps whether it is open.
 ---@class ui.SectionProps: ui.Props
 ---@field open? boolean Whether its children show; true if missing.
----@field onToggle? fun(open: boolean) A click on the heading gives the new state.
+---@field onChange? fun(open: boolean) A click on the heading gives the new state.
 
 ---A colour element; a click opens a picker.
 ---@class ui.ColorProps: ui.Props
 ---@field alpha? boolean Whether the picker has an alpha bar, and gives "#RRGGBBAA".
----@field onChange? fun(color: string) Gets the colour a press in the picker ends on, as "#RRGGBB", or "#RRGGBBAA" with alpha.
+---@field onChange? fun(color: string) Gets the colour a press in the picker ends on, and each of the arrows, when it is another, as "#RRGGBB", or "#RRGGBBAA" with alpha.
 
 ---A column of a table.
 ---@class ui.TableColumn
@@ -114,7 +114,7 @@
 ---@field id string
 ---@field selected? integer|integer[] The chosen row's number, from 1, or a list of the chosen ones' numbers.
 ---@field onSelect? fun(row: integer, how: "toggle"|"range"|nil, between: integer[]?) As a list's.
----@field onActivate? fun(row: integer)
+---@field onClick? fun(row: integer) As a list's.
 ---@field onOpen? fun(row: integer) A double click on a row, or Return, gives its number.
 ---@field onMenu? fun(row: integer?, x: number, y: number)
 ---@field onDrag? fun(row: integer): string?, any As a list's.
@@ -145,7 +145,7 @@
 ---@field open? table<any, boolean> The open nodes, by id.
 ---@field selected? any The chosen node's id, or a list of the chosen ones' ids, each highlighted; Up and Down move from the first.
 ---@field onSelect? fun(id: any, how: "toggle"|"range"|nil, between: any[]?) As a list's, with ids; between holds the shown nodes from the first chosen one to it.
----@field onActivate? fun(id: any)
+---@field onClick? fun(id: any) A click on a node gives its id, and Return too when the tree has no onOpen.
 ---@field onOpen? fun(id: any) A double click on a node, or Return, gives its id.
 ---@field onMenu? fun(id: any, x: number, y: number) A right click gives the node's id, or nil beside the nodes, and the place.
 ---@field onDrag? fun(id: any): string?, any As a list's, with the node's id.
@@ -216,7 +216,7 @@
 ---@field tooltips? string[] A selector's or tabs' tooltips, one for each choice, which shows over that choice; a missing or empty one is tooltip.
 ---@field keys? string|string[] The key combination that does what it does, or a selector's or tabs' list of them, one for each choice, which
 ---the choice's tooltip names; a missing or empty one names none.
----@field onSelect? fun(choice: integer) Gets the number of the chosen one, from 1.
+---@field onChange? fun(choice: integer) Gets the number of the chosen one, from 1, when it is another.
 ---@field folders? string A dropdown's separator of folders, such as ".": its choices are paths, shown a folder at a time.
 
 ---A field; it needs an id, which keeps what is typed.
@@ -232,12 +232,12 @@
 ---@field min? number
 ---@field max? number
 ---@field step? number
----@field onChange? fun(value: number, dragging: boolean) Gets the number at each edit that is one, with dragging true while a drag sideways gives it.
----@field onSubmit? fun(value: number) Gets the number when Return is pressed.
+---@field onChange? fun(value: number, dragging: boolean) Gets the number at each edit that gives another one, with dragging true while a drag sideways gives it.
+---@field onSubmit? fun(value: number) Gets the number when Return is pressed, and the one that a drag sideways ends on.
 
 ---@class ui.KeyProps: ui.Props
 ---@field id string
----@field onChange? fun(combination: string)
+---@field onChange? fun(combination: string) Gets the combination that a key press gives, when it is another.
 
 ---A path; it needs an id, which keeps what is typed.
 ---@class ui.SearchProps: ui.Props
@@ -279,8 +279,8 @@
 ---An element as a plugin in C describes it, which ui.showDescription builds with the element function of its type.
 ---@class ui.Description
 ---@field type string The element's type, which names its function, such as "column" or "button".
----@field props? ui.Props The element's props; its callbacks are C functions, onDrag, onDragOver, onDrop and onMenu as tables of caller and token, or none; a column or row with clickable = true is clicked like a button, onActivate = true
----, onOpen = true and onSort = true ask a list, table or tree for those callbacks, and a field with valid = false refuses Return.
+---@field props? ui.Props The element's props; its callbacks are C functions, onDrag, onDragOver, onDrop and onMenu as tables of caller and token, or none; a column or row with onClick = true is clicked like a button, onClick = true and
+---onOpen = true ask a list, table or tree for those callbacks, onSort = true a table, and a field with valid = false refuses Return.
 ---@field value? boolean|number|string The value its function takes first: a text, a label, a state, a number, a path, a section's title or a colour.
 ---@field choices? ui.Text[] A selector's, tabs' or dropdown's choices: a dropdown's are texts, and a selector's and tabs' labels.
 ---@field columns? ui.TableColumn[] A table's columns.

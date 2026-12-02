@@ -94,7 +94,7 @@ function Panels:view()
     sections[#sections + 1] = ui.section(plugin, {
       id = "plugin:" .. plugin,
       open = self:isOpen(plugin),
-      onToggle = function(open)
+      onChange = function(open)
         self.closed[plugin] = not open or nil
         self:refresh()
       end,
@@ -146,7 +146,7 @@ function Panels:view()
         self.selected = index
         self.panel:redraw()
       end,
-      onActivate = function(index)
+      onClick = function(index)
         open(self.items[index])
       end,
     }, sections),

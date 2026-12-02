@@ -384,14 +384,14 @@ function Console:draw(surface)
   end
   header[#header + 1] = ui.text("Show", { style = STYLES.note })
   header[#header + 1] = ui.dropdown(RANKS[self.show], choices, {
-    id = "show", width = 200, tooltip = "Show the entries of this level and the levels above it: Error shows errors, Warning warnings and errors, Info info too, and Debug every entry", onSelect = function(choice)
+    id = "show", width = 200, tooltip = "Show the entries of this level and the levels above it: Error shows errors, Warning warnings and errors, Info info too, and Debug every entry", onChange = function(choice)
       self.show = LEVELS[choice]
     end,
   })
   -- the Sort dropdown orders the entries; a change shows the edge where new ones come
   header[#header + 1] = ui.text("Sort", { style = STYLES.note })
   header[#header + 1] = ui.dropdown(SORT_RANKS[self.sort], SORT_NAMES, {
-    id = "sort", width = 130, tooltip = "The order of the entries: the newest first, the oldest first, the errors first, or by where they come from, each the newest first", onSelect = function(choice)
+    id = "sort", width = 130, tooltip = "The order of the entries: the newest first, the oldest first, the errors first, or by where they come from, each the newest first", onChange = function(choice)
       self.sort, self.follow = SORTS[choice], true
     end,
   })

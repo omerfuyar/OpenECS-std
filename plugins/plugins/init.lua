@@ -150,7 +150,7 @@ function Plugins:view()
         self.selected = index
         self.panel:redraw()
       end,
-      onActivate = function(index)
+      onClick = function(index)
         toggle(self.plugins[index])
       end,
     }, rows),
