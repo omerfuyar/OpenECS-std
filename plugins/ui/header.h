@@ -220,6 +220,7 @@ typedef struct UiTreeNode
     bool *open;
     const UiTreeMark *marks; // nullptr for none
     const UiSpan *spans;     // the label as spans, in place of label; nullptr for the label
+    const char *color;       // the label's colour; nullptr for the text's
 } UiTreeNode;
 
 /// @brief A wire of a board, from a pin to a pin, by their ids. A list of wires ends with one whose from is nullptr.
@@ -1240,6 +1241,7 @@ static inline void Ui_AddTreeNodes(ECSValue *list, ECSValue *open, const UiTreeN
         ECSValue_SetTable(item);
         Ui_SetString(item, "id", node->id);
         Ui_SetLabel(item, "label", node->label, node->spans);
+        Ui_SetString(item, "color", node->color);
 
         if (node->children != nullptr)
         {

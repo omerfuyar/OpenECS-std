@@ -129,7 +129,7 @@
 ---@class ui.TreeNode
 ---@field id any
 ---@field label? ui.Text The id as text if missing.
----@field color? ecs.Color
+---@field color? ecs.Color The label's colour, the text's if missing.
 ---@field children? ui.TreeNode[]
 ---@field marks? ui.TreeMark[] Short labels at the end of the node's row, each on or off, such as an eye and a lock.
 
