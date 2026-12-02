@@ -340,4 +340,9 @@
 ---@class ui.Taken
 ---@field value boolean|number|string|nil The callback's first argument: a new state, number, text or choice, an item's number, or a node's or column's id.
 ---@field open? boolean onToggle's second argument: whether the node is open now.
+---@field dragging? boolean onChange's second argument: whether a drag gave the value.
+---@field mark? any onMark's second argument: the mark's id.
+---@field on? boolean onMark's third argument: whether the mark is on now.
+---@field how? "toggle"|"range" A board's onSelect's second argument: how the press chose, or nil for a plain press.
+---@field between? any[] A board's onSelect's third argument: the blocks a rectangle touched.
 

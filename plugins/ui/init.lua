@@ -7580,7 +7580,7 @@ ecs.service.register({
         .. "@param panel The panel that showed the description\n"
         .. "@param id The described element's id; \"\" for the link that a click gave in a described text without an id\n"
         .. "@param callback The callback's name, such as \"onClick\", \"onChange\" or \"onToggle\"\n"
-        .. "@return What the callback got, as value and, for onToggle, open; nil if it did not run or was taken already",
+        .. "@return What the callback got, as value and, for onToggle, open, for onChange, dragging, for onMark, mark and on, and for a board's onSelect, how and between; nil if it did not run or was taken already",
     fn = services.take,
   },
 })
