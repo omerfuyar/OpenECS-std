@@ -4737,7 +4737,8 @@ local function tabOrder(node, list)
     return list
   end
 
-  if isList(node) or scrollable(node) or node.type == "board" or (interactive(node) and not isListItem(node)) then
+  -- a pin is dragged, and takes no keys
+  if isList(node) or scrollable(node) or node.type == "board" or (interactive(node) and node.type ~= "pin" and not isListItem(node)) then
     list[#list + 1] = node
   end
 
