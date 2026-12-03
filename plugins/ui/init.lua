@@ -413,8 +413,16 @@ function draw.image(surface, picture, x, y, width, height)
 end
 
 function draw.text(surface, font, text, x, y, textSize, color)
+  local view = board.view
   x, y = board.rect(x, y, 0, 0)
-  textSize = board.length(textSize)
+
+  -- a font's letters do not scale evenly with its size, so a zoomed text is drawn no wider than its laid out width zoomed, by which
+  -- the elements beside it were placed
+  if view and view.zoom ~= 1 then
+    local size = textSize * view.zoom
+    local room, width = measureKept(font, text, textSize) * view.zoom, measureKept(font, text, size)
+    textSize = width > room and size * room / width or size
+  end
 
   if not recording then
     return onGpu.painterOf(surface).text(surface, font, text, x, y, textSize, color)
