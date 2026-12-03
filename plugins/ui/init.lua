@@ -3981,6 +3981,19 @@ local function stopEditing(panel, state)
   end
 end
 
+-- ends the editing of a field that the user leaves, by a press elsewhere, the focus of another panel or another field: a changed text
+-- goes to onSubmit, as Return gives it, after the editing ends, so a text that onSubmit refuses is dropped; a search's goes nowhere, as
+-- its Return goes to a result. Escape and Return end it otherwise.
+local function leaveField(panel, state)
+  local edited = state.editing and findById(state.root, state.editing)
+  local typed = state.typed
+  stopEditing(panel, state)
+
+  if edited and edited.type == "field" and not edited.isSearch and edited.onSubmit and typed ~= edited.text then
+    edited.onSubmit(typed)
+  end
+end
+
 -- the text of a key press as a key combination, such as "Ctrl+Shift+P"
 local function combination(event)
   local parts = {}
@@ -4518,7 +4531,7 @@ end
 -- starts editing a field or key element, as a click on it does
 local function startEditing(panel, state, node)
   if state.editing ~= node.id then
-    stopEditing(panel, state)
+    leaveField(panel, state)
     state.editing, state.typed, state.cursorPosition = node.id, node.text, #node.text + 1
     panel:setTextInput(node.type == "field")
   end
@@ -4737,7 +4750,8 @@ local function tabOrder(node, list)
     return list
   end
 
-  if isList(node) or scrollable(node) or node.type == "board" or (interactive(node) and not isListItem(node)) then
+  -- a pin is dragged, and takes no keys
+  if isList(node) or scrollable(node) or node.type == "board" or (interactive(node) and node.type ~= "pin" and not isListItem(node)) then
     list[#list + 1] = node
   end
 
@@ -4792,6 +4806,16 @@ local function moveKeyTarget(panel, state, back)
     index = index <= 1 and #list or index - 1
   else
     index = index % #list + 1
+  end
+
+  -- Tab leaves an edited field as Return does: what was typed goes to onSubmit, which gives false to keep typing; a search, whose
+  -- Return goes to a result, and a text that did not change submit nothing
+  local edited = state.editing and findById(state.root, state.editing)
+
+  if edited and edited.type == "field" and not edited.isSearch and edited.onSubmit and state.typed ~= edited.text then
+    if edited.onSubmit(state.typed) == false then
+      return true
+    end
   end
 
   local node = list[index]
@@ -5427,7 +5451,7 @@ local function handlePointerDown(panel, state, event, x, y)
   local node = find(root, x, y, interactive)
 
   if not node or not TAKES_TYPING[node.type] then
-    stopEditing(panel, state)
+    leaveField(panel, state)
   end
 
   -- the pressed element gets the keys, without a ring, so Tab goes on from it; a press on an item gives the keys to its list
@@ -5437,7 +5461,7 @@ local function handlePointerDown(panel, state, event, x, y)
 
   if node and node.isNumber and state.editing ~= node.id then
     -- a press on a number that is not typed in waits: a drag sideways changes the number, and a release without one types in it
-    stopEditing(panel, state)
+    leaveField(panel, state)
     state.numberDrag = { id = node.id, x = (board.into(node, x, y)), value = node.value, moved = false }
   elseif node and node.type == "field" then
     -- the press puts the cursor where it is, with Shift it selects up to there, and a drag selects
@@ -6002,7 +6026,7 @@ function board.press(panel, state, event, node, x, y)
     return false
   end
 
-  stopEditing(panel, state)
+  leaveField(panel, state)
   state.keyTarget, state.showRing, state.pressed = node.id, false, nil
   local bx, by = board.point(node, x, y)
 
@@ -6296,7 +6320,7 @@ local function handleEvent(panel, event)
 
     return true
   elseif event.type == "unfocused" or event.type == "hidden" then
-    stopEditing(panel, state)
+    leaveField(panel, state)
     -- a click in another panel comes between, so the next click here is a first one, not the second of a double click
     state.lastClick = nil
   end
