@@ -463,12 +463,15 @@ function Files:tree()
   })
 end
 
--- the grid: the path of the shown folder as a row of folders to click, then a tile for each of its files, in rows that wrap; a search shows
+-- the grid: the path of the shown folder as a row of folders to click and to drop files on, then a tile for each of its files, in rows that wrap; a search shows
 -- every file under the folder whose name matches it
 function Files:grid()
   local dir = self.dir
+  -- a file dropped on a folder of the path moves there, so a file leaves the shown folder without the tree
   local crumbs = { ui.button(folder:match("([^/\\]+)[/\\]$") or "/", { id = "crumb:", tooltip = "Show this folder", onClick = function()
     self:showFolder("")
+  end, onDrop = function(_, value)
+    self:dropFiles(value, "")
   end }) }
   local walked = ""
   for part in dir:gmatch("([^/]+)/") do
@@ -477,6 +480,8 @@ function Files:grid()
     crumbs[#crumbs + 1] = ui.text("›", { style = STYLES.note })
     crumbs[#crumbs + 1] = ui.button(part, { id = "crumb:" .. at, tooltip = "Show this folder", onClick = function()
       self:showFolder(at)
+    end, onDrop = function(_, value)
+      self:dropFiles(value, at)
     end })
   end
   local tiles = {}
