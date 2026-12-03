@@ -1,6 +1,7 @@
 -- The console: a log of entries that other plugins add, each a box with its level's colour, its time and its text. An entry
 -- may name a file and a line, such as "components/coin.lua:12", and a click on it runs the command of the setting
--- console.editor, which opens the file there in the user's code editor. An entry equal to the one before it stacks on it.
+-- console.editor, which opens the file there in the user's code editor. A setting or a folder that an entry names is a link too,
+-- to the Settings window or the file manager (DESIGN 31). An entry equal to the one before it stacks on it.
 -- Each entry has a source, such as what a tool's program prints or a plugin whose log line it is: the core's event ecs.logged
 -- brings every line of the log. Each panel's Show dropdown shows the entries from a level up, from the setting console.show at
 -- first, and its checkboxes some sources only. Its Sort dropdown orders them, from the setting console.sort at first: the newest first,
@@ -165,6 +166,62 @@ local function openFile(file, line)
   end
 end
 
+-- Opens a folder in the system's file manager, as the system opens a file that the code editor cannot.
+local function openFolder(path)
+  local opener = isWindows and { "cmd", "/c", "start", "", path } or { "xdg-open", path }
+  local started, err = process.start(opener, "", {})
+  if not started then
+    add("The system did not open the folder: " .. tostring(err), "error")
+  end
+end
+
+-- The links that an entry's text gives of itself: the first setting that it names, declared by a plugin, such as console.editor,
+-- which the Settings window opens at, and the first folder that it names, which the system's file manager opens; each unless the
+-- adder gave a link of the same text.
+local function linksOfText(text, given)
+  local out, texts = {}, {}
+  for _, link in ipairs(given or {}) do
+    texts[link.text] = true
+  end
+  for name in text:gmatch("[%a_][%w_]*%.[%w_.]*[%w_]") do
+    if ecs.setting.explain(name) then
+      local label = "Open the setting " .. name
+      if not texts[label] then
+        out[#out + 1] = { text = label, tooltip = "Open the Settings window at " .. name, onClick = function()
+          local show = ecs.service.get("settings.show")
+          if show then
+            show(name)
+          else
+            add("The Settings window cannot open: the plugin settings is not loaded.", "warn")
+          end
+        end }
+      end
+      break
+    end
+  end
+  for word in text:gmatch("[^%s'\"`()<>,;]+") do
+    -- the stops after a path, and the slash that ends a folder's path, which fs does not take
+    local path = word:gsub("[.:]+$", ""):gsub("(.)[/\\]+$", "%1")
+    if path:find("[/\\]") then
+      -- a relative path starts at the console's folder, or else at the working folder, as the program that printed it may have
+      local full = (path:match("^/") or path:match("^%a:[/\\]") or path:match("^\\\\")) and path or folder .. path
+      local info = fs.info(full)
+      if not (info and info.type == "folder") and full ~= path then
+        full, info = path, fs.info(path)
+      end
+      if info and info.type == "folder" then
+        if not texts["Open the folder"] then
+          out[#out + 1] = { text = "Open the folder", tooltip = "Open " .. full .. " in the file manager", onClick = function()
+            openFolder(full)
+          end }
+        end
+        break
+      end
+    end
+  end
+  return out
+end
+
 function add(text, level, links, source, time)
   text = tostring(text):gsub("\r?\n$", "")
   links = type(links) == "table" and #links > 0 and links or nil
@@ -177,6 +234,18 @@ function add(text, level, links, source, time)
     last.links = links or last.links
   else
     local file, number = text:match("([%w_%-./\\]+%.%a+):(%d+)")
+    -- the links of the adder first, then those that the text gives of itself
+    local own = linksOfText(text, links)
+    if #own > 0 then
+      local all = {}
+      for _, link in ipairs(links or {}) do
+        all[#all + 1] = link
+      end
+      for _, link in ipairs(own) do
+        all[#all + 1] = link
+      end
+      links = all
+    end
     entries[#entries + 1] = { text = text, level = level, source = source, time = time, count = 1, file = file, line = tonumber(number), links = links, serial = added + 1 }
   end
   added += 1
