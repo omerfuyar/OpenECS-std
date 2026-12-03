@@ -24,6 +24,8 @@ local SORT_NAMES = { "Newest first", "Oldest first", "Level", "Source" }
 local SORT_RANKS = { newest = 1, oldest = 2, level = 3, source = 4 }
 -- the colour of a console's badge, by the worst level of the entries it counts; info's and debug's is the text colour
 local BADGE_COLORS = { warn = "warning", error = "error" }
+-- how much larger than the text an entry's count is, so an entry added many times stands out
+local COUNT_SIZE = 1.25
 
 local entries = {} ---@type console.Entry[]
 local added = 0 -- grows with each add, so a panel knows when its filtered entries are old
@@ -221,7 +223,9 @@ local function entryBox(entry, chosen)
       }) or false,
       linksOf(entry),
       ui.space(),
-      entry.count > 1 and ui.text("×" .. entry.count, { style = STYLES.note, tooltip = "Added this many times in a row" }) or false,
+      -- the count of an entry added again in a row, bold, larger, in its level's colour or the accent, so it stands out
+      entry.count > 1 and ui.text({ { text = "×" .. entry.count, bold = true, color = color or "accent" } },
+        { id = "count" .. entry.serial, size = (ecs.setting.get("ecs.fontSize") or 14) * COUNT_SIZE, tooltip = "Added this many times in a row" }) or false,
     }),
     ui.text(entry.text, { font = "mono", color = color, wrap = true }),
   })
@@ -386,11 +390,13 @@ function Console:draw(surface)
   local sources = { ui.text("Sources", { style = STYLES.note }) }
   for _, source in ipairs(filtered.sources) do
     sources[#sources + 1] = ui.toggle(not self.hiddenSources[source], {
-      id = "source:" .. source, look = "check", label = ("%s %d"):format(source, filtered.bySource[source]), tooltip = "Show the entries from here",
+      id = "source:" .. source, look = "check", label = source, tooltip = "Show the entries from here",
       onChange = function(on)
         self.hiddenSources[source] = not on or nil
       end,
     })
+    -- its count, bold in the accent, so it stands out from the name
+    sources[#sources + 1] = ui.text({ { text = tostring(filtered.bySource[source]), bold = true, color = "accent" } }, { id = "count:" .. source })
   end
   if #filtered.sources == 0 then
     sources[#sources + 1] = ui.text("none yet", { style = STYLES.note })
@@ -435,12 +441,14 @@ end
 -- entries' texts, and where the bar's dropdowns and Clear are, which a test reads
 function Console:saveState()
   local filtered = self:filter()
-  local order = {}
+  local order, count = {}, nil
   for i = 1, math.min(10, #filtered.shown) do
     order[i] = filtered.shown[i].text
+    -- the first shown entry's count of repeats, for a test of its look
+    count = count or (filtered.shown[i].count > 1 and ui.rect(self.panel, "count" .. filtered.shown[i].serial)) or nil
   end
   return { show = self.show, sort = self.sort, hiddenSources = self.hiddenSources, shown = self.shown, built = self.built, chosen = self.chosen and self.chosen.text or nil,
-    sources = filtered.bySource, order = order, rects = { show = ui.rect(self.panel, "show"), sort = ui.rect(self.panel, "sort"), clear = ui.rect(self.panel, "clear") } }
+    sources = filtered.bySource, order = order, rects = { show = ui.rect(self.panel, "show"), sort = ui.rect(self.panel, "sort"), clear = ui.rect(self.panel, "clear"), count = count } }
 end
 
 function Console:destroy()
