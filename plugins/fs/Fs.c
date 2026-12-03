@@ -1121,36 +1121,12 @@ static bool FsTrash(const char *path, const char **retError)
     return FsDone(fullPath != nullptr && FsTrashFull(fullPath), fullPath, nullptr, retError);
 }
 
-/// @brief The default of fs.trashFolder: trash/ in the tool's own data folder, $XDG_DATA_HOME/OpenECS/<app id>/trash/, as the core keeps a tool's
-/// session in its state folder (OpenECS DESIGN 16); on Windows, %APPDATA%\OpenECS\<app id>\trash\. nullptr if the system has no such folder.
+/// @brief The default of fs.trashFolder: trash/ in the tool's data folder, which the core gives (OpenECS DESIGN 16). nullptr if there is none.
 static char *FsDefaultTrash(void)
 {
-    const char *id = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING);
-    id = id != nullptr && id[0] != '\0' ? id : "OpenECS";
+    const char *data = ECSPath_GetData();
     char *trash = nullptr;
-#ifdef _WIN32
-    char *data = SDL_GetPrefPath(nullptr, "OpenECS");
-
-    if (data == nullptr || SDL_asprintf(&trash, "%s%s/trash/", data, id) < 0)
-    {
-        trash = nullptr;
-    }
-
-    SDL_free(data);
-
-    for (char *character = trash; character != nullptr && *character != '\0'; character++)
-    {
-        *character = *character == '\\' ? '/' : *character;
-    }
-#else
-    const char *data = SDL_getenv("XDG_DATA_HOME");
-    const char *home = SDL_getenv("HOME");
-    int printed = data != nullptr && data[0] == '/' ? SDL_asprintf(&trash, "%s/OpenECS/%s/trash/", data, id)
-                  : home != nullptr                 ? SDL_asprintf(&trash, "%s/.local/share/OpenECS/%s/trash/", home, id)
-                                                    : -1;
-    trash = printed < 0 ? nullptr : trash;
-#endif
-    return trash;
+    return data == nullptr || SDL_asprintf(&trash, "%strash/", data) < 0 ? nullptr : trash;
 }
 
 #pragma endregion Files

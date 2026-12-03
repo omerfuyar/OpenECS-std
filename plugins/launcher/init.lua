@@ -1,4 +1,4 @@
--- The launcher: lists the presets, then the saved sessions, and opens the one the user chooses (DESIGN 13).
+-- The launcher: lists the presets, and opens the tool of the one the user chooses (DESIGN 13).
 -- It is built with the ui standard plugin.
 
 local ecs = require("ecs")
@@ -8,14 +8,14 @@ local ui = require("ui")
 -- ui's own styles, which the first-party views share so they look alike
 local STYLES = ui.styles()
 
--- version of a list's saved state: the entry that was chosen, by its type and name
-local STATE_VERSION = 2
+-- version of a list's saved state: the entry that was chosen, by its name
+local STATE_VERSION = 3
 
 local lists = {} -- every open list's state, by its panel handle
 
--- presets of tools used before come first, the most recently used first, then the others by name; sessions are newest first
+-- presets of tools used before come first, the most recently used first, then the others by name
 local function readEntries()
-  local presets, sessions = ecs.session.listPresets(), ecs.session.listSessions()
+  local presets = ecs.session.listPresets()
 
   table.sort(presets, function(a, b)
     if (a.lastUsed ~= nil) ~= (b.lastUsed ~= nil) then
@@ -29,23 +29,11 @@ local function readEntries()
     return a.name < b.name
   end)
 
-  table.sort(sessions, function(a, b)
-    if a.saved ~= b.saved then
-      return a.saved > b.saved
-    end
-
-    return a.name < b.name
-  end)
-
   local entries = {}
 
   for _, preset in ipairs(presets) do
-    entries[#entries + 1] = { type = "preset", name = preset.name, path = preset.path, title = preset.appName }
-  end
-
-  for _, session in ipairs(sessions) do
-    local saved = os.date("%Y-%m-%d %H:%M", session.saved)
-    entries[#entries + 1] = { type = "session", name = session.name, path = session.path, title = session.appName, detail = session.name .. ", " .. saved }
+    local detail = preset.lastUsed and ("used " .. os.date("%Y-%m-%d %H:%M", preset.lastUsed)) or preset.name
+    entries[#entries + 1] = { name = preset.name, path = preset.path, title = preset.appName, detail = detail }
   end
 
   return entries
@@ -55,13 +43,13 @@ end
 local Launcher = {}
 Launcher.__index = Launcher
 
--- reads both lists again, the entries that match the search by title, name, type or date, and keeps the chosen entry chosen if it is still there
+-- reads the list again, the entries that match the search by title, name or date, and keeps the chosen entry chosen if it is still there
 function Launcher:refresh()
   local chosen = self.entries[self.selected]
   self.entries = {}
 
   for _, entry in ipairs(readEntries()) do
-    if ui.matches(self.query, table.concat({ entry.title or "", entry.name or "", entry.type, entry.detail or "" }, "\n")) then
+    if ui.matches(self.query, table.concat({ entry.title or "", entry.name or "", entry.detail or "" }, "\n")) then
       self.entries[#self.entries + 1] = entry
     end
   end
@@ -69,7 +57,7 @@ function Launcher:refresh()
   self.selected = math.min(math.max(self.selected, 1), math.max(#self.entries, 1))
 
   for i, entry in ipairs(self.entries) do
-    if chosen and entry.type == chosen.type and entry.name == chosen.name then
+    if chosen and entry.name == chosen.name then
       self.selected = i
     end
   end
@@ -77,19 +65,13 @@ function Launcher:refresh()
   self.panel:redraw()
 end
 
--- opens an entry: a preset's tool, or a saved session
+-- opens an entry's tool, which starts from its last session if it keeps one
 local function open(entry)
   if not entry then
     return
   end
 
-  local ok, message
-
-  if entry.type == "preset" then
-    ok, message = ecs.session.openPreset(entry.path)
-  else
-    ok, message = ecs.session.open(entry.path)
-  end
+  local ok, message = ecs.session.openPreset(entry.path)
 
   if not ok then
     ecs.log.warn(message or "The entry is not opened.")
@@ -103,19 +85,19 @@ function Launcher:view()
   for _, entry in ipairs(self.entries) do
     rows[#rows + 1] = ui.row({ style = STYLES.item }, {
       ui.text(entry.title),
-      ui.text(entry.type == "preset" and "preset" or entry.detail, { style = STYLES.note }),
+      ui.text(entry.detail, { style = STYLES.note }),
     })
   end
 
   if #rows == 0 then
-    local empty = self.query ~= "" and "No preset or session matches the search." or "There are no presets and no saved sessions."
+    local empty = self.query ~= "" and "No tool matches the search." or "There are no presets."
     rows[1] = ui.text(empty, { color = "textDim", selectable = false })
   end
 
   return ui.column({ style = STYLES.view }, {
     ui.text("OpenECS", { style = STYLES.title }),
     ui.search(self.query, {
-      placeholder = "Search tools and sessions",
+      placeholder = "Search tools",
       results = "list",
       onChange = function(query)
         self.query = query
@@ -151,7 +133,7 @@ function Launcher.create(panel, saved, version)
   -- the entry chosen last time is chosen again
   if version == STATE_VERSION and saved and saved.selected then
     for i, entry in ipairs(list.entries) do
-      if entry.type == saved.selected.type and entry.name == saved.selected.name then
+      if entry.name == saved.selected.name then
         list.selected = i
       end
     end
@@ -166,7 +148,7 @@ end
 
 function Launcher:saveState()
   local chosen = self.entries[self.selected]
-  return { selected = chosen and { type = chosen.type, name = chosen.name } or nil }
+  return { selected = chosen and { name = chosen.name } or nil }
 end
 
 function Launcher:event(event)
