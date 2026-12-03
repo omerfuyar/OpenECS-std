@@ -11,6 +11,7 @@ local ecs = require("ecs")
 local ui = require("ui")
 local process = require("process")
 local fs = require("fs")
+local settings = require("settings")
 
 local STYLES = ui.styles()
 local LIMIT = 2000
@@ -188,12 +189,7 @@ local function linksOfText(text, given)
       local label = "Open the setting " .. name
       if not texts[label] then
         out[#out + 1] = { text = label, tooltip = "Open the Settings window at " .. name, onClick = function()
-          local show = ecs.service.get("settings.show")
-          if show then
-            show(name)
-          else
-            add("The Settings window cannot open: the plugin settings is not loaded.", "warn")
-          end
+          settings.show(name)
         end }
       end
       break
