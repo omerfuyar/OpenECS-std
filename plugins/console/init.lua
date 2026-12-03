@@ -24,10 +24,8 @@ local SORT_NAMES = { "Newest first", "Oldest first", "Level", "Source" }
 local SORT_RANKS = { newest = 1, oldest = 2, level = 3, source = 4 }
 -- the colour of a console's badge, by the worst level of the entries it counts; info's and debug's is the text colour
 local BADGE_COLORS = { warn = "warning", error = "error" }
--- the counts in the bar, as Unity's console shows them: each level's entries, bold, larger, in its colour, dimmed at none
-local TALLIES = { { level = "error", color = "error", name = "errors" }, { level = "warn", color = "warning", name = "warnings" },
-  { level = "info", color = "accent", name = "info entries" } }
-local TALLY_SIZE = 1.25
+-- how much larger than the text an entry's count is, so an entry added many times stands out
+local COUNT_SIZE = 1.25
 
 local entries = {} ---@type console.Entry[]
 local added = 0 -- grows with each add, so a panel knows when its filtered entries are old
@@ -225,7 +223,9 @@ local function entryBox(entry, chosen)
       }) or false,
       linksOf(entry),
       ui.space(),
-      entry.count > 1 and ui.text("×" .. entry.count, { style = STYLES.note, tooltip = "Added this many times in a row" }) or false,
+      -- the count of an entry added again in a row, bold, larger, in its level's colour or the accent, so it stands out
+      entry.count > 1 and ui.text({ { text = "×" .. entry.count, bold = true, color = color or "accent" } },
+        { id = "count" .. entry.serial, size = (ecs.setting.get("ecs.fontSize") or 14) * COUNT_SIZE, tooltip = "Added this many times in a row" }) or false,
     }),
     ui.text(entry.text, { font = "mono", color = color, wrap = true }),
   })
@@ -363,12 +363,6 @@ function Console:draw(surface)
     self.search = text ~= "" and text or nil
   end })
   header[#header + 1] = ui.space()
-  for _, tally in ipairs(TALLIES) do
-    local n = counts[tally.level] or 0
-    local color = n > 0 and tally.color or "textDim"
-    header[#header + 1] = ui.text({ { text = "●", color = color }, { text = " " .. n, bold = true, color = color } },
-      { id = "tally:" .. tally.level, size = (ecs.setting.get("ecs.fontSize") or 14) * TALLY_SIZE, tooltip = ("%d %s"):format(n, tally.name) })
-  end
   -- the Show dropdown shows the entries from a level up, and how many each choice shows
   local choices, total = {}, 0
   for i, level in ipairs(LEVELS) do
@@ -447,12 +441,14 @@ end
 -- entries' texts, and where the bar's dropdowns and Clear are, which a test reads
 function Console:saveState()
   local filtered = self:filter()
-  local order = {}
+  local order, count = {}, nil
   for i = 1, math.min(10, #filtered.shown) do
     order[i] = filtered.shown[i].text
+    -- the first shown entry's count of repeats, for a test of its look
+    count = count or (filtered.shown[i].count > 1 and ui.rect(self.panel, "count" .. filtered.shown[i].serial)) or nil
   end
   return { show = self.show, sort = self.sort, hiddenSources = self.hiddenSources, shown = self.shown, built = self.built, chosen = self.chosen and self.chosen.text or nil,
-    sources = filtered.bySource, tallies = filtered.counts, order = order, rects = { show = ui.rect(self.panel, "show"), sort = ui.rect(self.panel, "sort"), clear = ui.rect(self.panel, "clear") } }
+    sources = filtered.bySource, order = order, rects = { show = ui.rect(self.panel, "show"), sort = ui.rect(self.panel, "sort"), clear = ui.rect(self.panel, "clear"), count = count } }
 end
 
 function Console:destroy()
