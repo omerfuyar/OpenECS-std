@@ -24,6 +24,10 @@ local SORT_NAMES = { "Newest first", "Oldest first", "Level", "Source" }
 local SORT_RANKS = { newest = 1, oldest = 2, level = 3, source = 4 }
 -- the colour of a console's badge, by the worst level of the entries it counts; info's and debug's is the text colour
 local BADGE_COLORS = { warn = "warning", error = "error" }
+-- the counts in the bar, as Unity's console shows them: each level's entries, bold, larger, in its colour, dimmed at none
+local TALLIES = { { level = "error", color = "error", name = "errors" }, { level = "warn", color = "warning", name = "warnings" },
+  { level = "info", color = "accent", name = "info entries" } }
+local TALLY_SIZE = 1.25
 
 local entries = {} ---@type console.Entry[]
 local added = 0 -- grows with each add, so a panel knows when its filtered entries are old
@@ -359,6 +363,12 @@ function Console:draw(surface)
     self.search = text ~= "" and text or nil
   end })
   header[#header + 1] = ui.space()
+  for _, tally in ipairs(TALLIES) do
+    local n = counts[tally.level] or 0
+    local color = n > 0 and tally.color or "textDim"
+    header[#header + 1] = ui.text({ { text = "●", color = color }, { text = " " .. n, bold = true, color = color } },
+      { id = "tally:" .. tally.level, size = (ecs.setting.get("ecs.fontSize") or 14) * TALLY_SIZE, tooltip = ("%d %s"):format(n, tally.name) })
+  end
   -- the Show dropdown shows the entries from a level up, and how many each choice shows
   local choices, total = {}, 0
   for i, level in ipairs(LEVELS) do
@@ -386,11 +396,13 @@ function Console:draw(surface)
   local sources = { ui.text("Sources", { style = STYLES.note }) }
   for _, source in ipairs(filtered.sources) do
     sources[#sources + 1] = ui.toggle(not self.hiddenSources[source], {
-      id = "source:" .. source, look = "check", label = ("%s %d"):format(source, filtered.bySource[source]), tooltip = "Show the entries from here",
+      id = "source:" .. source, look = "check", label = source, tooltip = "Show the entries from here",
       onChange = function(on)
         self.hiddenSources[source] = not on or nil
       end,
     })
+    -- its count, bold in the accent, so it stands out from the name
+    sources[#sources + 1] = ui.text({ { text = tostring(filtered.bySource[source]), bold = true, color = "accent" } }, { id = "count:" .. source })
   end
   if #filtered.sources == 0 then
     sources[#sources + 1] = ui.text("none yet", { style = STYLES.note })
@@ -440,7 +452,7 @@ function Console:saveState()
     order[i] = filtered.shown[i].text
   end
   return { show = self.show, sort = self.sort, hiddenSources = self.hiddenSources, shown = self.shown, built = self.built, chosen = self.chosen and self.chosen.text or nil,
-    sources = filtered.bySource, order = order, rects = { show = ui.rect(self.panel, "show"), sort = ui.rect(self.panel, "sort"), clear = ui.rect(self.panel, "clear") } }
+    sources = filtered.bySource, tallies = filtered.counts, order = order, rects = { show = ui.rect(self.panel, "show"), sort = ui.rect(self.panel, "sort"), clear = ui.rect(self.panel, "clear") } }
 end
 
 function Console:destroy()

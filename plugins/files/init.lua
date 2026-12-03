@@ -713,14 +713,15 @@ ecs.panel.registerType({
   destroy = Files.destroy,
 })
 
--- Shows a file in each files panel that is not locked: chooses it in the grid, without the tool's choose, shows its folder there and
--- chooses that folder in the tree, with the folders above it open, and scrolls to both.
+-- Shows a file in each files panel that is shown and not locked: chooses it in the grid, without the tool's choose, shows its folder
+-- there and chooses that folder in the tree, with the folders above it open, and scrolls to both. A panel that is not shown, such as one
+-- in another workspace, stays where it is, as its user did not see the file chosen; its place is zeros then.
 local function show(path)
   if folder == "" or not fs.info(folder .. path) then
     return
   end
   for panel, state in pairs(panels) do
-    if not state.locked then
+    if not state.locked and panel.place.windowWidth > 0 then
       state:showFolder(path:match("^(.*/)[^/]*$") or "")
       state.selected = path
       if state.search and not ui.matches(state.search, path:match("[^/]*$")) then
@@ -744,7 +745,7 @@ local function withPanel(fn)
 end
 
 ecs.service.register({
-  reveal = { sig = "void(string path)", doc = "Show a file in each files panel that is not locked: choose it in the grid, show its folder there and in the tree, and scroll to it\n@param path The file's path in the folder", fn = show },
+  reveal = { sig = "void(string path)", doc = "Show a file in each files panel that is shown and not locked: choose it in the grid, show its folder there and in the tree, and scroll to it\n@param path The file's path in the folder", fn = show },
   lock = { sig = "void(handle<ecs.panel> panel)", doc = "Lock a files panel, so it stays where it is when the tool shows another file, or unlock it\n@param panel The files panel", fn = withPanel(function(state)
     state.locked = not state.locked
   end) },
