@@ -4795,6 +4795,16 @@ local function moveKeyTarget(panel, state, back)
     index = index % #list + 1
   end
 
+  -- Tab leaves an edited field as Return does: what was typed goes to onSubmit, which gives false to keep typing; a search, whose
+  -- Return goes to a result, and a text that did not change submit nothing
+  local edited = state.editing and findById(state.root, state.editing)
+
+  if edited and edited.type == "field" and not edited.isSearch and edited.onSubmit and state.typed ~= edited.text then
+    if edited.onSubmit(state.typed) == false then
+      return true
+    end
+  end
+
   local node = list[index]
   stopEditing(panel, state)
   state.keyTarget, state.showRing = node.id, true
