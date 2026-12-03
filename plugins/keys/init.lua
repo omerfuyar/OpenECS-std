@@ -407,7 +407,7 @@ ecs.app.addMenuEntry("keys.open")
 -- in sections, from the core's event ecs.prefix (OpenECS DESIGN 7.5)
 local draw = require("draw")
 
-local PREFIX_SECTIONS = { "Navigation", "Panel", "Layout", "Session", "More" }
+local PREFIX_SECTIONS = { "Navigation", "Panel", "Layout", "Tool", "More" }
 
 -- the sections of the core's functions, by the start of their names; the core's other functions act on the panel, and the plugins' are More
 local SECTION_STARTS = {
@@ -419,7 +419,6 @@ local SECTION_STARTS = {
   { "ecs.layout.closeGroup", 3 },
   { "ecs.layout.lock", 3 },
   { "ecs.layout.reset", 3 },
-  { "ecs.session.", 4 },
   { "ecs.app.", 4 },
 }
 
