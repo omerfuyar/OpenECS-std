@@ -1,18 +1,29 @@
-// The fs standard plugin: what Lua's io and os libraries cannot do with files and folders (DESIGN 10).
-// It lists folders, tells what a path is, makes folders, copies files and finds the user's folders, with SDL's filesystem functions.
-// It watches folders for changes with inotify on Linux and ReadDirectoryChangesW on Windows, which SDL does not offer, and elsewhere by reading the folders again and again.
-// Lua's os.rename and os.remove move and remove files and folders, so fs does not.
+// The fs standard plugin: files and folders (DESIGN 10). It reads and writes files, tells what a path is, lists folders, makes, moves, copies and
+// removes files and folders with all in them, moves them to the system's trash, and finds the user's folders, with SDL's filesystem functions.
+// It watches folders, and the folders inside them, for changes with inotify on Linux and ReadDirectoryChangesW on Windows, which SDL does not offer, and elsewhere by
+// reading the folders again and again.
 
 #include "OpenECS.h"
 
 #include "SDL3/SDL.h"
 
 #ifdef __linux__
+#include <errno.h>
 #include <sys/inotify.h>
-#include <unistd.h>
-#elif defined(_WIN32)
+#endif
+
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+
+#include <shellapi.h>
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 #endif
 
 #define STB_DS_IMPLEMENTATION
@@ -42,18 +53,30 @@ typedef struct FsEntry
     char *name;
     SDL_Time modified;
     Uint64 size;
+    bool folder; // a folder, and not a link to one, which a recursive watch enters
 } FsEntry;
+
+/// @brief A folder that a watch reads the changes of: its own folder, and, for a recursive watch, each folder inside it. Windows watches them all with the first, so it has none.
+typedef struct FsWatched
+{
+    char *folder;     // as the watch tells it: the watch's folder and the path inside it, ending with /
+    char *fullPath;   // its full path, ending with a separator
+    int descriptor;   // inotify's watch, which watches of the same folder share, or -1
+    FsEntry *entries; // stb_ds array of its entries as they were last read, sorted by name, where there is no inotify
+    bool lost;        // it cannot be watched, so its changes are lost and the folders inside it are not entered
+    bool told;        // its watch was told that it is lost
+} FsWatched;
 
 /// @brief A watched folder. Its handle is fs.watch.
 typedef struct FsWatch
 {
     char *folder;   // as it was given, ending with a separator
-    int descriptor; // inotify's watch, which watches of the same folder share, or -1
+    char *fullPath; // its full path, ending with a separator
     FsChangedFunction Changed;
-    bool stopped;     // stopped while changes were being told; freed after them
-    bool gone;        // its folder was removed or can no longer be watched, which it was told once
-    char *fullPath;   // the folder's full path, ending with a separator, which is read again where there is no inotify
-    FsEntry *entries; // stb_ds array of its entries as they were last read, sorted by name, where there is no inotify
+    bool recursive;     // the folders inside it are watched too, apart from those whose names start with a dot
+    bool stopped;       // stopped while changes were being told; freed after them
+    bool gone;          // its folder was removed or can no longer be watched, which it was told once
+    FsWatched *folders; // stb_ds array: the watch's folder first, then the folders inside it that a recursive watch reads; empty on Windows
 #ifdef _WIN32
     HANDLE directory;      // the folder, opened for ReadDirectoryChangesW, or nullptr
     OVERLAPPED overlapped; // the read of changes that waits for the folder to change
@@ -207,23 +230,930 @@ static bool FsMakeFolder(const char *path, const char **retError)
     return made;
 }
 
-static bool FsCopy(const char *source, const char *destination, const char **retError)
+#pragma region Files
+
+#ifdef _WIN32
+/// @brief A UTF-8 path as Windows' wide characters, or nullptr; SDL_free frees it.
+static WCHAR *FsWide(const char *path)
 {
-    char *fullSource = nullptr;
-    char *fullDestination = nullptr;
-    SDL_ClearError();
-    bool copied = ECSPath_GetFull(&fullSource, source) == SHUResult_Ok && ECSPath_GetFull(&fullDestination, destination) == SHUResult_Ok && SDL_CopyFile(fullSource, fullDestination);
-    *retError = nullptr;
+    int wideLength = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    WCHAR *wide = wideLength <= 0 ? nullptr : SDL_malloc((usz)wideLength * sizeof(WCHAR));
+
+    if (wide == nullptr || MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, wideLength) <= 0)
+    {
+        SDL_free(wide);
+        return nullptr;
+    }
+
+    return wide;
+}
+#endif
+
+/// @brief Whether a path is a folder, and not a link to one, which a recursive watch would enter again through each link that leads back.
+static bool FsIsPlainFolder(const char *fullPath)
+{
+    // a separator at the end would follow a link
+    char *path = SDL_strdup(fullPath);
+    usz length = path == nullptr ? 0 : SDL_strlen(path);
+
+    if (length > 1 && ECSPath_IsSeparator(path[length - 1]))
+    {
+        path[length - 1] = '\0';
+    }
+
+#ifdef _WIN32
+    WCHAR *wide = path == nullptr ? nullptr : FsWide(path);
+    DWORD attributes = wide == nullptr ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(wide);
+    SDL_free(wide);
+    SDL_free(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+#else
+    struct stat info = {0};
+    bool folder = path != nullptr && lstat(path, &info) == 0 && S_ISDIR(info.st_mode);
+    SDL_free(path);
+    return folder;
+#endif
+}
+
+/// @brief The full path of a path, without a separator at its end, so it names the entry itself and not what a link leads to (OpenECS DESIGN 16).
+/// @return The path, which SDL_free frees, or nullptr when memory runs out, with SDL's error set.
+static char *FsFullEntry(const char *path)
+{
+    char *fullPath = nullptr;
+
+    if (ECSPath_GetFull(&fullPath, path) != SHUResult_Ok)
+    {
+        SDL_SetError("out of memory");
+        return nullptr;
+    }
+
+    usz length = SDL_strlen(fullPath);
+    bool root = length == 1 || (length == 3 && fullPath[1] == ':');
+
+    if (length > 1 && fullPath[length - 1] == '/' && !root)
+    {
+        fullPath[length - 1] = '\0';
+    }
+
+    return fullPath;
+}
+
+/// @brief Sets SDL's error to the error that it holds, after the path it happened at, so a failure deep in a folder names its file.
+static bool FsBlame(const char *fullPath)
+{
+    char *why = SDL_strdup(SDL_GetError());
+    SDL_SetError("%s: %s", fullPath, why != nullptr && why[0] != '\0' ? why : "failed");
+    SDL_free(why);
+    return false;
+}
+
+/// @brief Whether there is an entry at a full path, without following a link, so a link that leads nowhere is there too.
+static bool FsIsThere(const char *fullPath)
+{
+#ifdef _WIN32
+    WCHAR *wide = FsWide(fullPath);
+    bool there = wide != nullptr && GetFileAttributesW(wide) != INVALID_FILE_ATTRIBUTES;
+    SDL_free(wide);
+    return there;
+#else
+    struct stat info = {0};
+    return lstat(fullPath, &info) == 0;
+#endif
+}
+
+/// @brief Whether two full paths name one entry, such as two names of one file that differ in case where names ignore it.
+static bool FsIsSameEntry(const char *first, const char *second)
+{
+#ifdef _WIN32
+    return SDL_strcasecmp(first, second) == 0;
+#else
+    struct stat firstInfo = {0};
+    struct stat secondInfo = {0};
+    return lstat(first, &firstInfo) == 0 && lstat(second, &secondInfo) == 0 && firstInfo.st_dev == secondInfo.st_dev && firstInfo.st_ino == secondInfo.st_ino;
+#endif
+}
+
+/// @brief Whether a full path is a folder's own or inside it, so a folder is never copied or moved into itself.
+static bool FsIsInside(const char *folder, const char *path)
+{
+    usz length = SDL_strlen(folder);
+    return SDL_strncmp(folder, path, length) == 0 && (path[length] == '\0' || path[length] == '/');
+}
+
+/// @brief Makes the folders above a full path that are missing.
+static bool FsMakeParent(const char *fullPath)
+{
+    const char *slash = SDL_strrchr(fullPath, '/');
+
+    if (slash == nullptr || slash == fullPath || (slash == fullPath + 2 && fullPath[1] == ':'))
+    {
+        return true;
+    }
+
+    char *parent = SDL_strndup(fullPath, (usz)(slash - fullPath));
+    bool made = parent != nullptr && SDL_CreateDirectory(parent);
+    SDL_free(parent);
+    return made || FsBlame(fullPath);
+}
+
+/// @brief A full path in a folder, which SDL_free frees, or nullptr when memory runs out.
+static char *FsJoin(const char *folder, const char *name)
+{
+    char *path = nullptr;
+    return SDL_asprintf(&path, "%s/%s", folder, name) < 0 ? nullptr : path;
+}
+
+/// @brief Adds an entry's name to a list of names, for FsListNames.
+static SDL_EnumerationResult SDLCALL FsAddName(void *data, const char *folder, const char *name)
+{
+    (void)folder;
+    char ***names = data;
+    char *copy = SDL_strdup(name);
+
+    if (copy == nullptr)
+    {
+        return SDL_ENUM_FAILURE;
+    }
+
+    arrput(*names, copy);
+    return SDL_ENUM_CONTINUE;
+}
+
+/// @brief Frees a list of names that FsListNames gave.
+static void FsFreeNames(char **names)
+{
+    for (usz i = 0; i < arrlenu(names); i++)
+    {
+        SDL_free(names[i]);
+    }
+
+    arrfree(names);
+}
+
+/// @brief Lists the names of a folder's own entries, not those of its folders, which SDL_GlobDirectory without a pattern would list too.
+/// @return Whether it could read the folder; the names, an stb_ds array that FsFreeNames frees, are in retNames.
+static bool FsListNames(const char *fullPath, char ***retNames)
+{
+    *retNames = nullptr;
+
+    if (!SDL_EnumerateDirectory(fullPath, FsAddName, retNames))
+    {
+        FsFreeNames(*retNames);
+        *retNames = nullptr;
+        return false;
+    }
+
+    return true;
+}
+
+/// @brief Removes a file, a link, or a folder with all in it; a link is removed itself, and never followed. Stops at the first failure.
+static bool FsRemoveAll(const char *fullPath)
+{
+    if (FsIsPlainFolder(fullPath))
+    {
+        char **names = nullptr;
+
+        if (!FsListNames(fullPath, &names))
+        {
+            return FsBlame(fullPath);
+        }
+
+        bool removed = true;
+
+        for (usz i = 0; removed && i < arrlenu(names); i++)
+        {
+            char *path = FsJoin(fullPath, names[i]);
+            removed = path != nullptr ? FsRemoveAll(path) : SDL_SetError("out of memory");
+            SDL_free(path);
+        }
+
+        FsFreeNames(names);
+
+        if (!removed)
+        {
+            return false;
+        }
+    }
+
+    return SDL_RemovePath(fullPath) || FsBlame(fullPath);
+}
+
+#ifndef _WIN32
+/// @brief Makes a link at a full path that leads where another link leads, whose target is size bytes long.
+static bool FsCopyLink(const char *source, const char *destination, usz size)
+{
+    char *target = SDL_malloc(size + 1);
+
+    if (target == nullptr)
+    {
+        return SDL_SetError("out of memory");
+    }
+
+    ssize_t length = readlink(source, target, size + 1);
+    bool copied = length >= 0 && (usz)length <= size;
+
+    if (copied)
+    {
+        target[length] = '\0';
+        copied = symlink(target, destination) == 0;
+    }
 
     if (!copied)
+    {
+        SDL_SetError("%s", strerror(errno));
+    }
+
+    SDL_free(target);
+    return copied || FsBlame(source);
+}
+#endif
+
+/// @brief Copies a file, a link, or a folder with all in it, to a full path that is free; a link is copied as a link. Stops at the first failure.
+static bool FsCopyAll(const char *source, const char *destination)
+{
+#ifndef _WIN32
+    struct stat info = {0};
+
+    if (lstat(source, &info) == 0 && S_ISLNK(info.st_mode))
+    {
+        return FsCopyLink(source, destination, (usz)info.st_size);
+    }
+#endif
+
+    if (!FsIsPlainFolder(source))
+    {
+        return SDL_CopyFile(source, destination) || FsBlame(source);
+    }
+
+    if (!SDL_CreateDirectory(destination))
+    {
+        return FsBlame(destination);
+    }
+
+    char **names = nullptr;
+
+    if (!FsListNames(source, &names))
+    {
+        return FsBlame(source);
+    }
+
+    bool copied = true;
+
+    for (usz i = 0; copied && i < arrlenu(names); i++)
+    {
+        char *inside = FsJoin(source, names[i]);
+        char *insideCopy = FsJoin(destination, names[i]);
+        copied = inside != nullptr && insideCopy != nullptr ? FsCopyAll(inside, insideCopy) : SDL_SetError("out of memory");
+        SDL_free(inside);
+        SDL_free(insideCopy);
+    }
+
+    FsFreeNames(names);
+    return copied;
+}
+
+/// @brief Checks a copy or a move between full paths: what is copied must be there, and its new path free and not inside it.
+static bool FsCanCopy(const char *source, const char *destination, bool move)
+{
+    if (!FsIsThere(source))
+    {
+        return SDL_SetError("%s is not there", source);
+    }
+
+    if (FsIsThere(destination) && !(move && FsIsSameEntry(source, destination)))
+    {
+        return SDL_SetError("%s is there already", destination);
+    }
+
+    if (FsIsInside(source, destination) && SDL_strcmp(source, destination) != 0)
+    {
+        return SDL_SetError("%s cannot go into itself", source);
+    }
+
+    return FsMakeParent(destination);
+}
+
+/// @brief Copies to a free full path, and removes what it copied when it fails, so a failed copy leaves nothing behind.
+static bool FsCopyFull(const char *source, const char *destination)
+{
+    if (!FsCanCopy(source, destination, false))
+    {
+        return false;
+    }
+
+    if (FsCopyAll(source, destination))
+    {
+        return true;
+    }
+
+    char *why = SDL_strdup(SDL_GetError());
+    (void)FsRemoveAll(destination);
+    SDL_SetError("%s", why != nullptr ? why : "out of memory");
+    SDL_free(why);
+    return false;
+}
+
+/// @brief Moves to a free full path: a rename, or, to another drive, a copy and a removal, which leaves things as they were when it fails.
+static bool FsMoveFull(const char *source, const char *destination)
+{
+    if (!FsCanCopy(source, destination, true))
+    {
+        return false;
+    }
+
+    if (SDL_RenamePath(source, destination))
+    {
+        return true;
+    }
+
+    // another drive, which a rename cannot reach
+    if (!FsCopyFull(source, destination))
+    {
+        return false;
+    }
+
+    if (FsRemoveAll(source))
+    {
+        return true;
+    }
+
+    char *why = SDL_strdup(SDL_GetError());
+    (void)FsRemoveAll(destination);
+    SDL_SetError("%s", why != nullptr ? why : "out of memory");
+    SDL_free(why);
+    return false;
+}
+
+/// @brief Fails a function with SDL's error, after the paths are freed.
+static bool FsDone(bool done, char *first, char *second, const char **retError)
+{
+    *retError = nullptr;
+
+    if (!done)
     {
         FsFail(retError);
     }
 
-    ECSPath_Free(fullSource);
-    ECSPath_Free(fullDestination);
-    return copied;
+    SDL_free(first);
+    SDL_free(second);
+    return done;
 }
+
+static bool FsMove(const char *source, const char *destination, const char **retError)
+{
+    SDL_ClearError();
+    char *fullSource = FsFullEntry(source);
+    char *fullDestination = fullSource == nullptr ? nullptr : FsFullEntry(destination);
+    return FsDone(fullDestination != nullptr && FsMoveFull(fullSource, fullDestination), fullSource, fullDestination, retError);
+}
+
+static bool FsCopy(const char *source, const char *destination, const char **retError)
+{
+    SDL_ClearError();
+    char *fullSource = FsFullEntry(source);
+    char *fullDestination = fullSource == nullptr ? nullptr : FsFullEntry(destination);
+    return FsDone(fullDestination != nullptr && FsCopyFull(fullSource, fullDestination), fullSource, fullDestination, retError);
+}
+
+static bool FsRemove(const char *path, const char **retError)
+{
+    SDL_ClearError();
+    char *fullPath = FsFullEntry(path);
+    return FsDone(fullPath != nullptr && FsRemoveAll(fullPath), fullPath, nullptr, retError);
+}
+
+/// @brief Whether a full path is a file that can be read, or else SDL's error says why not.
+static bool FsIsFile(const char *fullPath)
+{
+    SDL_PathInfo info = {0};
+
+    if (!SDL_GetPathInfo(fullPath, &info))
+    {
+        return SDL_SetError("%s is not there", fullPath);
+    }
+
+    return info.type == SDL_PATHTYPE_FILE || SDL_SetError("%s is not a file", fullPath);
+}
+
+/// @brief Makes a value the bytes that were read: a buffer, or an empty string if there are none.
+static bool FsSetBytes(ECSValue *retData, const void *bytes, usz size)
+{
+    SHUResult result = size == 0 ? ECSValue_SetString(retData, "") : ECSValue_SetBuffer(retData, (SHUSliceView){bytes, size});
+    return result == SHUResult_Ok || SDL_SetError("out of memory");
+}
+
+static void FsRead(const char *path, ECSValue *retData, const char **retError)
+{
+    SDL_ClearError();
+    usz size = 0;
+    char *fullPath = FsFullEntry(path);
+    void *bytes = fullPath != nullptr && FsIsFile(fullPath) ? SDL_LoadFile(fullPath, &size) : nullptr;
+    bool read = bytes != nullptr && FsSetBytes(retData, bytes, size);
+    SDL_free(bytes);
+
+    if (!FsDone(read, fullPath, nullptr, retError))
+    {
+        ECSValue_SetNil(retData);
+    }
+}
+
+/// @brief Reads up to size bytes of an open file from a place in it, fewer at its end; nullptr when it fails, with SDL's error set.
+static void *FsReadRange(SDL_IOStream *stream, i64 from, i64 size, usz *retSize)
+{
+    Sint64 length = SDL_GetIOSize(stream);
+
+    if (length < 0)
+    {
+        return nullptr;
+    }
+
+    i64 start = SDL_min(from, length);
+    usz wanted = (usz)SDL_min(length - start, size);
+    u8 *bytes = SDL_malloc(wanted + 1);
+
+    if (bytes == nullptr)
+    {
+        SDL_SetError("out of memory");
+        return nullptr;
+    }
+
+    *retSize = 0;
+    bool sought = SDL_SeekIO(stream, start, SDL_IO_SEEK_SET) >= 0;
+
+    while (sought && *retSize < wanted)
+    {
+        usz got = SDL_ReadIO(stream, bytes + *retSize, wanted - *retSize);
+
+        if (got == 0)
+        {
+            break;
+        }
+
+        *retSize += got;
+    }
+
+    if (!sought || (*retSize < wanted && SDL_GetIOStatus(stream) == SDL_IO_STATUS_ERROR))
+    {
+        SDL_free(bytes);
+        return nullptr;
+    }
+
+    return bytes;
+}
+
+static void FsReadPart(const char *path, i64 from, i64 size, ECSValue *retData, const char **retError)
+{
+    *retError = nullptr;
+    ECSValue_SetNil(retData);
+
+    if (!ECS_Check(FILESYSTEM.plugin, from >= 0 && size >= 0, "a part of a file starts at 0 or after, and its size is 0 or more"))
+    {
+        return;
+    }
+
+    SDL_ClearError();
+    usz got = 0;
+    char *fullPath = FsFullEntry(path);
+    SDL_IOStream *stream = fullPath != nullptr && FsIsFile(fullPath) ? SDL_IOFromFile(fullPath, "rb") : nullptr;
+    void *bytes = stream == nullptr ? nullptr : FsReadRange(stream, from, size, &got);
+    bool read = bytes != nullptr && FsSetBytes(retData, bytes, got);
+    SDL_free(bytes);
+
+    if (stream != nullptr)
+    {
+        SDL_CloseIO(stream);
+    }
+
+    if (!FsDone(read, fullPath, nullptr, retError))
+    {
+        ECSValue_SetNil(retData);
+    }
+}
+
+/// @brief Writes a file whole: into a hidden file beside it, which then takes its name, so a write that fails leaves the old file as it was.
+static bool FsWriteFull(const char *fullPath, SHUSlice data)
+{
+    if (!FsMakeParent(fullPath))
+    {
+        return false;
+    }
+
+    const char *slash = SDL_strrchr(fullPath, '/');
+    int folderLength = slash == nullptr ? 0 : (int)(slash - fullPath + 1);
+    char *temporary = nullptr;
+
+    if (SDL_asprintf(&temporary, "%.*s.%s.new", folderLength, fullPath, fullPath + folderLength) < 0)
+    {
+        return SDL_SetError("out of memory");
+    }
+
+    bool written = SDL_SaveFile(temporary, data.data, data.size) && SDL_RenamePath(temporary, fullPath);
+
+    if (!written)
+    {
+        char *why = SDL_strdup(SDL_GetError());
+        (void)SDL_RemovePath(temporary);
+        SDL_SetError("%s", why != nullptr ? why : "out of memory");
+        SDL_free(why);
+    }
+
+    SDL_free(temporary);
+    return written;
+}
+
+static bool FsWrite(const char *path, SHUSlice data, const char **retError)
+{
+    SDL_ClearError();
+    char *fullPath = FsFullEntry(path);
+    return FsDone(fullPath != nullptr && FsWriteFull(fullPath, data), fullPath, nullptr, retError);
+}
+
+/// @brief A name that is free in a folder: the name, or with a number before its ending, "apple 2.png", as the files panel names copies.
+/// @return The full path, which SDL_free frees, or nullptr when memory runs out.
+static char *FsFreePath(const char *folder, const char *name)
+{
+    const char *dot = SDL_strrchr(name, '.');
+    int baseLength = dot == nullptr || dot == name ? (int)SDL_strlen(name) : (int)(dot - name);
+    char *path = FsJoin(folder, name);
+
+    for (int number = 2; path != nullptr && FsIsThere(path); number++)
+    {
+        SDL_free(path);
+        path = nullptr;
+
+        if (SDL_asprintf(&path, "%s/%.*s %d%s", folder, baseLength, name, number, name + baseLength) < 0)
+        {
+            path = nullptr;
+        }
+    }
+
+    return path;
+}
+
+/// @brief The last name of a full path, the entry's own.
+static const char *FsNameOf(const char *fullPath)
+{
+    const char *slash = SDL_strrchr(fullPath, '/');
+    return slash == nullptr ? fullPath : slash + 1;
+}
+
+#if defined(__linux__) || (defined(__unix__) && !defined(__APPLE__))
+/// @brief Writes a path into a trash's info file as the Trash specification asks: each byte that is not a letter, a digit or one of -._~/ as %XX.
+static void FsWriteEncoded(SDL_IOStream *stream, const char *path)
+{
+    for (const char *character = path; *character != '\0'; character++)
+    {
+        u8 byte = (u8)*character;
+
+        if (SDL_isalnum(byte) || SDL_strchr("-._~/", byte) != nullptr)
+        {
+            SDL_WriteU8(stream, byte);
+        }
+        else
+        {
+            SDL_IOprintf(stream, "%%%02X", byte);
+        }
+    }
+}
+
+/// @brief Moves a full path into a trash folder of the Trash specification: its files/, and its info/ for where it came from and when.
+/// @param recorded The path that the info file keeps: the full path in the home trash, or the path from the drive's top in a drive's trash.
+static bool FsTrashInto(const char *trash, const char *fullPath, const char *recorded)
+{
+    char *files = FsJoin(trash, "files");
+    char *infos = FsJoin(trash, "info");
+    bool made = files != nullptr && infos != nullptr && (mkdir(trash, 0700) == 0 || errno == EEXIST) && (mkdir(files, 0700) == 0 || errno == EEXIST) &&
+                (mkdir(infos, 0700) == 0 || errno == EEXIST);
+    char *destination = made ? FsFreePath(files, FsNameOf(fullPath)) : nullptr;
+    char *info = nullptr;
+    int descriptor = -1;
+
+    // the info file is made first, and only if it is new, so two programs never take one name (the Trash specification)
+    while (destination != nullptr && descriptor < 0)
+    {
+        SDL_free(info);
+        info = nullptr;
+
+        if (SDL_asprintf(&info, "%s/%s.trashinfo", infos, FsNameOf(destination)) < 0)
+        {
+            info = nullptr;
+            break;
+        }
+
+        descriptor = open(info, O_CREAT | O_EXCL | O_WRONLY, 0600);
+
+        if (descriptor < 0 && errno != EEXIST)
+        {
+            break;
+        }
+
+        if (descriptor < 0)
+        {
+            char *next = FsFreePath(files, FsNameOf(destination));
+            SDL_free(destination);
+            destination = next;
+        }
+    }
+
+    bool trashed = descriptor >= 0;
+
+    if (trashed)
+    {
+        close(descriptor);
+        time_t now = time(nullptr);
+        struct tm local = {0};
+        char date[32] = "";
+        (void)strftime(date, sizeof(date), "%Y-%m-%dT%H:%M:%S", localtime_r(&now, &local));
+        SDL_IOStream *stream = SDL_IOFromFile(info, "wb");
+        trashed = stream != nullptr;
+
+        if (trashed)
+        {
+            SDL_IOprintf(stream, "[Trash Info]\nPath=");
+            FsWriteEncoded(stream, recorded);
+            SDL_IOprintf(stream, "\nDeletionDate=%s\n", date);
+            trashed = SDL_CloseIO(stream);
+        }
+
+        trashed = trashed && rename(fullPath, destination) == 0;
+
+        if (!trashed)
+        {
+            SDL_SetError("%s", strerror(errno));
+            (void)unlink(info);
+        }
+    }
+    else
+    {
+        SDL_SetError("%s has no room: %s", trash, strerror(errno));
+    }
+
+    SDL_free(files);
+    SDL_free(infos);
+    SDL_free(destination);
+    SDL_free(info);
+    return trashed;
+}
+
+/// @brief The home trash of the Trash specification: $XDG_DATA_HOME/Trash, or ~/.local/share/Trash; nullptr if neither is set.
+static char *FsHomeTrash(void)
+{
+    const char *data = SDL_getenv("XDG_DATA_HOME");
+    const char *home = SDL_getenv("HOME");
+    char *trash = nullptr;
+
+    if (data != nullptr && data[0] == '/')
+    {
+        return SDL_asprintf(&trash, "%s/Trash", data) < 0 ? nullptr : trash;
+    }
+
+    return home == nullptr || SDL_asprintf(&trash, "%s/.local/share/Trash", home) < 0 ? nullptr : trash;
+}
+
+/// @brief The top of the drive that holds a full path: its last folder, going up, that is still on the path's device; nullptr if out of memory.
+static char *FsDriveTop(const char *fullPath, dev_t device)
+{
+    char *top = SDL_strdup(fullPath);
+
+    while (top != nullptr && SDL_strcmp(top, "/") != 0)
+    {
+        char *slash = SDL_strrchr(top, '/');
+        char *parent = slash == top ? SDL_strdup("/") : SDL_strndup(top, (usz)(slash - top));
+        struct stat info = {0};
+        bool above = parent != nullptr && stat(parent, &info) == 0 && info.st_dev == device;
+
+        if (!above)
+        {
+            SDL_free(parent);
+            break;
+        }
+
+        SDL_free(top);
+        top = parent;
+    }
+
+    return top;
+}
+
+/// @brief Moves a full path to the system's trash as the Trash specification says: the home trash on the home's drive, else the drive's own,
+/// $top/.Trash/$uid when an administrator made $top/.Trash, or $top/.Trash-$uid.
+static bool FsSystemTrash(const char *fullPath)
+{
+    struct stat entry = {0};
+    struct stat homeInfo = {0};
+
+    if (lstat(fullPath, &entry) != 0)
+    {
+        return SDL_SetError("%s is not there", fullPath);
+    }
+
+    char *home = FsHomeTrash();
+    char *homeParent = home == nullptr ? nullptr : SDL_strndup(home, (usz)(SDL_strrchr(home, '/') - home));
+    bool homeDrive = homeParent != nullptr && SDL_CreateDirectory(homeParent) && stat(homeParent, &homeInfo) == 0 && homeInfo.st_dev == entry.st_dev;
+    SDL_free(homeParent);
+
+    if (homeDrive)
+    {
+        bool trashed = FsTrashInto(home, fullPath, fullPath);
+        SDL_free(home);
+        return trashed;
+    }
+
+    SDL_free(home);
+    char *top = FsDriveTop(fullPath, entry.st_dev);
+    usz topLength = top == nullptr ? 0 : SDL_strlen(top);
+    const char *recorded = fullPath + topLength + (topLength > 1 ? 1 : 0);
+    char *trash = nullptr;
+    bool trashed = false;
+    struct stat shared = {0};
+    char *sharedPath = top == nullptr ? nullptr : FsJoin(SDL_strcmp(top, "/") == 0 ? "" : top, ".Trash");
+
+    // $top/.Trash: a folder, not a link, with its sticky bit, as the specification asks of a trash that users share
+    if (sharedPath != nullptr && lstat(sharedPath, &shared) == 0 && S_ISDIR(shared.st_mode) && (shared.st_mode & S_ISVTX) != 0 &&
+        SDL_asprintf(&trash, "%s/%u", sharedPath, (unsigned)getuid()) >= 0)
+    {
+        trashed = FsTrashInto(trash, fullPath, recorded);
+        SDL_free(trash);
+        trash = nullptr;
+    }
+
+    if (!trashed && top != nullptr && SDL_asprintf(&trash, "%s/.Trash-%u", SDL_strcmp(top, "/") == 0 ? "" : top, (unsigned)getuid()) >= 0)
+    {
+        struct stat own = {0};
+        bool usable = lstat(trash, &own) != 0 || (S_ISDIR(own.st_mode) && own.st_uid == getuid());
+        trashed = usable && FsTrashInto(trash, fullPath, recorded);
+        SDL_free(trash);
+    }
+
+    if (!trashed)
+    {
+        SDL_SetError("the drive of %s has no trash", fullPath);
+    }
+
+    SDL_free(sharedPath);
+    SDL_free(top);
+    return trashed;
+}
+#elif defined(_WIN32)
+/// @brief Moves a full path to the Recycle Bin of its drive; a drive without one, such as a share, fails, so nothing is removed for good.
+static bool FsSystemTrash(const char *fullPath)
+{
+    WCHAR *wide = FsWide(fullPath);
+    usz length = wide == nullptr ? 0 : SDL_wcslen(wide);
+    WCHAR *from = wide == nullptr ? nullptr : SDL_calloc(length + 2, sizeof(WCHAR));
+
+    if (from == nullptr)
+    {
+        SDL_free(wide);
+        return SDL_SetError("out of memory");
+    }
+
+    // the Recycle Bin takes Windows' separators, and a list of paths that ends with two zeros
+    for (usz i = 0; i < length; i++)
+    {
+        from[i] = wide[i] == L'/' ? L'\\' : wide[i];
+    }
+
+    SHQUERYRBINFO query = {.cbSize = sizeof(query)};
+    bool trashed = SUCCEEDED(SHQueryRecycleBinW(from, &query));
+
+    if (!trashed)
+    {
+        SDL_SetError("the drive of %s has no Recycle Bin", fullPath);
+    }
+    else
+    {
+        SHFILEOPSTRUCTW operation = {.wFunc = FO_DELETE, .pFrom = from, .fFlags = FOF_ALLOWUNDO | FOF_NO_UI};
+        trashed = SHFileOperationW(&operation) == 0 && !operation.fAnyOperationsAborted;
+
+        if (!trashed)
+        {
+            SDL_SetError("%s could not go to the Recycle Bin", fullPath);
+        }
+    }
+
+    SDL_free(from);
+    SDL_free(wide);
+    return trashed;
+}
+#elif defined(__APPLE__)
+/// @brief Moves a full path to the Trash with NSFileManager's trashItemAtURL, through the Objective-C runtime that Foundation loads, so fs links
+/// no framework. Not tested yet (TODO).
+static bool FsSystemTrash(const char *fullPath)
+{
+    typedef void *(*FsGetClass)(const char *name);
+    typedef void *(*FsRegisterName)(const char *name);
+    typedef void *(*FsSendText)(void *object, void *selector, const char *text);
+    typedef void *(*FsSend)(void *object, void *selector);
+    typedef void *(*FsSendObject)(void *object, void *selector, void *argument);
+    typedef signed char (*FsSendTrash)(void *object, void *selector, void *url, void **result, void **error);
+
+    static SDL_SharedObject *foundation = nullptr;
+    foundation = foundation != nullptr ? foundation : SDL_LoadObject("/System/Library/Frameworks/Foundation.framework/Foundation");
+    FsGetClass GetClass = (FsGetClass)(foundation == nullptr ? nullptr : SDL_LoadFunction(foundation, "objc_getClass"));
+    FsRegisterName RegisterName = (FsRegisterName)(foundation == nullptr ? nullptr : SDL_LoadFunction(foundation, "sel_registerName"));
+    SDL_FunctionPointer send = foundation == nullptr ? nullptr : SDL_LoadFunction(foundation, "objc_msgSend");
+
+    if (GetClass == nullptr || RegisterName == nullptr || send == nullptr)
+    {
+        return SDL_SetError("the system's Trash cannot be reached");
+    }
+
+    void *text = ((FsSendText)send)(GetClass("NSString"), RegisterName("stringWithUTF8String:"), fullPath);
+    void *url = ((FsSendObject)send)(GetClass("NSURL"), RegisterName("fileURLWithPath:"), text);
+    void *manager = ((FsSend)send)(GetClass("NSFileManager"), RegisterName("defaultManager"));
+    void *error = nullptr;
+
+    if (url != nullptr && manager != nullptr && ((FsSendTrash)send)(manager, RegisterName("trashItemAtURL:resultingItemURL:error:"), url, nullptr, &error))
+    {
+        return true;
+    }
+
+    void *description = error == nullptr ? nullptr : ((FsSend)send)(error, RegisterName("localizedDescription"));
+    const char *why = description == nullptr ? nullptr : (const char *)((FsSend)send)(description, RegisterName("UTF8String"));
+    return SDL_SetError("%s", why != nullptr ? why : "the item could not go to the Trash");
+}
+#else
+static bool FsSystemTrash(const char *fullPath)
+{
+    return SDL_SetError("this system has no trash that fs knows, for %s", fullPath);
+}
+#endif
+
+/// @brief Moves a full path to the system's trash, or, where its drive has none, into the folder of the setting fs.trashFolder, under a free name.
+static bool FsTrashFull(const char *fullPath)
+{
+    if (!FsIsThere(fullPath))
+    {
+        return SDL_SetError("%s is not there", fullPath);
+    }
+
+    if (FsSystemTrash(fullPath))
+    {
+        return true;
+    }
+
+    const char *folder = ECSValue_GetString(ECSSetting_Get("fs.trashFolder"), "");
+
+    if (folder[0] == '\0')
+    {
+        return false;
+    }
+
+    char *fullFolder = FsFullEntry(folder);
+    char *destination = fullFolder != nullptr && SDL_CreateDirectory(fullFolder) ? FsFreePath(fullFolder, FsNameOf(fullPath)) : nullptr;
+    bool trashed = destination != nullptr && FsMoveFull(fullPath, destination);
+
+    if (!trashed && fullFolder != nullptr && destination == nullptr)
+    {
+        FsBlame(fullFolder);
+    }
+
+    SDL_free(fullFolder);
+    SDL_free(destination);
+    return trashed;
+}
+
+static bool FsTrash(const char *path, const char **retError)
+{
+    SDL_ClearError();
+    char *fullPath = FsFullEntry(path);
+    return FsDone(fullPath != nullptr && FsTrashFull(fullPath), fullPath, nullptr, retError);
+}
+
+/// @brief The default of fs.trashFolder: trash/ in the tool's own data folder, $XDG_DATA_HOME/OpenECS/<app id>/trash/, as the core keeps a tool's
+/// session in its state folder (OpenECS DESIGN 16); on Windows, %APPDATA%\OpenECS\<app id>\trash\. nullptr if the system has no such folder.
+static char *FsDefaultTrash(void)
+{
+    const char *id = SDL_GetAppMetadataProperty(SDL_PROP_APP_METADATA_IDENTIFIER_STRING);
+    id = id != nullptr && id[0] != '\0' ? id : "OpenECS";
+    char *trash = nullptr;
+#ifdef _WIN32
+    char *data = SDL_GetPrefPath(nullptr, "OpenECS");
+
+    if (data == nullptr || SDL_asprintf(&trash, "%s%s/trash/", data, id) < 0)
+    {
+        trash = nullptr;
+    }
+
+    SDL_free(data);
+
+    for (char *character = trash; character != nullptr && *character != '\0'; character++)
+    {
+        *character = *character == '\\' ? '/' : *character;
+    }
+#else
+    const char *data = SDL_getenv("XDG_DATA_HOME");
+    const char *home = SDL_getenv("HOME");
+    int printed = data != nullptr && data[0] == '/' ? SDL_asprintf(&trash, "%s/OpenECS/%s/trash/", data, id)
+                  : home != nullptr                 ? SDL_asprintf(&trash, "%s/.local/share/OpenECS/%s/trash/", home, id)
+                                                    : -1;
+    trash = printed < 0 ? nullptr : trash;
+#endif
+    return trash;
+}
+
+#pragma endregion Files
 
 static const char *FsFolder(const char *name)
 {
@@ -261,6 +1191,8 @@ static const char *FsFolder(const char *name)
 
 #pragma region Watches
 
+#ifndef _WIN32
+// Windows' watch reads no entries, so only the others free them
 static void FsFreeEntries(FsEntry *entries)
 {
     for (usz i = 0; i < arrlenu(entries); i++)
@@ -270,23 +1202,290 @@ static void FsFreeEntries(FsEntry *entries)
 
     arrfree(entries);
 }
+#endif
 
-/// @brief Frees a watch, and stops inotify's watch if no other watch shares it; the timer stops when nothing is watched.
-static void FsFreeWatch(FsWatch *watch)
+/// @brief Whether an entry is one that a recursive watch enters: a folder, not a link to one, whose name does not start with a dot.
+static bool FsIsEntered(const char *fullPath, const char *name)
 {
-#ifdef __linux__
-    bool shared = false;
+    char *path = nullptr;
+    bool entered = name[0] != '.' && SDL_asprintf(&path, "%s%s", fullPath, name) >= 0 && FsIsPlainFolder(path);
+    SDL_free(path);
+    return entered;
+}
 
+/// @brief Tells a watch that it lost changes ("overflow") or its folder ("gone"), with an empty name, and reports it.
+static void FsTellLost(FsWatch *watch, const char *change, bool gone)
+{
+    if (watch->stopped || watch->gone)
+    {
+        return;
+    }
+
+    watch->gone = gone;
+    ECS_LogWarn(FILESYSTEM.plugin, gone ? "The folder '%s' is gone or can no longer be watched." : "Changes of the folder '%s' were lost; read it again.", watch->folder);
+    watch->Changed(watch->folder, "", change);
+}
+
+#ifdef __linux__
+/// @brief Whether a watch that has not stopped reads inotify's watch, which watches of the same folder share.
+static bool FsIsDescriptorUsed(int descriptor)
+{
     for (usz i = 0; i < arrlenu(FILESYSTEM.watches); i++)
     {
-        shared = shared || (FILESYSTEM.watches[i] != watch && !FILESYSTEM.watches[i]->stopped && FILESYSTEM.watches[i]->descriptor == watch->descriptor);
+        const FsWatch *watch = FILESYSTEM.watches[i];
+
+        for (usz j = 0; j < arrlenu(watch->folders) && !watch->stopped; j++)
+        {
+            if (watch->folders[j].descriptor == descriptor)
+            {
+                return true;
+            }
+        }
     }
 
-    if (!shared && watch->descriptor >= 0)
+    return false;
+}
+
+/// @brief Starts reading a folder's changes with inotify, or reads them again: the folder at its path may be another one now.
+/// @return Whether it is watched.
+static bool FsWatchOne(FsWatched *folder)
+{
+    if (FILESYSTEM.inotify < 0)
     {
-        inotify_rm_watch(FILESYSTEM.inotify, watch->descriptor);
+        FILESYSTEM.inotify = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     }
-#elif defined(_WIN32)
+
+    // IN_ONLYDIR: a file is not a folder to watch
+    int descriptor = FILESYSTEM.inotify < 0 ? -1 : inotify_add_watch(FILESYSTEM.inotify, folder->fullPath, IN_ONLYDIR | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF);
+    int previous = folder->descriptor;
+    folder->descriptor = descriptor;
+
+    if (previous >= 0 && previous != descriptor && !FsIsDescriptorUsed(previous))
+    {
+        inotify_rm_watch(FILESYSTEM.inotify, previous);
+    }
+
+    return descriptor >= 0;
+}
+
+/// @brief Why a folder cannot be watched, as inotify said a moment ago.
+static const char *FsWhyNotWatched(void)
+{
+    return errno == ENOSPC ? "the system's limit of watched folders, fs.inotify.max_user_watches, is reached" : "it cannot be read";
+}
+#elif !defined(_WIN32)
+static bool FsReadFolder(const char *fullPath, FsEntry **retEntries);
+
+/// @brief Starts reading a folder's changes by reading it now, so the next read finds what changed after the watch began.
+/// @return Whether it is watched.
+static bool FsWatchOne(FsWatched *folder)
+{
+    SDL_PathInfo info = {0};
+    FsFreeEntries(folder->entries);
+    folder->entries = nullptr;
+    return SDL_GetPathInfo(folder->fullPath, &info) && info.type == SDL_PATHTYPE_DIRECTORY && FsReadFolder(folder->fullPath, &folder->entries);
+}
+
+static const char *FsWhyNotWatched(void)
+{
+    return "it cannot be read";
+}
+#endif
+
+#ifndef _WIN32
+static void FsFreeWatched(FsWatched *folder)
+{
+#ifdef __linux__
+    if (folder->descriptor >= 0 && !FsIsDescriptorUsed(folder->descriptor))
+    {
+        inotify_rm_watch(FILESYSTEM.inotify, folder->descriptor);
+    }
+#endif
+
+    FsFreeEntries(folder->entries);
+    SDL_free(folder->fullPath);
+    SDL_free(folder->folder);
+}
+
+/// @brief Adds a folder to a watch, by its path in the watch's folder, ending with /, or empty for the watch's own; a folder that it has is read again.
+/// A folder inside that cannot be watched is kept as lost, and reported.
+/// @return Whether the folder is watched, so a recursive watch enters it.
+static bool FsAddFolder(FsWatch *watch, const char *path)
+{
+    FsWatched folder = {.descriptor = -1};
+
+    if (SDL_asprintf(&folder.folder, "%s%s", watch->folder, path) < 0 || SDL_asprintf(&folder.fullPath, "%s%s", watch->fullPath, path) < 0)
+    {
+        FsFreeWatched(&folder);
+        return false;
+    }
+
+    for (usz i = 0; i < arrlenu(watch->folders); i++)
+    {
+        if (SDL_strcmp(watch->folders[i].folder, folder.folder) == 0)
+        {
+            FsFreeWatched(&folder);
+            return !watch->folders[i].lost && FsWatchOne(&watch->folders[i]);
+        }
+    }
+
+    bool watching = FsWatchOne(&folder);
+
+#ifdef __linux__
+    // the same folder by another path, as a bind mount gives, is not entered twice
+    for (usz i = 0; i < arrlenu(watch->folders) && watching; i++)
+    {
+        if (watch->folders[i].descriptor == folder.descriptor)
+        {
+            folder.descriptor = -1;
+            FsFreeWatched(&folder);
+            return false;
+        }
+    }
+#endif
+
+    if (!watching && path[0] != '\0')
+    {
+        folder.lost = true;
+        ECS_LogWarn(FILESYSTEM.plugin, "The folder '%s' cannot be watched: %s.", folder.folder, FsWhyNotWatched());
+    }
+
+    if (!watching && path[0] == '\0')
+    {
+        FsFreeWatched(&folder);
+        return false;
+    }
+
+    arrput(watch->folders, folder);
+    return watching;
+}
+
+/// @brief Stops reading the changes of a folder of a recursive watch, and of the folders inside it, as when it was removed.
+/// @param folder The folder, as the watch tells it, ending with /.
+static void FsDropFolders(FsWatch *watch, const char *folder)
+{
+    usz length = SDL_strlen(folder);
+
+    for (usz i = arrlenu(watch->folders); i > 1; i--)
+    {
+        if (SDL_strncmp(watch->folders[i - 1].folder, folder, length) == 0)
+        {
+            FsWatched dropped = watch->folders[i - 1];
+            arrdel(watch->folders, i - 1);
+            FsFreeWatched(&dropped);
+        }
+    }
+}
+
+/// @brief Tells a recursive watch, once, of each folder inside it that cannot be watched: "overflow" with that folder and an empty name, as its changes are lost.
+static void FsTellLostFolders(FsWatch *watch)
+{
+    for (usz i = 1; i < arrlenu(watch->folders) && !watch->stopped; i++)
+    {
+        if (watch->folders[i].lost && !watch->folders[i].told)
+        {
+            watch->folders[i].told = true;
+            watch->Changed(watch->folders[i].folder, "", "overflow");
+        }
+    }
+}
+#endif
+
+/// @brief Goes through a folder of a recursive watch, by its path in the watch's folder: it watches each folder inside that it enters, as deep as they
+/// go, and with tell, tells each entry as added. Windows watches them all with the watch's folder, so there it only tells.
+static void FsEnter(FsWatch *watch, const char *path, bool tell)
+{
+    char *folder = nullptr;
+    char *fullPath = nullptr;
+    int count = 0;
+    char **names = nullptr;
+
+    if (SDL_asprintf(&folder, "%s%s", watch->folder, path) >= 0 && SDL_asprintf(&fullPath, "%s%s", watch->fullPath, path) >= 0)
+    {
+        names = SDL_GlobDirectory(fullPath, "*", 0, &count);
+    }
+
+    if (names != nullptr)
+    {
+        SDL_qsort(names, (size_t)count, sizeof(char *), FsCompareNames);
+    }
+
+    for (int i = 0; names != nullptr && i < count && !watch->stopped; i++)
+    {
+        char *inside = nullptr;
+
+        if (tell)
+        {
+            watch->Changed(folder, names[i], "added");
+        }
+
+        // a folder is watched before it is read, so nothing made in it falls between
+        if (FsIsEntered(fullPath, names[i]) && SDL_asprintf(&inside, "%s%s/", path, names[i]) >= 0)
+        {
+#ifdef _WIN32
+            FsEnter(watch, inside, tell);
+#else
+            if (FsAddFolder(watch, inside))
+            {
+                FsEnter(watch, inside, tell);
+            }
+#endif
+        }
+
+        SDL_free(inside);
+    }
+
+    SDL_free(names);
+    SDL_free(fullPath);
+    SDL_free(folder);
+}
+
+/// @brief Tells a watch of a change of an entry in one of its folders; a recursive watch stops watching a folder that is removed, and watches one that
+/// is added, telling what it holds already as added, as when it is moved in.
+/// @param folder The folder, as the watch tells it, ending with /.
+static void FsTellChange(FsWatch *watch, const char *folder, const char *name, const char *change, bool entered)
+{
+    char *inside = nullptr;
+    entered = entered && watch->recursive && SDL_asprintf(&inside, "%s%s/", folder, name) >= 0;
+    const char *path = entered ? inside + SDL_strlen(watch->folder) : nullptr;
+
+#ifndef _WIN32
+    if (entered && SDL_strcmp(change, "removed") == 0)
+    {
+        FsDropFolders(watch, inside);
+    }
+#endif
+
+    watch->Changed(folder, name, change);
+
+    if (entered && !watch->stopped && SDL_strcmp(change, "added") == 0)
+    {
+#ifdef _WIN32
+        FsEnter(watch, path, true);
+#else
+        if (FsAddFolder(watch, path))
+        {
+            FsEnter(watch, path, true);
+        }
+#endif
+    }
+
+    SDL_free(inside);
+}
+
+/// @brief Frees a watch, and stops inotify's watches that no other watch shares; the timer stops when nothing is watched.
+static void FsFreeWatch(FsWatch *watch)
+{
+    for (usz i = 0; i < arrlenu(FILESYSTEM.watches); i++)
+    {
+        if (FILESYSTEM.watches[i] == watch)
+        {
+            arrdelswap(FILESYSTEM.watches, i);
+            break;
+        }
+    }
+
+#ifdef _WIN32
     // the read that waits is cancelled, and ends, before its buffer is freed
     if (watch->directory != nullptr && watch->directory != INVALID_HANDLE_VALUE)
     {
@@ -301,19 +1500,16 @@ static void FsFreeWatch(FsWatch *watch)
     }
 
     SDL_free(watch->buffer);
+#else
+    while (arrlenu(watch->folders) > 0)
+    {
+        FsWatched folder = arrpop(watch->folders);
+        FsFreeWatched(&folder);
+    }
 #endif
 
-    for (usz i = 0; i < arrlenu(FILESYSTEM.watches); i++)
-    {
-        if (FILESYSTEM.watches[i] == watch)
-        {
-            arrdelswap(FILESYSTEM.watches, i);
-            break;
-        }
-    }
-
+    arrfree(watch->folders);
     ECSService_ReleaseCallback((ECSFunction)watch->Changed);
-    FsFreeEntries(watch->entries);
     SDL_free(watch->fullPath);
     SDL_free(watch->folder);
     SDL_free(watch);
@@ -348,72 +1544,113 @@ static void FsFreeStoppedWatches(void)
     }
 }
 
-/// @brief Tells a watch that it lost changes ("overflow") or its folder ("gone"), with an empty name, and reports it.
-static void FsTellLost(FsWatch *watch, const char *change, bool gone)
-{
-    if (watch->stopped || watch->gone)
-    {
-        return;
-    }
-
-    watch->gone = gone;
-    ECS_LogWarn(FILESYSTEM.plugin, gone ? "The folder '%s' is gone or can no longer be watched." : "Changes of the folder '%s' were lost; read it again.", watch->folder);
-    watch->Changed(watch->folder, "", change);
-}
-
 #ifdef __linux__
 /// @brief Starts watching a folder with inotify.
 static bool FsStartWatching(FsWatch *watch, const char *fullPath)
 {
-    if (FILESYSTEM.inotify < 0)
+    (void)fullPath;
+    return FsAddFolder(watch, "");
+}
+
+/// @brief Goes through a recursive watch's folders again after changes were lost: it stops watching those that are gone, and watches those that came.
+static void FsWalkAgain(FsWatch *watch)
+{
+    for (usz i = 1; i < arrlenu(watch->folders);)
     {
-        FILESYSTEM.inotify = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+        if (FsIsPlainFolder(watch->folders[i].fullPath))
+        {
+            i++;
+            continue;
+        }
+
+        // the folders inside it go with it, so the walk starts again
+        char *folder = SDL_strdup(watch->folders[i].folder);
+        FsDropFolders(watch, folder != nullptr ? folder : "");
+        SDL_free(folder);
+        i = 1;
     }
 
-    // IN_ONLYDIR: a file is not a folder to watch
-    watch->descriptor = FILESYSTEM.inotify < 0 ? -1 : inotify_add_watch(FILESYSTEM.inotify, fullPath, IN_ONLYDIR | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO | IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF);
-    return watch->descriptor >= 0;
+    FsEnter(watch, "", false);
+}
+
+/// @brief The change that an inotify event says of an entry: "added", "removed" or "changed", or nullptr if it says none.
+static const char *FsChangeOf(u32 mask)
+{
+    if (mask & (u32)(IN_CREATE | IN_MOVED_TO))
+    {
+        return "added";
+    }
+
+    if (mask & (u32)(IN_DELETE | IN_MOVED_FROM))
+    {
+        return "removed";
+    }
+
+    return mask & (u32)(IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB) ? "changed" : nullptr;
+}
+
+/// @brief Tells a watch what an inotify event says of one of its folders, if it is one of them.
+static void FsTellWatch(FsWatch *watch, const struct inotify_event *event)
+{
+    // a watched folder is gone, or an entry of it changed, which a recursive watch enters if it is a folder whose name does not start with a dot
+    bool gone = (event->mask & (u32)(IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED)) != 0;
+    const char *change = FsChangeOf(event->mask);
+    bool entered = (event->mask & IN_ISDIR) != 0 && event->len > 0 && event->name[0] != '.';
+
+    for (usz i = 0; i < arrlenu(watch->folders) && !watch->stopped; i++)
+    {
+        if (watch->folders[i].descriptor != event->wd)
+        {
+            continue;
+        }
+
+        // a folder inside that is gone is told as removed in its own folder, so only the watch's folder is gone; the folders may change
+        // while it is told, so its own is copied
+        char *folder = i == 0 && gone ? nullptr : SDL_strdup(watch->folders[i].folder);
+
+        if (i == 0 && gone)
+        {
+            FsTellLost(watch, "gone", true);
+        }
+        else if (folder != nullptr && gone)
+        {
+            FsDropFolders(watch, folder);
+        }
+        else if (folder != nullptr && change != nullptr && event->len > 0)
+        {
+            FsTellChange(watch, folder, event->name, change, entered);
+        }
+
+        SDL_free(folder);
+        return;
+    }
 }
 
 /// @brief Tells the watches what an inotify event says.
 static void FsTellEvent(const struct inotify_event *event)
 {
-    const char *change = nullptr;
-
-    if (event->mask & (IN_CREATE | IN_MOVED_TO))
-    {
-        change = "added";
-    }
-    else if (event->mask & (IN_DELETE | IN_MOVED_FROM))
-    {
-        change = "removed";
-    }
-    else if (event->mask & (IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB))
-    {
-        change = "changed";
-    }
-
-    // inotify dropped changes of some watched folder, or the folder of a watch is gone
-    bool overflow = (event->mask & IN_Q_OVERFLOW) != 0;
-    bool gone = (event->mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED)) != 0;
-
     // the watches may change while they are told, so they are counted again each time
     for (usz i = 0; i < arrlenu(FILESYSTEM.watches); i++)
     {
         FsWatch *watch = FILESYSTEM.watches[i];
 
-        if (overflow || (gone && watch->descriptor == event->wd))
+        // inotify dropped changes of some watched folder
+        if ((event->mask & IN_Q_OVERFLOW) == 0)
         {
-            FsTellLost(watch, overflow ? "overflow" : "gone", gone);
+            FsTellWatch(watch, event);
+            continue;
         }
-        else if (change != nullptr && event->len > 0 && !watch->stopped && watch->descriptor == event->wd)
+
+        FsTellLost(watch, "overflow", false);
+
+        if (watch->recursive && !watch->stopped)
         {
-            watch->Changed(watch->folder, event->name, change);
+            FsWalkAgain(watch);
         }
     }
 }
 
-/// @brief Reads the changes of the watched folders, and tells each watch of its folder's.
+/// @brief Reads the changes of the watched folders, and tells each watch of its folders'.
 static void FsReadChanges(void *data)
 {
     (void)data;
@@ -421,6 +1658,11 @@ static void FsReadChanges(void *data)
     alignas(struct inotify_event) char buffer[4096];
     ssize_t length = 0;
     FILESYSTEM.telling = true;
+
+    for (usz i = 0; i < arrlenu(FILESYSTEM.watches); i++)
+    {
+        FsTellLostFolders(FILESYSTEM.watches[i]);
+    }
 
     // a folder that changes all the time cannot hold the main thread: the rest waits for the next call
     for (usz reads = 0; reads < FS_WATCH_READS && (length = read(FILESYSTEM.inotify, buffer, sizeof(buffer))) > 0; reads++)
@@ -438,23 +1680,21 @@ static void FsReadChanges(void *data)
 }
 
 #elif defined(_WIN32)
-/// @brief Starts a watch's next read of changes, which ends when its folder changes.
+/// @brief Starts a watch's next read of changes, which ends when its folder changes, or a folder inside it for a recursive watch.
 static bool FsStartRead(FsWatch *watch)
 {
     const DWORD filter = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES;
-    watch->reading = ReadDirectoryChangesW(watch->directory, watch->buffer, FS_WATCH_BUFFER, FALSE, filter, nullptr, &watch->overlapped, nullptr) != 0;
+    watch->reading = ReadDirectoryChangesW(watch->directory, watch->buffer, FS_WATCH_BUFFER, watch->recursive ? TRUE : FALSE, filter, nullptr, &watch->overlapped, nullptr) != 0;
     return watch->reading;
 }
 
 /// @brief Starts watching a folder with ReadDirectoryChangesW.
 static bool FsStartWatching(FsWatch *watch, const char *fullPath)
 {
-    int wideLength = MultiByteToWideChar(CP_UTF8, 0, fullPath, -1, nullptr, 0);
-    WCHAR *wide = wideLength <= 0 ? nullptr : SDL_malloc((usz)wideLength * sizeof(WCHAR));
+    WCHAR *wide = FsWide(fullPath);
 
-    if (wide == nullptr || MultiByteToWideChar(CP_UTF8, 0, fullPath, -1, wide, wideLength) <= 0)
+    if (wide == nullptr)
     {
-        SDL_free(wide);
         return false;
     }
 
@@ -463,6 +1703,41 @@ static bool FsStartWatching(FsWatch *watch, const char *fullPath)
     watch->buffer = SDL_malloc(FS_WATCH_BUFFER);
     SDL_free(wide);
     return watch->directory != INVALID_HANDLE_VALUE && watch->buffer != nullptr && FsStartRead(watch);
+}
+
+/// @brief Tells a watch of a change at a path in its folder, as Windows names it, with \ between its folders.
+static void FsTellPath(FsWatch *watch, char *path, const char *change)
+{
+    char *name = path;
+
+    for (char *at = path; *at != '\0'; at++)
+    {
+        if (*at == '\\')
+        {
+            *at = '/';
+            name = at + 1;
+        }
+    }
+
+    // what is inside a folder whose name starts with a dot is not watched; ReadDirectoryChangesW watches it too, so its changes are left out here
+    for (const char *at = path; at < name; at++)
+    {
+        if (*at == '.' && (at == path || at[-1] == '/'))
+        {
+            return;
+        }
+    }
+
+    char *folder = nullptr;
+    char *fullPath = nullptr;
+
+    if (SDL_asprintf(&folder, "%s%.*s", watch->folder, (int)(name - path), path) >= 0 && SDL_asprintf(&fullPath, "%s%.*s", watch->fullPath, (int)(name - path), path) >= 0)
+    {
+        FsTellChange(watch, folder, name, change, SDL_strcmp(change, "added") == 0 && FsIsEntered(fullPath, name));
+    }
+
+    SDL_free(fullPath);
+    SDL_free(folder);
 }
 
 /// @brief Tells a watch the changes that its ended read gave.
@@ -477,14 +1752,14 @@ static void FsTellChanges(FsWatch *watch, DWORD length)
                              : action == FILE_ACTION_MODIFIED                                          ? "changed"
                                                                                                        : nullptr;
 
-        // the name is UTF-16, without a zero at its end
-        char name[MAX_PATH * 4];
-        int size = WideCharToMultiByte(CP_UTF8, 0, info->FileName, (int)(info->FileNameLength / sizeof(WCHAR)), name, (int)sizeof(name) - 1, nullptr, nullptr);
+        // the path is UTF-16, without a zero at its end
+        char path[MAX_PATH * 4];
+        int size = WideCharToMultiByte(CP_UTF8, 0, info->FileName, (int)(info->FileNameLength / sizeof(WCHAR)), path, (int)sizeof(path) - 1, nullptr, nullptr);
 
         if (change != nullptr && size > 0)
         {
-            name[size] = '\0';
-            watch->Changed(watch->folder, name, change);
+            path[size] = '\0';
+            FsTellPath(watch, path, change);
         }
 
         if (info->NextEntryOffset == 0)
@@ -570,13 +1845,14 @@ static SDL_EnumerationResult SDLCALL FsAddEntry(void *data, const char *folder, 
     }
 
     bool found = SDL_GetPathInfo(path, &info);
+    bool plain = found && info.type == SDL_PATHTYPE_DIRECTORY && FsIsPlainFolder(path);
     SDL_free(path);
     char *copy = found ? SDL_strdup(name) : nullptr;
 
     // an entry removed while the folder is read is left out
     if (copy != nullptr)
     {
-        arrput(read->entries, ((FsEntry){.name = copy, .modified = info.modify_time, .size = info.size}));
+        arrput(read->entries, ((FsEntry){.name = copy, .modified = info.modify_time, .size = info.size, .folder = plain}));
     }
 
     return SDL_ENUM_CONTINUE;
@@ -605,32 +1881,31 @@ static bool FsReadFolder(const char *fullPath, FsEntry **retEntries)
     return true;
 }
 
-/// @brief Starts watching a folder by reading it now, so the next read finds what changed after the watch began.
+/// @brief Starts watching a folder by reading it now.
 static bool FsStartWatching(FsWatch *watch, const char *fullPath)
 {
-    SDL_PathInfo info = {0};
-    return SDL_GetPathInfo(fullPath, &info) && info.type == SDL_PATHTYPE_DIRECTORY && SDL_asprintf(&watch->fullPath, "%s%s", fullPath, FsMissingSeparator(fullPath)) >= 0 &&
-           FsReadFolder(watch->fullPath, &watch->entries);
+    (void)fullPath;
+    return FsAddFolder(watch, "");
 }
 
-/// @brief Tells a watch of the entries added, removed and changed between two reads of its folder, which are sorted by name, so they are walked together.
-static void FsTellChanges(FsWatch *watch, const FsEntry *old, const FsEntry *entries)
+/// @brief Tells a watch of the entries added, removed and changed between two reads of one of its folders, which are sorted by name, so they are walked together.
+static void FsTellChanges(FsWatch *watch, const char *folder, const FsEntry *old, const FsEntry *entries)
 {
     usz oldCount = arrlenu(old);
     usz count = arrlenu(entries);
 
-    for (usz oldAt = 0, at = 0; oldAt < oldCount || at < count;)
+    for (usz oldAt = 0, at = 0; (oldAt < oldCount || at < count) && !watch->stopped;)
     {
         int order = oldAt == oldCount ? 1 : at == count ? -1
                                                         : SDL_strcmp(old[oldAt].name, entries[at].name);
-        const char *name = order < 0 ? old[oldAt].name : entries[at].name;
+        const FsEntry *entry = order < 0 ? &old[oldAt] : &entries[at];
         const char *change = order < 0 ? "removed" : order > 0                                                                        ? "added"
                                                  : old[oldAt].modified != entries[at].modified || old[oldAt].size != entries[at].size ? "changed"
                                                                                                                                       : nullptr;
 
-        if (change != nullptr && !watch->stopped)
+        if (change != nullptr)
         {
-            watch->Changed(watch->folder, name, change);
+            FsTellChange(watch, folder, entry->name, change, entry->folder && entry->name[0] != '.');
         }
 
         oldAt += order <= 0 ? 1 : 0;
@@ -644,27 +1919,44 @@ static void FsReadChanges(void *data)
     (void)data;
     FILESYSTEM.telling = true;
 
-    // the watches may change while they are told, so they are counted again each time
+    // the watches and their folders may change while they are told, so they are counted again each time
     for (usz i = 0; i < arrlenu(FILESYSTEM.watches); i++)
     {
         FsWatch *watch = FILESYSTEM.watches[i];
-        FsEntry *entries = nullptr;
+        FsTellLostFolders(watch);
 
-        if (watch->stopped)
+        for (usz j = 0; j < arrlenu(watch->folders) && !watch->stopped; j++)
         {
-            continue;
-        }
+            FsEntry *entries = nullptr;
 
-        if (!FsReadFolder(watch->fullPath, &entries))
-        {
-            FsTellLost(watch, "gone", true);
-            continue;
-        }
+            if (watch->folders[j].lost)
+            {
+                continue;
+            }
 
-        FsEntry *old = watch->entries;
-        watch->entries = entries;
-        FsTellChanges(watch, old, entries);
-        FsFreeEntries(old);
+            // a folder inside that is gone is told as removed in its own folder, so only the watch's folder is gone
+            if (!FsReadFolder(watch->folders[j].fullPath, &entries))
+            {
+                if (j == 0)
+                {
+                    FsTellLost(watch, "gone", true);
+                }
+
+                continue;
+            }
+
+            FsEntry *old = watch->folders[j].entries;
+            watch->folders[j].entries = entries;
+            char *folder = SDL_strdup(watch->folders[j].folder);
+
+            if (folder != nullptr)
+            {
+                FsTellChanges(watch, folder, old, entries);
+            }
+
+            SDL_free(folder);
+            FsFreeEntries(old);
+        }
     }
 
     FILESYSTEM.telling = false;
@@ -672,7 +1964,7 @@ static void FsReadChanges(void *data)
 }
 #endif
 
-static void *FsWatchFolder(const char *folder, FsChangedFunction Changed, const char **retError)
+static void *FsWatchFolder(const char *folder, FsChangedFunction Changed, bool recursive, const char **retError)
 {
     *retError = nullptr;
 
@@ -691,11 +1983,12 @@ static void *FsWatchFolder(const char *folder, FsChangedFunction Changed, const 
     }
 
     // the watch is added first, so a watch that fails is freed as any other, which stops inotify's watch and the timer when nothing else uses them
-    watch->descriptor = -1;
     watch->Changed = Changed;
+    watch->recursive = recursive;
     arrput(FILESYSTEM.watches, watch);
     char *fullPath = nullptr;
-    bool watching = ECSPath_GetFull(&fullPath, folder) == SHUResult_Ok && SDL_asprintf(&watch->folder, "%s%s", folder, FsMissingSeparator(folder)) >= 0 && FsStartWatching(watch, fullPath) &&
+    bool watching = ECSPath_GetFull(&fullPath, folder) == SHUResult_Ok && SDL_asprintf(&watch->folder, "%s%s", folder, FsMissingSeparator(folder)) >= 0 &&
+                    SDL_asprintf(&watch->fullPath, "%s%s", fullPath, FsMissingSeparator(fullPath)) >= 0 && FsStartWatching(watch, fullPath) &&
                     (FILESYSTEM.timer != nullptr || ECSTimer_Start(FILESYSTEM.plugin, &FILESYSTEM.timer, FS_READ_INTERVAL, true, FsReadChanges, nullptr) == SHUResult_Ok);
     ECSPath_Free(fullPath);
 
@@ -705,6 +1998,14 @@ static void *FsWatchFolder(const char *folder, FsChangedFunction Changed, const 
         FsStop(watch);
         return nullptr;
     }
+
+#ifndef _WIN32
+    // the folders inside are watched before the watch is given, so a change in any of them after that is told
+    if (recursive)
+    {
+        FsEnter(watch, "", false);
+    }
+#endif
 
     return watch;
 }
@@ -754,6 +2055,17 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     SHU_ReturnResult(ECSPlugin_Register(plugin, &desc));
     SHU_ReturnResult(ECSHandle_RegisterType(plugin, "watch", FsWatchDestroy));
 
+    char *trash = FsDefaultTrash();
+    const ECSSettingDesc trashFolder = {
+        .name = "trashFolder",
+        .type = ECSSettingType_Path,
+        .description = "The folder where fs.trash moves what cannot go to the system's trash, as on a drive without one; empty: fs.trash fails there",
+        .defaultString = trash != nullptr ? trash : "",
+    };
+    SHUResult declared = ECSSetting_Declare(plugin, &trashFolder);
+    SDL_free(trash);
+    SHU_ReturnResult(declared);
+
     const struct
     {
         const char *name;
@@ -776,17 +2088,52 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param path The folder's path; a relative path starts at the executable's folder\n"
          "@param error Why it failed, or nothing\n"
          "@return False if it fails"},
-        {"copy", (ECSFunction)FsCopy, "bool(string from, string to, out string error)",
-         "Copy a file, replacing what is at the new path\n"
-         "@param from The file's path; a relative path starts at the executable's folder\n"
-         "@param to The new path; a relative path starts at the executable's folder\n"
+        {"read", (ECSFunction)FsRead, "void(string path, out value<string?> data, out string error)",
+         "Read a whole file\n"
+         "@param path The file's path; a relative path starts at the executable's folder\n"
+         "@param data What the file holds, as bytes; nothing if it cannot be read\n"
+         "@param error Why it cannot be read, or nothing"},
+        {"readPart", (ECSFunction)FsReadPart, "void(string path, int64 from, int64 size, out value<string?> data, out string error)",
+         "Read a part of a file: size bytes from a place in it, fewer at its end\n"
+         "@param path The file's path; a relative path starts at the executable's folder\n"
+         "@param from Where the part starts, in bytes from the file's start; 0 or more\n"
+         "@param size How many bytes to read at most; 0 or more\n"
+         "@param data The part, as bytes, empty past the file's end; nothing if it cannot be read\n"
+         "@param error Why it cannot be read, or nothing"},
+        {"write", (ECSFunction)FsWrite, "bool(string path, buffer data, out string error)",
+         "Write a whole file, replacing it, and make the folders above it that are missing; a write that fails leaves the old file as it was\n"
+         "@param path The file's path; a relative path starts at the executable's folder\n"
+         "@param data What the file holds\n"
          "@param error Why it failed, or nothing\n"
          "@return False if it fails"},
-        {"watch", (ECSFunction)FsWatchFolder, "handle<fs.watch>(string folder, keep fn<void(string folder, string name, string change)> changed, out string error)",
-         "Watch a folder: changed gets each entry that is added, removed or changed in it, with the change\n"
+        {"move", (ECSFunction)FsMove, "bool(string from, string to, out string error)",
+         "Move or rename a file or a folder, to a path that is free, making the folders above it that are missing\n"
+         "@param from The path; a relative path starts at the executable's folder\n"
+         "@param to The new path, which must be free; a relative path starts at the executable's folder\n"
+         "@param error Why it failed, or nothing\n"
+         "@return False if it fails, and nothing moved"},
+        {"copy", (ECSFunction)FsCopy, "bool(string from, string to, out string error)",
+         "Copy a file, or a folder with all in it, to a path that is free, making the folders above it that are missing\n"
+         "@param from The path; a relative path starts at the executable's folder\n"
+         "@param to The new path, which must be free; a relative path starts at the executable's folder\n"
+         "@param error Why it failed, or nothing\n"
+         "@return False if it fails, and nothing copied"},
+        {"remove", (ECSFunction)FsRemove, "bool(string path, out string error)",
+         "Remove a file, or a folder with all in it, for good; a link is removed, not what it leads to\n"
+         "@param path The path; a relative path starts at the executable's folder\n"
+         "@param error Why it failed, or nothing\n"
+         "@return False if it fails; what was removed before the failure stays removed"},
+        {"trash", (ECSFunction)FsTrash, "bool(string path, out string error)",
+         "Move a file or a folder to the system's trash, or, where its drive has none, into the folder of the setting fs.trashFolder\n"
+         "@param path The path; a relative path starts at the executable's folder\n"
+         "@param error Why it failed, or nothing\n"
+         "@return False if it fails, and nothing moved"},
+        {"watch", (ECSFunction)FsWatchFolder, "handle<fs.watch>(string folder, keep fn<void(string folder, string name, string change)> changed, bool recursive, out string error)",
+         "Watch a folder: changed gets each entry that is added, removed or changed in it, with the change; and in the folders inside it too when it is recursive\n"
          "@param folder The folder's path; a relative path starts at the executable's folder\n"
-         "@param changed Called on the main thread for each change: its folder is the folder as given, ending with /, its name the entry's name, and its change \"added\", \"removed\" or \"changed\"; with an empty name, \"overflow\" says that changes were lost, so the folder is read "
-         "again, and \"gone\" that the folder was removed or can no longer be watched; not called after the watch stops\n"
+         "@param changed Called on the main thread for each change: its folder is the folder of the entry, as given and ending with /, its name the entry's name, and its change \"added\", \"removed\" or \"changed\"; with an empty name, "
+         "\"overflow\" says that changes of its folder were lost, so the folder is read again, and \"gone\" that the watched folder was removed or can no longer be watched; not called after the watch stops\n"
+         "@param recursive Watch the folders inside too, as deep as they go, apart from those whose names start with a dot, such as .git; a folder that comes is watched, and what it holds is told as added\n"
          "@param error Why the folder cannot be watched, or nothing\n"
          "@return The watch, or nothing if the folder cannot be watched, or it is a file"},
         {"unwatch", (ECSFunction)FsUnwatch, "void(handle<fs.watch> watch)",

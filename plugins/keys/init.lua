@@ -20,19 +20,32 @@ local function keyScope(scope)
   return scope ~= TOOL and scope or nil
 end
 
--- a section's title: the whole tool, the keys after the core prefix, or a panel type's title
+-- a section's title: the whole tool, the keys after the core prefix, all of a plugin's panels, or a panel type's title;
+-- a plugin's name has no dot, and a panel type's has one
 local function scopeTitle(scope, titles)
   if scope == TOOL then
     return "Everywhere"
   elseif scope == PREFIX then
     return ("After the prefix, %s"):format(tostring(ecs.setting.get("ecs.prefix")))
+  elseif not scope:find(".", 1, true) then
+    return ("Every panel of %s"):format(scope)
   end
 
   return titles[scope] and ("%s (%s)"):format(titles[scope], scope) or scope
 end
 
--- the bindings that run, in their scopes' order: the whole tool, the prefix, then the panel types by name; each scope's by key
-local function readBindings(list)
+-- sorts plugins and panel types by name, with each plugin just before its own panel types, whatever other plugins' names hold
+local function byScope(a, b)
+  return (a:gsub("%.", "\1")) < (b:gsub("%.", "\1"))
+end
+
+-- each panel's state is an object of Keys, whose functions are methods
+local Keys = {}
+Keys.__index = Keys
+
+-- the bindings that run, in their scopes' order: the whole tool, the prefix, then the plugins and panel types by name, so a plugin's
+-- section comes before its panel types'; each scope's by key
+function Keys:readBindings()
   local functions, titles = {}, {}
 
   for _, entry in ipairs(ecs.key.functions()) do
@@ -58,37 +71,39 @@ local function readBindings(list)
   end
 
   local function order(scope)
-    return scope == TOOL and "0" or scope == PREFIX and "1" or "2" .. scope
+    return scope == TOOL and 0 or scope == PREFIX and 1 or 2
   end
 
   table.sort(bindings, function(a, b)
-    if a.scope ~= b.scope then
+    if order(a.scope) ~= order(b.scope) then
       return order(a.scope) < order(b.scope)
+    elseif a.scope ~= b.scope then
+      return byScope(a.scope, b.scope)
     end
 
     return a.key < b.key
   end)
 
-  list.functions, list.titles, list.all = functions, titles, bindings
+  self.functions, self.titles, self.all = functions, titles, bindings
 end
 
 -- the text a search matches: the key, the function's name and description, and the scope
-local function searchText(list, binding)
+function Keys:searchText(binding)
   local about = binding.about
-  return table.concat({ binding.key, tostring(binding["function"]), about and about.description or "", scopeTitle(binding.scope, list.titles) }, "\n")
+  return table.concat({ binding.key, tostring(binding["function"]), about and about.description or "", scopeTitle(binding.scope, self.titles) }, "\n")
 end
 
-local function refresh(list)
-  readBindings(list)
-  list.bindings = {}
+function Keys:refresh()
+  self:readBindings()
+  self.bindings = {}
 
-  for _, binding in ipairs(list.all) do
-    if ui.matches(list.query, searchText(list, binding)) then
-      list.bindings[#list.bindings + 1] = binding
+  for _, binding in ipairs(self.all) do
+    if ui.matches(self.query, self:searchText(binding)) then
+      self.bindings[#self.bindings + 1] = binding
     end
   end
 
-  list.panel:redraw()
+  self.panel:redraw()
 end
 
 -- changes a key in the user's settings, and says why when the file cannot be written
@@ -121,16 +136,16 @@ local function unbind(binding)
 end
 
 -- gives a binding's function another key in its scope
-local function rebind(list, binding, key)
+function Keys:rebind(binding, key)
   if key ~= binding.key then
     setKey(binding.scope, key, binding["function"])
     unbind(binding)
   end
 
-  refresh(list)
+  self:refresh()
 end
 
-local function bindingRow(list, binding)
+function Keys:bindingRow(binding)
   local func = binding["function"]
   local changed = binding.layer == "user"
   local id = binding.scope .. ":" .. binding.key
@@ -149,7 +164,7 @@ local function bindingRow(list, binding)
       tooltip = "Take the key away from the function",
       onClick = function()
         unbind(binding)
-        refresh(list)
+        self:refresh()
       end,
     }) or nil,
     changed and ui.button("Reset", {
@@ -157,7 +172,7 @@ local function bindingRow(list, binding)
       tooltip = "Back to the key of the preset or the defaults",
       onClick = function()
         setKey(binding.scope, binding.key, nil)
-        refresh(list)
+        self:refresh()
       end,
     }) or nil,
   }
@@ -165,7 +180,7 @@ local function bindingRow(list, binding)
   return ui.row({ id = "row:" .. id, padding = 6, gap = 12 }, {
     ui.column({ width = 0, grow = 3, gap = 2 }, {
       ui.text(title, { color = changed and "accent" or nil }),
-      ui.text(note, { style = STYLES.note }),
+      ui.text(note, { style = STYLES.note, wrap = true }),
     }),
     ui.row({ width = 0, grow = 2, gap = 6 }, {
       func ~= false and ui.key(binding.key, {
@@ -173,7 +188,7 @@ local function bindingRow(list, binding)
         grow = 1,
         tooltip = "Click, then press the new key",
         onChange = function(key)
-          rebind(list, binding, key)
+          self:rebind(binding, key)
         end,
       }) or ui.text(binding.key, { grow = 1, color = "textDim" }),
       buttons[1] or false,
@@ -182,15 +197,21 @@ local function bindingRow(list, binding)
   })
 end
 
--- the scopes a new key may go to: the whole tool, the prefix, and the panel types
-local function scopeChoices(list)
-  local scopes, names = { TOOL, PREFIX }, {}
+-- the scopes a new key may go to: the whole tool, the prefix, and the panel types, each plugin's before its own
+function Keys:scopeChoices()
+  local scopes, names, plugins = { TOOL, PREFIX }, {}, {}
 
-  for name in pairs(list.titles) do
+  for name in pairs(self.titles) do
+    local plugin = name:match("^[^.]+")
     names[#names + 1] = name
+
+    if not plugins[plugin] then
+      plugins[plugin] = true
+      names[#names + 1] = plugin
+    end
   end
 
-  table.sort(names)
+  table.sort(names, byScope)
 
   for _, name in ipairs(names) do
     scopes[#scopes + 1] = name
@@ -199,41 +220,43 @@ local function scopeChoices(list)
   local texts = {}
 
   for i, scope in ipairs(scopes) do
-    texts[i] = scopeTitle(scope, list.titles)
+    texts[i] = scopeTitle(scope, self.titles)
   end
 
   return scopes, texts
 end
 
 -- the row that adds a key: a function, a scope, then a key, which binds it at once
-local function addRow(list)
+function Keys:addRow()
   local names = {}
 
-  for name in pairs(list.functions) do
+  for name in pairs(self.functions) do
     names[#names + 1] = name
   end
 
   table.sort(names)
-  local scopes, scopeTexts = scopeChoices(list)
-  local chosen = list.newFunction and names[list.newFunction]
+  local scopes, scopeTexts = self:scopeChoices()
+  local chosen = self.newFunction and names[self.newFunction]
 
   return ui.group({ title = "Add a key", gap = 6 }, {
     ui.row({ gap = 6 }, {
-      ui.dropdown(list.newFunction or 0, names, {
+      ui.dropdown(self.newFunction or 0, names, {
         id = "new:function",
         width = 0,
         grow = 3,
         placeholder = "Function",
-        onSelect = function(selected)
-          list.newFunction = selected
+        -- the functions' names are in folders by their dots, as ecs.workspace.switch2
+        folders = ".",
+        onChange = function(selected)
+          self.newFunction = selected
         end,
       }),
-      ui.dropdown(list.newScope or 1, scopeTexts, {
+      ui.dropdown(self.newScope or 1, scopeTexts, {
         id = "new:scope",
         width = 0,
         grow = 2,
-        onSelect = function(selected)
-          list.newScope = selected
+        onChange = function(selected)
+          self.newScope = selected
         end,
       }),
       ui.key("", {
@@ -243,9 +266,9 @@ local function addRow(list)
         tooltip = chosen and "Click, then press the key for " .. chosen or "Choose a function first",
         onChange = function(key)
           if chosen then
-            setKey(scopes[list.newScope or 1], key, chosen)
-            list.newFunction = nil
-            refresh(list)
+            setKey(scopes[self.newScope or 1], key, chosen)
+            self.newFunction = nil
+            self:refresh()
           end
         end,
       }),
@@ -254,21 +277,21 @@ local function addRow(list)
 end
 
 -- the list's elements: the title, the search, the row that adds a key, then a section for each scope, which a click opens and closes
-local function view(list)
+function Keys:view()
   local sections, rows = {}, {}
 
-  for i, binding in ipairs(list.bindings) do
-    rows[#rows + 1] = bindingRow(list, binding)
+  for i, binding in ipairs(self.bindings) do
+    rows[#rows + 1] = self:bindingRow(binding)
 
-    if i == #list.bindings or binding.scope ~= list.bindings[i + 1].scope then
+    if i == #self.bindings or binding.scope ~= self.bindings[i + 1].scope then
       local scope = binding.scope
 
-      sections[#sections + 1] = ui.section(scopeTitle(scope, list.titles), {
+      sections[#sections + 1] = ui.section(scopeTitle(scope, self.titles), {
         id = "scope:" .. scope,
-        open = list.query ~= "" or not list.closed[scope],
-        onToggle = function(open)
-          list.closed[scope] = not open or nil
-          list.panel:redraw()
+        open = self.query ~= "" or not self.closed[scope],
+        onChange = function(open)
+          self.closed[scope] = not open or nil
+          self.panel:redraw()
         end,
       }, rows)
       rows = {}
@@ -276,71 +299,74 @@ local function view(list)
   end
 
   if #sections == 0 then
-    sections[1] = ui.text(list.query ~= "" and "No key matches the search." or "The tool binds no keys.", { style = STYLES.note })
+    sections[1] = ui.text(self.query ~= "" and "No key matches the search." or "The tool binds no keys.", { style = STYLES.note })
   end
 
   return ui.column({ style = STYLES.view }, {
     ui.text("Keys", { style = STYLES.title }),
-    ui.search(list.query, {
+    ui.search(self.query, {
       placeholder = "Search keys",
       onChange = function(query)
-        list.query = query
-        refresh(list)
+        self.query = query
+        self:refresh()
       end,
     }),
-    addRow(list),
+    self:addRow(),
     ui.scroll({ id = "bindings", gap = 4, grow = 1 }, sections),
   })
 end
 
-ecs.panel.registerType({
+function Keys.create(panel, saved, version)
+  local list = setmetatable({ panel = panel, bindings = {}, all = {}, functions = {}, titles = {}, closed = {}, query = "" }, Keys)
+  lists[panel] = list
+
+  if version == STATE_VERSION and saved then
+    for _, scope in ipairs(saved.closed or {}) do
+      list.closed[scope] = true
+    end
+  end
+
+  list:refresh()
+  return list
+end
+
+function Keys:destroy()
+  lists[self.panel] = nil
+end
+
+function Keys:saveState()
+  local closed = {}
+
+  for scope in pairs(self.closed) do
+    closed[#closed + 1] = scope
+  end
+
+  table.sort(closed)
+  return { closed = closed }
+end
+
+function Keys:event(event)
+  -- plugins may have registered functions and panel types since the list was drawn
+  if event.type == "shown" then
+    self:refresh()
+  end
+end
+
+ecs.panel.registerType(ui.panelType({
   name = "list",
   title = "Keys",
   stateVersion = STATE_VERSION,
-  create = function(panel, saved, version)
-    local list = { panel = panel, bindings = {}, all = {}, functions = {}, titles = {}, closed = {}, query = "" }
-    lists[panel] = list
-
-    if version == STATE_VERSION and saved then
-      for _, scope in ipairs(saved.closed or {}) do
-        list.closed[scope] = true
-      end
-    end
-
-    refresh(list)
-    return list
-  end,
-  destroy = function(state)
-    ui.forget(state.panel)
-    lists[state.panel] = nil
-  end,
-  saveState = function(state)
-    local closed = {}
-
-    for scope in pairs(state.closed) do
-      closed[#closed + 1] = scope
-    end
-
-    table.sort(closed)
-    return { closed = closed }
-  end,
-  draw = function(state, surface)
-    ui.show(state.panel, surface, view(state))
-  end,
-  event = function(state, event)
-    -- plugins may have registered functions and panel types since the list was drawn
-    if event.type == "shown" then
-      refresh(state)
-    end
-
-    ui.event(state.panel, event)
-  end,
-})
+  create = Keys.create,
+  destroy = Keys.destroy,
+  saveState = Keys.saveState,
+  view = Keys.view,
+  event = Keys.event,
+}))
 
 -- the keys of a plugin that is enabled or disabled, and a new prefix, show at once
 local function refreshAll()
   for _, list in pairs(lists) do
-    refresh(list)
+    list:refresh()
   end
 end
 
@@ -357,7 +383,7 @@ local function open()
   local shown = next(lists)
 
   if shown then
-    refresh(lists[shown])
+    lists[shown]:refresh()
     ecs.layout.focus(shown)
     return
   end
@@ -370,5 +396,220 @@ local function open()
 end
 
 ecs.service.register({
-  open = { sig = "void()", doc = "Open the key list", fn = open },
+  open = { sig = "void()", doc = "Open Keys", fn = open },
 })
+
+-- its key after the prefix, and its entry in the title bar's menu Tools
+ecs.key.bind("prefix", "K", "keys.open")
+ecs.app.addMenuEntry("keys.open")
+
+-- the list of the keys after the prefix: while the core waits for one, a popup at the bottom right of the focused panel's OS window lists them with what they do now,
+-- in sections, from the core's event ecs.prefix (OpenECS DESIGN 7.5)
+local draw = require("draw")
+
+local PREFIX_SECTIONS = { "Navigation", "Panel", "Layout", "Session", "More" }
+
+-- the sections of the core's functions, by the start of their names; the core's other functions act on the panel, and the plugins' are More
+local SECTION_STARTS = {
+  { "ecs.layout.focus", 1 },
+  { "ecs.layout.moveToWorkspace", 1 },
+  { "ecs.layout.move", 1 },
+  { "ecs.layout.nextTab", 1 },
+  { "ecs.workspace.", 1 },
+  { "ecs.layout.closeGroup", 3 },
+  { "ecs.layout.lock", 3 },
+  { "ecs.layout.reset", 3 },
+  { "ecs.session.", 4 },
+  { "ecs.app.", 4 },
+}
+
+-- functions that share a line when they run on the four arrows with the same modifiers, and those of each workspace, from the first's key to the last's
+local ARROW_FAMILIES = { { "ecs.layout.focus", "Focus to panel" }, { "ecs.layout.move", "Move panel to" } }
+local ARROWS = { "Left", "Right", "Up", "Down" }
+local WORKSPACE_FAMILIES = { { "ecs.workspace.switch", "Switch to workspace" }, { "ecs.layout.moveToWorkspace", "Move panel to workspace" } }
+
+local prefixPopup
+
+local function sectionOf(name)
+  for _, start in ipairs(SECTION_STARTS) do
+    if name:sub(1, #start[1]) == start[1] then
+      return start[2]
+    end
+  end
+
+  return name:sub(1, 4) == "ecs." and 2 or 5
+end
+
+-- a key's modifiers, as written, and its name: "Shift+Left" gives "Shift+" and "Left", and "Ctrl++" gives "Ctrl+" and "+"
+local function splitKey(key)
+  local last = key:sub(1, -2):match(".*()%+")
+  return last and key:sub(1, last) or "", last and key:sub(last + 1) or key
+end
+
+-- folds a key into one line with its arrow family: "Shift+Arrows"; or nil
+local function foldArrows(keys, index, listed)
+  local modifiers = splitKey(keys[index].key)
+
+  for _, family in ipairs(ARROW_FAMILIES) do
+    local members = {}
+
+    for i, arrow in ipairs(ARROWS) do
+      for j, entry in ipairs(keys) do
+        if not listed[j] and entry["function"] == family[1] .. arrow and entry.key:lower() == (modifiers .. arrow):lower() then
+          members[i] = j
+        end
+      end
+    end
+
+    if #members == 4 and (members[1] == index or members[2] == index or members[3] == index or members[4] == index) then
+      for _, j in ipairs(members) do
+        listed[j] = true
+      end
+
+      return modifiers .. "Arrows", family[2]
+    end
+  end
+end
+
+-- folds a workspace family's keys into one line: "1...0", or "Shift+1...0"
+local function foldWorkspaces(keys, start, listed)
+  local first, last
+
+  for i, entry in ipairs(keys) do
+    local number = entry["function"]:sub(1, #start) == start and tonumber(entry["function"]:sub(#start + 1))
+
+    if number then
+      listed[i] = true
+      first = (not first or number < first.number) and { number = number, key = entry.key } or first
+      last = (not last or number > last.number) and { number = number, key = entry.key } or last
+    end
+  end
+
+  if first.number == last.number then
+    return first.key
+  end
+
+  local modifiers, name = splitKey(last.key)
+  return first.key .. "..." .. (first.key:sub(1, #modifiers) == modifiers and name or last.key)
+end
+
+-- the list's lines: a heading for each section that has keys, then each key with what it does, and Escape last
+local function prefixLines(keys)
+  local lines, listed = {}, {}
+
+  for section, heading in ipairs(PREFIX_SECTIONS) do
+    local start = #lines
+    lines[#lines + 1] = { heading = heading }
+
+    for i, entry in ipairs(keys) do
+      local name = entry["function"]
+
+      if not listed[i] and sectionOf(name) == section then
+        local key, text
+
+        for _, family in ipairs(WORKSPACE_FAMILIES) do
+          if not key and name:sub(1, #family[1]) == family[1] then
+            key, text = foldWorkspaces(keys, family[1], listed), family[2]
+          end
+        end
+
+        if not key then
+          key, text = foldArrows(keys, i, listed)
+        end
+
+        listed[i] = true
+        lines[#lines + 1] = { key = key or entry.key, text = text or entry.text }
+      end
+    end
+
+    if #lines == start + 1 then
+      lines[#lines] = nil
+    end
+  end
+
+  lines[#lines + 1] = { key = "Escape", text = "Cancel" }
+  return lines
+end
+
+local function showPrefixKeys(value)
+  if prefixPopup then
+    prefixPopup:close()
+    prefixPopup = nil
+  end
+
+  local panel = value.waiting and value.panel and ecs.layout.findPanel(value.panel)
+
+  if not panel then
+    return
+  end
+
+  local font = draw.font("ui")
+  local size = ecs.setting.get("ecs.fontSize") or 13
+  local lines = prefixLines(value.keys or {})
+  local margin, padding, gap = 12, 12, 16
+  local keyWidth, textWidth, lineHeight = 0, 0, 0
+
+  for _, line in ipairs(lines) do
+    local width, height = draw.measure(font, line.heading or line.text, size, 1)
+    lineHeight = math.max(lineHeight, height)
+
+    if line.heading then
+      textWidth = math.max(textWidth, width)
+    else
+      keyWidth = math.max(keyWidth, (draw.measure(font, line.key, size, 1)))
+      textWidth = math.max(textWidth, width)
+    end
+  end
+
+  -- a heading has room above it, apart from the first
+  local step, above = lineHeight + 3, 6
+  local tops, y = {}, padding
+
+  for i, line in ipairs(lines) do
+    y = y + ((line.heading and i > 1) and above or 0)
+    tops[i] = y
+    y = y + step
+  end
+
+  local boxWidth = 2 * padding + keyWidth + gap + textWidth
+  local boxHeight = y + padding
+  local radius = ecs.setting.get("ui.radius") or 3
+
+  -- the popup's margin stays clear, so the list stands off the window's edges; it opens below its anchor, which is one popup above the
+  -- window's bottom right corner, in the panel's surface pixels
+  local place, scale = panel.place, ecs.setting.get("ecs.scale") or 1
+  local popup
+  popup = panel:openPopup({
+    type = "tooltip",
+    anchor = {
+      x = math.max(-place.x, place.windowWidth - place.x - (boxWidth + 2 * margin) * scale),
+      y = math.max(-place.y, place.windowHeight - place.y - (boxHeight + 2 * margin) * scale),
+      height = 0,
+    },
+    width = boxWidth + 2 * margin,
+    height = boxHeight + 2 * margin,
+    draw = function(surface)
+      draw.rounded(surface, margin, margin, boxWidth, boxHeight, radius + 1, "overlay")
+      draw.roundedOutline(surface, margin, margin, boxWidth, boxHeight, radius + 1, 1, "frame")
+
+      for i, line in ipairs(lines) do
+        local y = margin + tops[i]
+
+        if line.heading then
+          draw.text(surface, font, line.heading, margin + padding, y, size, "textDim")
+        else
+          draw.text(surface, font, line.key, margin + padding, y, size, "accent")
+          draw.text(surface, font, line.text, margin + padding + keyWidth + gap, y, size, "text")
+        end
+      end
+    end,
+    closed = function()
+      prefixPopup = prefixPopup ~= popup and prefixPopup or nil
+    end,
+  })
+  prefixPopup = popup
+end
+
+ecs.event.subscribe("ecs.prefix", function(_, value)
+  showPrefixKeys(value)
+end)

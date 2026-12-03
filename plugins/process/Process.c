@@ -5,6 +5,11 @@
 
 #include "SDL3/SDL.h"
 
+#if defined(SDL_PLATFORM_WINDOWS)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #define STB_DS_IMPLEMENTATION
 #include "stbSDL3.h"
 
@@ -14,8 +19,10 @@
 typedef struct ProcessHandle
 {
     SDL_Process *process;
-    u8 *output; // stb_ds array: what the last read took, kept until the next read
-    u8 *errors; // stb_ds array: what the last readErrors took, kept until the next readErrors
+    u8 *output;   // stb_ds array: what the last read took, kept until the next read
+    u8 *errors;   // stb_ds array: what the last readErrors took, kept until the next readErrors
+    u8 *unsent;   // stb_ds array: what write took that the program's input pipe had no room for yet, sent at each later call
+    bool closing; // closeInput was called while bytes were unsent, so the input closes once they are sent
     bool exited;
     i32 code; // the exit code, once it exited
 } ProcessHandle;
@@ -67,10 +74,68 @@ static const char **ProcessArguments(const ECSValue *command, const char **retEr
     return arguments;
 }
 
-/// @brief Creates a program's process: its arguments, its folder unless it is empty, and how its input and output go.
-static SDL_Process *ProcessCreate(const char **arguments, const char *folder, bool input, bool errorsToOutput)
+/// @brief Makes the environment of a program: the tool's, with each NAME=VALUE text of a list set in it. A list that holds something else is a misuse.
+/// @return The environment, to destroy with SDL_DestroyEnvironment; nullptr for an empty list, which keeps the tool's, and with retValid false when
+/// it is not made, with why in retError when memory runs out.
+static SDL_Environment *ProcessEnvironment(const ECSValue *environment, bool *retValid, const char **retError)
+{
+    usz count = ECSValue_GetListCount(environment);
+    *retValid = true;
+
+    for (usz i = 0; *retValid && i < count; i++)
+    {
+        const ECSValue *item = ECSValue_GetListItem(environment, i);
+        const char *text = ECSValue_GetString(item, "");
+        *retValid = ECSValue_GetType(item) == ECSValueType_String && text[0] != '=' && SDL_strchr(text, '=') != nullptr;
+    }
+
+    if (!ECS_Check(PROCESS.plugin, *retValid, "The environment is a list of texts, each NAME=VALUE."))
+    {
+        return nullptr;
+    }
+
+    if (count == 0)
+    {
+        return nullptr;
+    }
+
+    SDL_Environment *made = SDL_CreateEnvironment(true);
+
+    for (usz i = 0; made != nullptr && i < count; i++)
+    {
+        const char *text = ECSValue_GetString(ECSValue_GetListItem(environment, i), "");
+        const char *equals = SDL_strchr(text, '=');
+        char *name = SDL_strndup(text, (size_t)(equals - text));
+
+        if (name == nullptr || !SDL_SetEnvironmentVariable(made, name, equals + 1, true))
+        {
+            SDL_DestroyEnvironment(made);
+            made = nullptr;
+        }
+
+        SDL_free(name);
+    }
+
+    if (made == nullptr)
+    {
+        *retValid = false;
+        ECS_Fail(PROCESS.plugin, retError, "out of memory");
+    }
+
+    return made;
+}
+
+/// @brief Creates a program's process: its arguments, its folder unless it is empty, its environment unless it is nullptr, and how its input and
+/// output go.
+static SDL_Process *ProcessCreate(const char **arguments, const char *folder, SDL_Environment *environment, bool input, bool errorsToOutput)
 {
     SDL_PropertiesID properties = SDL_CreateProperties();
+
+    if (environment != nullptr)
+    {
+        SDL_SetPointerProperty(properties, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, environment);
+    }
+
     SDL_SetPointerProperty(properties, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)arguments);
     SDL_SetNumberProperty(properties, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, input ? SDL_PROCESS_STDIO_APP : SDL_PROCESS_STDIO_NULL);
     SDL_SetNumberProperty(properties, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
@@ -114,6 +179,84 @@ static SHUSlice ProcessTake(SDL_IOStream *stream, u8 **buffer)
     return cs(*buffer, arrlenu(*buffer));
 }
 
+/// @brief Closes a program's input, which tells a program that reads it to the end that it ended.
+static void ProcessCloseStream(SDL_Process *process)
+{
+    SDL_IOStream *input = SDL_GetProcessInput(process);
+
+    if (input != nullptr)
+    {
+        SDL_CloseIO(input);
+        SDL_SetPointerProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_STDIN_POINTER, nullptr);
+    }
+}
+
+#if defined(SDL_PLATFORM_WINDOWS)
+/// @brief How much one write gives a Windows pipe: a pipe that does not wait takes nothing of a write larger than its free room.
+#define PROCESS_PIPE_CHUNK 512
+#endif
+
+/// @brief Writes into a program's input what its pipe takes now, without waiting, as SDL's stream writes only that.
+/// @return The bytes written; fewer than given when the pipe is full, or when it broke, which retBroken tells.
+static usz ProcessSend(SDL_IOStream *input, const u8 *data, usz size, bool *retBroken)
+{
+#if defined(SDL_PLATFORM_WINDOWS)
+    // the pipe's handle takes small writes itself: SDL's stream keeps a small write in its buffer, which it drops when a full pipe takes none of it
+    HANDLE pipe = SDL_GetPointerProperty(SDL_GetIOProperties(input), SDL_PROP_IOSTREAM_WINDOWS_HANDLE_POINTER, nullptr);
+    usz sent = 0;
+    *retBroken = pipe == nullptr;
+
+    while (!*retBroken && sent < size)
+    {
+        DWORD written = 0;
+
+        if (!WriteFile(pipe, data + sent, (DWORD)SDL_min(size - sent, PROCESS_PIPE_CHUNK), &written, nullptr))
+        {
+            *retBroken = true;
+        }
+        else if (written == 0)
+        {
+            break;
+        }
+
+        sent += written;
+    }
+
+    return sent;
+#else
+    usz written = SDL_WriteIO(input, data, size);
+    *retBroken = written < size && SDL_GetIOStatus(input) == SDL_IO_STATUS_ERROR;
+    return written;
+#endif
+}
+
+/// @brief Sends the bytes that write kept, as far as the pipe takes them, and closes the input once they are sent if closeInput asked for it.
+/// @return false if the input broke, as when the program ended; the bytes that were not sent are dropped then.
+static bool ProcessSendUnsent(ProcessHandle *handle)
+{
+    SDL_IOStream *input = SDL_GetProcessInput(handle->process);
+    bool broken = false;
+
+    if (input != nullptr && arrlenu(handle->unsent) > 0)
+    {
+        usz written = ProcessSend(input, handle->unsent, arrlenu(handle->unsent), &broken);
+        arrdeln(handle->unsent, 0, written);
+    }
+
+    if (broken)
+    {
+        arrsetlen(handle->unsent, 0);
+    }
+
+    if (handle->closing && arrlenu(handle->unsent) == 0)
+    {
+        ProcessCloseStream(handle->process);
+        handle->closing = false;
+    }
+
+    return !broken;
+}
+
 /// @brief Frees a program's handle; a program that still runs is killed first, so none is left behind.
 static void ProcessDestroy(void *object)
 {
@@ -127,16 +270,20 @@ static void ProcessDestroy(void *object)
     SDL_DestroyProcess(handle->process);
     arrfree(handle->output);
     arrfree(handle->errors);
+    arrfree(handle->unsent);
     SDL_free(handle);
 }
 
-static ProcessHandle *ProcessStart(const ECSValue *command, const char *folder, const char **retError)
+static ProcessHandle *ProcessStart(const ECSValue *command, const char *folder, const ECSValue *environment, const char **retError)
 {
     *retError = nullptr;
-    const char **arguments = ProcessArguments(command, retError);
+    bool valid = false;
+    SDL_Environment *variables = ProcessEnvironment(environment, &valid, retError);
+    const char **arguments = valid ? ProcessArguments(command, retError) : nullptr;
 
     if (arguments == nullptr)
     {
+        SDL_DestroyEnvironment(variables);
         return nullptr;
     }
 
@@ -144,10 +291,11 @@ static ProcessHandle *ProcessStart(const ECSValue *command, const char *folder, 
 
     if (handle != nullptr)
     {
-        handle->process = ProcessCreate(arguments, folder, true, false);
+        handle->process = ProcessCreate(arguments, folder, variables, true, false);
     }
 
     SDL_free((void *)arguments);
+    SDL_DestroyEnvironment(variables);
 
     if (handle == nullptr || handle->process == nullptr)
     {
@@ -161,11 +309,13 @@ static ProcessHandle *ProcessStart(const ECSValue *command, const char *folder, 
 
 static SHUSlice ProcessRead(ProcessHandle *handle)
 {
+    (void)ProcessSendUnsent(handle);
     return ProcessTake(SDL_GetProcessOutput(handle->process), &handle->output);
 }
 
 static SHUSlice ProcessReadErrors(ProcessHandle *handle)
 {
+    (void)ProcessSendUnsent(handle);
     return ProcessTake(SDL_GetPointerProperty(SDL_GetProcessProperties(handle->process), SDL_PROP_PROCESS_STDERR_POINTER, nullptr), &handle->errors);
 }
 
@@ -174,12 +324,18 @@ static bool ProcessWrite(ProcessHandle *handle, SHUSlice data, const char **retE
     *retError = nullptr;
     SDL_IOStream *input = SDL_GetProcessInput(handle->process);
 
-    if (!ECS_Check(PROCESS.plugin, input != nullptr, "The program's input is closed."))
+    if (!ECS_Check(PROCESS.plugin, input != nullptr && !handle->closing, "The program's input is closed."))
     {
         return false;
     }
 
-    if (SDL_WriteIO(input, data.data, data.size) != data.size)
+    // what the pipe has no room for waits in the handle, after what waits already, and goes at the next calls
+    if (data.size > 0)
+    {
+        SDL_memcpy(arraddnptr(handle->unsent, data.size), data.data, data.size);
+    }
+
+    if (!ProcessSendUnsent(handle))
     {
         *retError = ProcessFail("the input cannot be written");
         return false;
@@ -188,20 +344,17 @@ static bool ProcessWrite(ProcessHandle *handle, SHUSlice data, const char **retE
     return true;
 }
 
-// a program that reads its input to the end, such as sort, needs it closed
+// a program that reads its input to the end, such as sort, needs it closed; bytes that wait are sent first
 static void ProcessCloseInput(ProcessHandle *handle)
 {
-    SDL_IOStream *input = SDL_GetProcessInput(handle->process);
-
-    if (input != nullptr)
-    {
-        SDL_CloseIO(input);
-        SDL_SetPointerProperty(SDL_GetProcessProperties(handle->process), SDL_PROP_PROCESS_STDIN_POINTER, nullptr);
-    }
+    handle->closing = true;
+    (void)ProcessSendUnsent(handle);
 }
 
 static bool ProcessExited(ProcessHandle *handle, i32 *retCode)
 {
+    (void)ProcessSendUnsent(handle);
+
     if (!handle->exited)
     {
         int code = 0;
@@ -221,21 +374,25 @@ static void ProcessKill(ProcessHandle *handle, bool force)
     }
 }
 
-static SHUSlice ProcessRun(const ECSValue *command, const char *folder, SHUSlice input, i32 *retCode, const char **retError)
+static SHUSlice ProcessRun(const ECSValue *command, const char *folder, const ECSValue *environment, SHUSlice input, i32 *retCode, const char **retError)
 {
     *retCode = -1;
     *retError = nullptr;
     SDL_free(PROCESS.ran);
     PROCESS.ran = nullptr;
-    const char **arguments = ProcessArguments(command, retError);
+    bool valid = false;
+    SDL_Environment *variables = ProcessEnvironment(environment, &valid, retError);
+    const char **arguments = valid ? ProcessArguments(command, retError) : nullptr;
 
     if (arguments == nullptr)
     {
+        SDL_DestroyEnvironment(variables);
         return cs(nullptr, 0);
     }
 
-    SDL_Process *process = ProcessCreate(arguments, folder, input.size > 0, true);
+    SDL_Process *process = ProcessCreate(arguments, folder, variables, input.size > 0, true);
     SDL_free((void *)arguments);
+    SDL_DestroyEnvironment(variables);
 
     if (process == nullptr)
     {
@@ -243,29 +400,66 @@ static SHUSlice ProcessRun(const ECSValue *command, const char *folder, SHUSlice
         return cs(nullptr, 0);
     }
 
-    // the input goes first, then the program's output and errors are read until it exits
+    // the pipe takes only part of a large input, and the program may wait for its output to be read before it reads more,
+    // so the input goes while the output is read; then the rest of the output is read until the program exits
+    u8 *output = nullptr;
     SDL_IOStream *stream = SDL_GetProcessInput(process);
+    u8 *taken = nullptr;
+    bool broken = false;
 
-    if (stream != nullptr)
+    for (usz sent = 0; stream != nullptr && sent < input.size && !broken;)
     {
-        SDL_WriteIO(stream, input.data, input.size);
-        SDL_CloseIO(stream);
-        SDL_SetPointerProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_STDIN_POINTER, nullptr);
+        usz written = ProcessSend(stream, (const u8 *)input.data + sent, input.size - sent, &broken);
+        sent += written;
+        usz took = ProcessTake(SDL_GetProcessOutput(process), &taken).size;
+
+        if (took > 0)
+        {
+            SDL_memcpy(arraddnptr(output, took), taken, took);
+        }
+
+        if (written == 0 && took == 0)
+        {
+            SDL_Delay(1);
+        }
     }
 
+    arrfree(taken);
+    ProcessCloseStream(process);
     usz size = 0;
     int code = -1;
-    PROCESS.ran = SDL_ReadProcess(process, &size, &code);
+    void *rest = SDL_ReadProcess(process, &size, &code);
     SDL_DestroyProcess(process);
     *retCode = code;
 
-    if (PROCESS.ran == nullptr)
+    if (rest == nullptr)
     {
+        arrfree(output);
         *retError = ProcessFail("the program's output cannot be read");
         return cs(nullptr, 0);
     }
 
-    return cs(PROCESS.ran, size);
+    PROCESS.ran = SDL_malloc(arrlenu(output) + size + 1);
+
+    if (PROCESS.ran == nullptr)
+    {
+        arrfree(output);
+        SDL_free(rest);
+        *retError = ProcessFail("out of memory");
+        return cs(nullptr, 0);
+    }
+
+    if (output != nullptr)
+    {
+        SDL_memcpy(PROCESS.ran, output, arrlenu(output));
+    }
+
+    SDL_memcpy((u8 *)PROCESS.ran + arrlenu(output), rest, size);
+    usz length = arrlenu(output) + size;
+    ((u8 *)PROCESS.ran)[length] = 0;
+    arrfree(output);
+    SDL_free(rest);
+    return cs(PROCESS.ran, length);
 }
 
 static void ProcessFree(void *data)
@@ -291,10 +485,11 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         const char *signature;
         const char *description;
     } functions[] = {
-        {"start", (ECSFunction)ProcessStart, "handle<process.process>(value<string[]> command, string folder, out string error)",
+        {"start", (ECSFunction)ProcessStart, "handle<process.process>(value<string[]> command, string folder, value<string[]> environment, out string error)",
          "Start a program; it runs beside the tool, and its output and errors wait until they are read\n"
          "@param command The program, found on PATH unless it is a path, then its arguments, such as { \"git\", \"status\" }\n"
          "@param folder The folder it runs in; empty for the tool's\n"
+         "@param environment Variables set for it, each NAME=VALUE, beside the tool's own; empty for the tool's alone\n"
          "@param error Why it cannot start; nothing if it starts\n"
          "@return The program; nothing if it cannot start. A program whose handle is gone is killed"},
         {"read", (ECSFunction)ProcessRead, "buffer(handle<process.process> process)",
@@ -323,10 +518,11 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Ask the program to stop, or stop it at once\n"
          "@param process The program\n"
          "@param force true to stop it at once, false to ask it"},
-        {"run", (ECSFunction)ProcessRun, "buffer(value<string[]> command, string folder, buffer input, out int code, out string error)",
+        {"run", (ECSFunction)ProcessRun, "buffer(value<string[]> command, string folder, value<string[]> environment, buffer input, out int code, out string error)",
          "Run a program to its end and give its output and errors together; the tool waits for it, so it suits short programs\n"
          "@param command The program, found on PATH unless it is a path, then its arguments\n"
          "@param folder The folder it runs in; empty for the tool's\n"
+         "@param environment Variables set for it, each NAME=VALUE, beside the tool's own; empty for the tool's alone\n"
          "@param input What the program reads as its input, which is closed after it; empty for none\n"
          "@param code Its exit code; -1 if it cannot start\n"
          "@param error Why it cannot run; nothing if it ran\n"

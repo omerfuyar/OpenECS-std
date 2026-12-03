@@ -8,6 +8,9 @@
 ---A child of a container: an element, or false, which is left out, so a child shows on a condition.
 ---@alias ui.Child ui.Element|false
 
+---What an image element shows: an image file's path, or an image of draw, such as one that draw.newImage made.
+---@alias ui.ImageSource string|ecs.Handle
+
 ---An element's rectangle in the last layout, in layout units.
 ---@class ui.Rect
 ---@field x number
@@ -34,11 +37,12 @@
 
 ---ui's own styles, which ui.styles gives.
 ---@class ui.Styles
----@field view ui.Style A view's root: room around it and between its parts, on the background.
+---@field view ui.Style A view's root: room around it and between its parts, on the panel's colour.
 ---@field item ui.Style A row of a list: room around it and between its parts.
 ---@field title ui.Style A view's title.
 ---@field heading ui.Style A heading among items, in the accent.
 ---@field note ui.Style A note, dimmed and small.
+---@field bar ui.Style A row of tools along a panel's top, a header of the panel's own controls, on the tab row's colour.
 
 ---The properties every element takes.
 ---@class ui.Props
@@ -58,13 +62,17 @@
 ---@field size? number The font size of its text, in layout units.
 ---@field font? string A font name of draw, such as "ui" or "mono".
 ---@field tooltip? string A text that shows when the pointer rests on it.
----@field onMenu? fun(x: number, y: number) A release of the right button on it gives the place, in layout units, such as to open ui.menu there; Lua only.
----@field onDrop? fun(dataType: string, value: any, x: number, y: number) Data dropped on it, which the panel accepts, gives its type, its value and the place, in layout units; Lua only.
+---@field keys? string The key combination that does what it does, such as "Ctrl+S", which its tooltip names after its text, dimmed.
+---@field onMenu? fun(x: number, y: number) A release of the right button on it gives the place, in layout units, such as to open panel:openMenu there.
+---@field onDrag? fun(): string?, any A press on it and a move of the drag threshold drag the type and the value that it gives as the core's data; nil drags nothing.
+---@field onDrop? fun(dataType: string, value: any, x: number, y: number) Data dropped on it, which the panel accepts, gives its type, its value and the place, in layout units, or in its board's units in a board's block.
+---@field onDragOver? fun(dataType: string, value: any, x: number, y: number): boolean? Whether data dragged over it may land there, asked at each move and at the drop: false refuses it, nothing or true takes it.
 ---@field selectable? boolean false keeps a list's child, such as a heading, from being an item.
 
 ---A column or a row: with onClick, it is clicked like a button.
 ---@class ui.ContainerProps: ui.Props
----@field onClick? fun()
+---@field onClick? fun(clicks: integer) Gets the press's place in a row of quick presses, as the system counts them: 2 for a double click, and 1
+---for a key.
 ---@field wrap? boolean A row in a column puts the children that do not fit the rest of a line on the next line.
 
 ---A scroll element; it needs an id, which keeps its offset.
@@ -73,11 +81,16 @@
 
 ---@class ui.ListProps: ui.ScrollProps
 ---@field selected? integer|integer[] The chosen item's number, from 1, or a list of the chosen ones' numbers, each highlighted; Up and Down move from the first.
+---@field count? integer A long list's number of items, when its children are only the items that ui.range names; the others take their room without being built.
+---@field first? integer The number of a long list's first child, from 1, as ui.range gives it.
+---@field anchor? "start"|"end" Keeps the list's place as its items change: at this edge it stays there, so new items there show, and scrolled elsewhere the item at the top of its view stays in place. A scroll of the user's wins.
 ---@field onSelect? fun(item: integer, how: "toggle"|"range"|nil, between: integer[]?) A press on an item gives its number; with Ctrl, how is "toggle", and with Shift "range", with the numbers from the first chosen item to it.
----@field onActivate? fun(item: integer) A click on an item gives its number.
+---@field onClick? fun(item: integer) A click on an item gives its number, and Return too when the list has no onOpen.
+---@field onOpen? fun(item: integer) A double click on an item, or Return, gives its number.
 ---@field onMenu? fun(item: integer?, x: number, y: number) A right click gives the item under it, which a right press chose if it was not, or nil beside the items, and the place.
----@field onDrag? fun(item: integer): string?, any A press on an item and a move of the drag threshold give the item; the type and the value that it gives are dragged as the core's data, and nil drags nothing. Lua only.
----@field onDrop? fun(item: integer?, where: "before"|"after"|nil, dataType: string, value: any) Data dropped on an item gives it, and whether it landed on its upper or lower half; nil and nil beside the items. Lua only.
+---@field onDrag? fun(item: integer): string?, any A press on an item and a move of the drag threshold give the item; the type and the value that it gives are dragged as the core's data, and nil drags nothing.
+---@field onDrop? fun(item: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) Data dropped on an item gives it, and whether it landed on its upper or lower half, or the place that onDragOver gave; nil and nil beside the items.
+---@field onDragOver? fun(item: integer?, where: "before"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil Whether data dragged there may land, asked at each move and at the drop with what onDrop would get: false refuses it, nothing or true takes it, and over an item another where gives it that place, which the mark shows and onDrop gets.
 
 ---@class ui.GroupProps: ui.Props
 ---@field title? string
@@ -85,12 +98,12 @@
 ---A section: a heading with an arrow over its children. The plugin keeps whether it is open.
 ---@class ui.SectionProps: ui.Props
 ---@field open? boolean Whether its children show; true if missing.
----@field onToggle? fun(open: boolean) A click on the heading gives the new state.
+---@field onChange? fun(open: boolean) A click on the heading gives the new state.
 
 ---A colour element; a click opens a picker.
 ---@class ui.ColorProps: ui.Props
 ---@field alpha? boolean Whether the picker has an alpha bar, and gives "#RRGGBBAA".
----@field onChange? fun(color: string) Gets the colour a press in the picker ends on, as "#RRGGBB", or "#RRGGBBAA" with alpha.
+---@field onChange? fun(color: string) Gets the colour a press in the picker ends on, and each of the arrows, when it is another, as "#RRGGBB", or "#RRGGBBAA" with alpha.
 
 ---A column of a table.
 ---@class ui.TableColumn
@@ -105,10 +118,12 @@
 ---@field id string
 ---@field selected? integer|integer[] The chosen row's number, from 1, or a list of the chosen ones' numbers.
 ---@field onSelect? fun(row: integer, how: "toggle"|"range"|nil, between: integer[]?) As a list's.
----@field onActivate? fun(row: integer)
+---@field onClick? fun(row: integer) As a list's.
+---@field onOpen? fun(row: integer) A double click on a row, or Return, gives its number.
 ---@field onMenu? fun(row: integer?, x: number, y: number)
 ---@field onDrag? fun(row: integer): string?, any As a list's.
----@field onDrop? fun(row: integer?, where: "before"|"after"|nil, dataType: string, value: any) As a list's.
+---@field onDrop? fun(row: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) As a list's.
+---@field onDragOver? fun(row: integer?, where: "before"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil As a list's.
 ---@field onSort? fun(column: string) A click on a title gives its column's id.
 ---@field sort? string The id of the column the rows are sorted by, which shows an arrow.
 ---@field ascending? boolean The arrow points up.
@@ -116,20 +131,68 @@
 ---A node of a tree; one with children, even none, has an arrow.
 ---@class ui.TreeNode
 ---@field id any
----@field label? string The id as text if missing.
----@field color? ecs.Color
+---@field label? ui.Text The id as text if missing.
+---@field color? ecs.Color The label's colour, the text's if missing.
 ---@field children? ui.TreeNode[]
+---@field marks? ui.TreeMark[] Short labels at the end of the node's row, each on or off, such as an eye and a lock.
+
+---A mark of a tree's node: a click on it gives the tree's onMark its new state, and does not choose the node.
+---@class ui.TreeMark
+---@field id any
+---@field label ui.Text What the row shows, such as an icon: in the accent colour while on, dimmed while off, as its icons are.
+---@field on boolean
+---@field tooltip? string
+---@field keys? string The key combination that turns it too, which its tooltip names after its text.
 
 ---@class ui.TreeProps: ui.Props
 ---@field id string
 ---@field open? table<any, boolean> The open nodes, by id.
 ---@field selected? any The chosen node's id, or a list of the chosen ones' ids, each highlighted; Up and Down move from the first.
 ---@field onSelect? fun(id: any, how: "toggle"|"range"|nil, between: any[]?) As a list's, with ids; between holds the shown nodes from the first chosen one to it.
----@field onActivate? fun(id: any)
+---@field onClick? fun(id: any) A click on a node gives its id, and Return too when the tree has no onOpen.
+---@field onOpen? fun(id: any) A double click on a node, or Return, gives its id.
 ---@field onMenu? fun(id: any, x: number, y: number) A right click gives the node's id, or nil beside the nodes, and the place.
 ---@field onDrag? fun(id: any): string?, any As a list's, with the node's id.
----@field onDrop? fun(id: any, where: "before"|"into"|"after"|nil, dataType: string, value: any) Data dropped on a node gives its id, and where it landed: before it on its upper quarter, after it on its lower quarter, and into it between; nil and nil beside the nodes.
+---@field onDrop? fun(id: any, where: "before"|"into"|"after"|nil, dataType: string, value: any) Data dropped on a node gives its id, and where it landed: before it on its upper quarter, after it on its lower quarter, and into it between, or the place that onDragOver gave; nil and nil beside the nodes.
+---@field onDragOver? fun(id: any, where: "before"|"into"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil As a list's, with the node's id.
 ---@field onToggle? fun(id: any, open: boolean) A click on an arrow gives the node's id and its new state.
+---@field onMark? fun(id: any, mark: any, on: boolean) A click on a node's mark gives the node's id, the mark's id and its new state.
+
+---A wire of a board, from a pin to a pin.
+---@class ui.Wire
+---@field from any The id of the pin it leaves, usually an output.
+---@field to any The id of the pin it reaches, usually an input.
+---@field color? ecs.Color The colour of the pin it leaves if missing.
+
+---A board: blocks at their places, which its view moves and zooms, and wires between their pins. The plugin keeps the places, the wires
+---and the chosen blocks, and gives them at each show.
+---@class ui.BoardProps: ui.Props
+---@field id string Keeps the board's view.
+---@field selected? any The chosen block's id, or a list of the chosen ones' ids, each framed in the accent.
+---@field wires? ui.Wire[] The wires, drawn under the blocks.
+---@field grid? number|false The step of the grid's lines, which a drag puts the moved blocks on and an arrow moves them by; 16 if missing, and none for false or 0.
+---@field minZoom? number The least zoom, 0.25 if missing.
+---@field maxZoom? number The greatest zoom, 2 if missing.
+---@field onSelect? fun(id: any, how: "toggle"|"range"|nil, between: any[]?) A press on a block gives its id, with Shift or Ctrl how "toggle"; a rectangle that a drag beside the blocks draws gives the first of its blocks, "range" and all of them, with the chosen ones before them with Shift or Ctrl; a click beside the blocks gives nil, "range" and none.
+---@field onMove? fun(places: table<any, { x: number, y: number }>) A drag of blocks, at its release, or an arrow key on the chosen ones, gives their new places by id.
+---@field onOpen? fun(id: any) A double click on a block, or Return on the chosen one, gives its id.
+---@field onMenu? fun(x: number, y: number, block: any?) A right click gives the place, in layout units, and the block under it, which a right press chose if it was not, or nil beside the blocks; ui.boardPoint gives the place on the board.
+---@field onDrop? fun(dataType: string, value: any, x: number, y: number, block: any?) Data dropped on the board gives its type, its value, the place in the board's units, and the block under it or nil.
+---@field onDragOver? fun(dataType: string, value: any, x: number, y: number, block: any?): boolean? As onDrop gets it, whether the data may land there.
+
+---A block of a board: a title bar over its children, at its place on the board.
+---@class ui.BlockProps: ui.Props
+---@field id string
+---@field x number Its left on the board, in the board's units.
+---@field y number Its top on the board.
+---@field title? string The title bar's text.
+---@field color? ecs.Color The title bar's colour, "tabRow" if missing.
+
+---A pin of a block, where wires leave and arrive; it drags with onDrag, and takes a wire with onDrop.
+---@class ui.PinProps: ui.Props
+---@field side? "in"|"out" The way its wires leave it: "out" to the right, as if missing, and "in" to the left.
+---@field shape? "dot"|"triangle" "dot" if missing.
+---@field color? ecs.Color Its colour and its wires', "accent" if missing.
 
 ---A graph's bar: a number, or a list of numbers that stack.
 ---@alias ui.GraphValue number|number[]
@@ -149,11 +212,18 @@
 
 ---@class ui.TextProps: ui.Props
 ---@field wrap? boolean Breaks into lines at the width of its column, or its own width.
+---@field wrapMark? string What a text that wraps shows, in "textDim", at the start of each line after a break, such as "↪ "; those lines start after it. A new line of the text's own is not marked.
+---@field maxLines? integer The most lines it shows: it wraps, as with wrap = true, and the last line it shows ends with an ellipsis when more follow.
+---@field gutter? string What a text shows, in "textDim", before its first line, such as the number of a code's line; each of its lines starts after the gutter's width, and a wrapMark stands at the gutter's end, where its text would.
 ---@field onLink? fun(link: string) A click on a span with a link, or Return while the text has the keys, gives the link.
 
----A part of a text in its own style. draw makes bold, italic, underline and struck text from the text's font.
+---A part of a text in its own style, or a picture a line high: an icon, or an image. draw makes bold, italic, underline and struck text from
+---the text's font.
 ---@class ui.Span
----@field text string
+---@field text? string Empty for a picture.
+---@field icon? string An icon, as ui.icon names it: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step,
+---stop, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings, in the span's colour.
+---@field image? string The path of an image, which fits a square a line high.
 ---@field bold? boolean
 ---@field italic? boolean
 ---@field mono? boolean In the mono font, for code.
@@ -162,11 +232,12 @@
 ---@field color? ecs.Color The span's colour; the text's if missing, and the accent for a link.
 ---@field link? string Underlined, in the accent; a click gives it to the text's onLink.
 
----A text, or a list of spans, each a text or a table.
----@alias ui.Text string|(string|ui.Span)[]
+---A text, or a list of spans, each a text, a table, or an icon or an image element: what a text, a button, a tree's node and mark, a
+---section's title, and a selector's and tabs' choices show, such as { ui.icon("lock"), " Locked" }.
+---@alias ui.Text string|(string|ui.Span|ui.Element)[]
 
 ---@class ui.ButtonProps: ui.Props
----@field onClick? fun()
+---@field onClick? fun(clicks: integer) Gets the press's place in a row of quick presses, as a column's onClick does.
 
 ---@class ui.ToggleProps: ui.Props
 ---@field label? string
@@ -177,12 +248,17 @@
 ---@field min? number 0 if missing.
 ---@field max? number 1 if missing.
 ---@field step? number Rounds the value.
----@field onChange? fun(value: number) Gets each value of a drag, and of Left and Right.
+---@field onChange? fun(value: number, dragging: boolean) Gets each value of a drag, with dragging true, and of Left and Right, with it false.
 ---@field onSubmit? fun(value: number) Gets the value that a drag's release ends on, and each of Left and Right.
 
 ---A selector, tabs or a dropdown.
 ---@class ui.ChoiceProps: ui.Props
----@field onSelect? fun(choice: integer) Gets the number of the chosen one, from 1.
+---@field tooltips? string[] A selector's or tabs' tooltips, one for each choice, which shows over that choice; a missing or empty one is tooltip.
+---@field keys? string|string[] The key combination that does what it does, or a selector's or tabs' list of them, one for each choice, which
+---the choice's tooltip names; a missing or empty one names none.
+---@field onChange? fun(choice: integer) Gets the number of the chosen one, from 1, when it is another.
+---@field folders? string A dropdown's separator of folders, such as ".": its choices are paths, shown a folder at a time.
+---@field placeholder? string The text a dropdown shows, dimmed, while nothing is chosen.
 
 ---A field; it needs an id, which keeps what is typed.
 ---@class ui.FieldProps: ui.Props
@@ -197,14 +273,14 @@
 ---@field min? number
 ---@field max? number
 ---@field step? number
----@field onChange? fun(value: number) Gets the number at each edit that is one.
----@field onSubmit? fun(value: number) Gets the number when Return is pressed.
+---@field onChange? fun(value: number, dragging: boolean) Gets the number at each edit that gives another one, with dragging true while a drag sideways gives it.
+---@field onSubmit? fun(value: number) Gets the number when Return is pressed, and the one that a drag sideways ends on.
 
 ---@class ui.KeyProps: ui.Props
 ---@field id string
----@field onChange? fun(combination: string)
+---@field onChange? fun(combination: string) Gets the combination that a key press gives, when it is another.
 
----A path; it needs an id, which keeps what is typed.
+---A search, a field with a button that clears it; its id is "search" unless given.
 ---@class ui.SearchProps: ui.Props
 ---@field id? string The field's id; "search" if missing.
 ---@field onChange? fun(query: string) Gets each edit, and "" when the search is cleared.
@@ -216,13 +292,38 @@
 ---@field dialog? "openFile"|"saveFile"|"openFolder" The file dialog its button opens; "openFile" if missing.
 ---@field pattern? string The extensions the dialog shows, such as "ttf;otf"; every file if missing.
 
+---A panel type built with ui, which ui.panelType completes for ecs.panel.registerType: view in place of draw, and ui's part in event and destroy.
+---Each panel's state holds its panel as panel.
+---@class ui.PanelTypeDesc: ecs.PanelTypeDesc
+---@field view fun(state: any, surface: ecs.Surface): ui.Element Gives the panel's elements, which ui shows, at each draw.
+---@field event? fun(state: any, event: ecs.PanelEvent) Gets the events that ui did not take.
+---@field destroy? fun(state: any) Runs after ui forgets the panel.
+
+---A popup that shows ui's elements, which ui.popup opens below an anchor of a panel.
+---@class ui.PopupDesc
+---@field anchor? { x: number, y: number, height: number } The left edge, the top and the height of what it opens below, in the panel's surface pixels.
+---@field width number In layout units.
+---@field height number In layout units.
+---@field view fun(surface: ecs.Surface): ui.Element Gives the popup's elements, which ui shows, at each draw.
+---@field event? fun(event: ecs.PanelEvent) Gets the events that ui did not take.
+---@field closed? fun() Runs when the popup closes, after ui forgets it.
+---@field edit? string The id of the element that gets the keys at the first show, such as a field, which then takes typed text.
+---@field background? ecs.Color|false The popup's background: a colour, overlay when it is nil, or none for false.
+---@field border? ecs.Color|false The line around it: a colour, frame when it is nil, or none for false.
+
+---How a popup of ui's elements looks, which ui.hostPopup takes: ui.PopupDesc's background, border and edit.
+---@class ui.PopupLook
+---@field background? ecs.Color|false A colour, overlay when it is nil, or none for false.
+---@field border? ecs.Color|false A colour, frame when it is nil, or none for false.
+---@field edit? string The id of the element that gets the keys at the first show.
+
 ---An element as a plugin in C describes it, which ui.showDescription builds with the element function of its type.
 ---@class ui.Description
 ---@field type string The element's type, which names its function, such as "column" or "button".
----@field props? ui.Props The element's props, without callbacks; a column or row with clickable = true is clicked like a button, onActivate = true
----and onSort = true ask a list, table or tree for those callbacks, and a field with valid = false refuses Return.
+---@field props? ui.Props The element's props; its callbacks are C functions, onDrag, onDragOver, onDrop and onMenu as tables of caller and token, or none; a column or row with onClick = true is clicked like a button, onClick = true and
+---onOpen = true ask a list, table or tree for those callbacks, onSort = true a table, and a field with valid = false refuses Return.
 ---@field value? boolean|number|string The value its function takes first: a text, a label, a state, a number, a path, a section's title or a colour.
----@field choices? string[] A selector's, tabs' or dropdown's choices.
+---@field choices? ui.Text[] A selector's, tabs' or dropdown's choices: a dropdown's are texts, and a selector's and tabs' labels.
 ---@field columns? ui.TableColumn[] A table's columns.
 ---@field rows? ui.TableRow[] A table's rows.
 ---@field nodes? ui.TreeNode[] A tree's nodes.
@@ -243,11 +344,9 @@
 ---@class ui.Taken
 ---@field value boolean|number|string|nil The callback's first argument: a new state, number, text or choice, an item's number, or a node's or column's id.
 ---@field open? boolean onToggle's second argument: whether the node is open now.
+---@field dragging? boolean onChange's second argument: whether a drag gave the value.
+---@field mark? any onMark's second argument: the mark's id.
+---@field on? boolean onMark's third argument: whether the mark is on now.
+---@field how? "toggle"|"range" A board's onSelect's second argument: how the press chose, or nil for a plain press.
+---@field between? any[] A board's onSelect's third argument: the blocks a rectangle touched.
 
----An entry of a menu that ui.menu opens, or a line between entries.
----@class ui.MenuEntry
----@field label? string What the entry says.
----@field line? boolean True makes the entry a line between entries, which has nothing else.
----@field keys? string The keys that run the same, shown at the entry's right, such as "Ctrl+D".
----@field enabled? boolean False shows the entry dimmed, and it does not run; true if missing.
----@field onClick? fun() Runs when the entry is clicked, or chosen with Return; the menu closes first.

@@ -1,4 +1,4 @@
--- The profiler: a panel of where the main thread's time goes, by step of the main loop, by plugin and by panel (DESIGN 32).
+-- The profiler: a panel of where the main thread's time goes, by step of the main loop, by plugin, by panel and by Lua function (DESIGN 32).
 -- The core measures while the setting ecs.profile is on (OpenECS DESIGN 3.5); the panel shows what it measured, built with the ui standard plugin.
 
 local ecs = require("ecs")
@@ -9,7 +9,7 @@ local STYLES = ui.styles()
 
 local REFRESH = 0.5 -- seconds between the panel's readings of the profile
 local STATE_VERSION = 1 -- version of a panel's saved state: the chosen tab, and whether it is paused
-local TABS = { "Plugins", "Panels", "Steps" }
+local TABS = { "Plugins", "Panels", "Functions", "Steps" }
 local STEPS = { "wait", "input", "timers", "events", "layout", "panels", "upload", "interface", "present" }
 
 local PLUGIN_COLUMNS = {
@@ -26,6 +26,14 @@ local PANEL_COLUMNS = {
   { id = "seconds", title = "ms each second" },
   { id = "longest", title = "Longest ms" },
   { id = "calls", title = "Draws" },
+}
+
+local FUNCTION_COLUMNS = {
+  { id = "name", title = "Function" },
+  { id = "plugin", title = "Plugin" },
+  { id = "share", title = "Of a second" },
+  { id = "seconds", title = "ms each second" },
+  { id = "samples", title = "Samples" },
 }
 
 local STEP_COLUMNS = {
@@ -58,7 +66,7 @@ local function busy(pass)
 
   for _, step in ipairs(STEPS) do
     if step ~= "wait" then
-      total = total + pass[step]
+      total += pass[step]
     end
   end
 
@@ -72,8 +80,8 @@ local function summarize(profile)
   for _, pass in ipairs(profile.passes) do
     if pass.panels + pass.interface + pass.present > 0 then
       local time = busy(pass)
-      frames = frames + 1
-      total = total + time
+      frames += 1
+      total += time
       longest = math.max(longest, time)
     end
   end
@@ -96,7 +104,7 @@ local function graphValues(profile)
       parts[j] = 0
 
       for _, step in ipairs(group.steps) do
-        parts[j] = parts[j] + pass[step] * 1000
+        parts[j] += pass[step] * 1000
       end
     end
 
@@ -135,7 +143,7 @@ local function stepRows(profile)
     local total, longest = 0, 0
 
     for _, pass in ipairs(profile.passes) do
-      total = total + pass[step]
+      total += pass[step]
       longest = math.max(longest, pass[step])
     end
 
@@ -154,6 +162,17 @@ local function pluginRows(profile)
 
   for _, time in ipairs(profile.plugins) do
     rows[#rows + 1] = timeRow(time.name, time)
+  end
+
+  return rows
+end
+
+-- the Lua functions, from the samples of LuaJIT's profiler, which ran its own time and not the functions it called
+local function functionRows(profile)
+  local rows = {}
+
+  for _, time in ipairs(profile.functions) do
+    rows[#rows + 1] = { name = time.name, plugin = time.plugin, share = percent(time.seconds), seconds = milliseconds(time.seconds), samples = time.samples }
   end
 
   return rows
@@ -202,132 +221,143 @@ local function report(profile)
   lines[#lines + 1] = "Panels, each one's draw in the last second:"
   addRows(panelRows(profile), PANEL_COLUMNS)
   lines[#lines + 1] = ""
+  lines[#lines + 1] = "Lua functions, from LuaJIT's samples in the last second:"
+  addRows(functionRows(profile), FUNCTION_COLUMNS)
+  lines[#lines + 1] = ""
   lines[#lines + 1] = "Steps of the main loop:"
   addRows(stepRows(profile), STEP_COLUMNS)
   return table.concat(lines, "\n")
 end
 
-local function chosenTable(view)
-  local tab = TABS[view.tab]
+-- each panel's state is an object of Profiler, whose functions are methods
+local Profiler = {}
+Profiler.__index = Profiler
+
+function Profiler:chosenTable()
+  local tab = TABS[self.tab]
   local columns, rows
 
   if tab == "Plugins" then
-    columns, rows = PLUGIN_COLUMNS, pluginRows(view.profile)
+    columns, rows = PLUGIN_COLUMNS, pluginRows(self.profile)
   elseif tab == "Panels" then
-    columns, rows = PANEL_COLUMNS, panelRows(view.profile)
+    columns, rows = PANEL_COLUMNS, panelRows(self.profile)
+  elseif tab == "Functions" then
+    columns, rows = FUNCTION_COLUMNS, functionRows(self.profile)
   else
-    columns, rows = STEP_COLUMNS, stepRows(view.profile)
+    columns, rows = STEP_COLUMNS, stepRows(self.profile)
   end
 
   return ui.table(columns, rows, { id = "table:" .. tab, grow = 1, stretch = true })
 end
 
-local function describe(view)
+function Profiler:view()
   local measuring = ecs.setting.get("ecs.profile") == true
-  local children = {
-    ui.text("Profiler", { style = STYLES.title }),
-    ui.row({ gap = 12, align = "center" }, {
-      ui.toggle(measuring, {
-        id = "measure",
-        look = "switch",
-        label = "Measure",
-        tooltip = "Turns the setting ecs.profile on or off; measuring costs a little time",
-        onChange = function(on)
-          local ok, message = ecs.setting.set("ecs.profile", on)
+  -- its switches and buttons are a bar along the top, over what it shows
+  local bar = ui.row({ style = STYLES.bar, gap = 12, align = "center" }, {
+    ui.toggle(measuring, {
+      id = "measure",
+      look = "switch",
+      label = "Measure",
+      tooltip = "Turns the setting ecs.profile on or off; measuring costs a little time",
+      onChange = function(on)
+        local ok, message = ecs.setting.set("ecs.profile", on)
 
-          if not ok then
-            ecs.log.warn(message or "The setting ecs.profile cannot be set.")
-          end
-        end,
-      }),
-      ui.toggle(view.paused, {
-        id = "pause",
-        label = "Pause",
-        tooltip = "Keeps the numbers that show, to read or copy them",
-        onChange = function(on)
-          view.paused = on
-        end,
-      }),
-      ui.button("Copy report", {
-        id = "copy",
-        tooltip = "Copies the whole profile as text",
-        onClick = function()
-          if view.profile then
-            ecs.clipboard.setText(report(view.profile))
-          end
-        end,
-      }),
+        if not ok then
+          ecs.log.warn(message or "The setting ecs.profile cannot be set.")
+        end
+      end,
     }),
-  }
+    ui.toggle(self.paused, {
+      id = "pause",
+      label = "Pause",
+      tooltip = "Keeps the numbers that show, to read or copy them",
+      onChange = function(on)
+        self.paused = on
+      end,
+    }),
+    ui.button("Copy report", {
+      id = "copy",
+      tooltip = "Copies the whole profile as text",
+      onClick = function()
+        if self.profile then
+          ecs.clipboard.setText(report(self.profile))
+        end
+      end,
+    }),
+  })
 
-  if not view.profile then
+  local children = {}
+
+  if not self.profile then
     local hint = measuring and "Measuring; the first numbers show within a second." or "Turn Measure on to see where the time goes."
     children[#children + 1] = ui.text(hint, { color = "textDim", wrap = true, selectable = false })
   else
-    children[#children + 1] = ui.text(summaryText(view.profile), { style = STYLES.note, wrap = true })
-    children[#children + 1] = graph(view.profile)
-    children[#children + 1] = ui.tabs(view.tab, TABS, {
+    children[#children + 1] = ui.text(summaryText(self.profile), { style = STYLES.note, wrap = true })
+    children[#children + 1] = graph(self.profile)
+    children[#children + 1] = ui.tabs(self.tab, TABS, {
       id = "tab",
-      onSelect = function(selected)
-        view.tab = selected
+      onChange = function(selected)
+        self.tab = selected
       end,
     })
-    children[#children + 1] = chosenTable(view)
+    children[#children + 1] = self:chosenTable()
   end
 
-  return ui.column({ style = STYLES.view }, children)
+  return ui.column({}, { bar, ui.column({ style = STYLES.view, grow = 1 }, children) })
 end
 
 -- the panel reads the profile on a timer, not in each draw, so its own drawing stays small
-local function read(view)
-  if view.paused then
+function Profiler:read()
+  if self.paused then
     return
   end
 
-  local shown = view.profile
-  view.profile = ecs.profile.get()
+  local shown = self.profile
+  self.profile = ecs.profile.get()
 
-  if view.profile or shown then
-    view.panel:redraw()
+  if self.profile or shown then
+    self.panel:redraw()
   end
 end
 
 local views = {} -- every open profiler's state, by its panel handle
 
-ecs.panel.registerType({
+function Profiler.create(panel, saved, version)
+  local view = setmetatable({ panel = panel, tab = 1, paused = false }, Profiler)
+
+  if version == STATE_VERSION and saved then
+    view.tab = math.min(math.max(saved.tab or 1, 1), #TABS)
+    view.paused = saved.paused == true
+  end
+
+  view.timer = ecs.timer.start(REFRESH, true, function()
+    view:read()
+  end)
+  view:read()
+  views[panel] = view
+  return view
+end
+
+function Profiler:destroy()
+  self.timer:stop()
+  views[self.panel] = nil
+end
+
+function Profiler:saveState()
+  return { tab = self.tab, paused = self.paused }
+end
+
+
+
+ecs.panel.registerType(ui.panelType({
   name = "view",
   title = "Profiler",
   stateVersion = STATE_VERSION,
-  create = function(panel, saved, version)
-    local view = { panel = panel, tab = 1, paused = false }
-
-    if version == STATE_VERSION and saved then
-      view.tab = math.min(math.max(saved.tab or 1, 1), #TABS)
-      view.paused = saved.paused == true
-    end
-
-    view.timer = ecs.timer.start(REFRESH, true, function()
-      read(view)
-    end)
-    read(view)
-    views[panel] = view
-    return view
-  end,
-  destroy = function(state)
-    state.timer:stop()
-    ui.forget(state.panel)
-    views[state.panel] = nil
-  end,
-  saveState = function(state)
-    return { tab = state.tab, paused = state.paused }
-  end,
-  draw = function(state, surface)
-    ui.show(state.panel, surface, describe(state))
-  end,
-  event = function(state, event)
-    ui.event(state.panel, event)
-  end,
-})
+  create = Profiler.create,
+  destroy = Profiler.destroy,
+  saveState = Profiler.saveState,
+  view = Profiler.view,
+}))
 
 -- opens the profiler, or shows the one that is open, so a key can bring it up
 local function open()
@@ -346,5 +376,9 @@ local function open()
 end
 
 ecs.service.register({
-  open = { sig = "void()", doc = "Open the profiler", fn = open },
+  open = { sig = "void()", doc = "Open Profiler", fn = open },
 })
+
+-- its key after the prefix, and its entry in the title bar's menu Tools
+ecs.key.bind("prefix", "F", "profiler.open")
+ecs.app.addMenuEntry("profiler.open")

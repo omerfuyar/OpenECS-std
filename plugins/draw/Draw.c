@@ -14,7 +14,6 @@
 #pragma region Source Only
 
 /// @brief The monospace font draw ships with, in its folder.
-#define DRAW_MONO_FONT "fonts/RobotoMono-Regular.ttf"
 
 /// @brief A font file opened at one size, in pixels.
 typedef struct DrawFontSize
@@ -36,6 +35,7 @@ typedef struct DrawFont
 typedef struct DrawImage
 {
     SDL_Surface *surface;
+    i32 version; // grows with each change of its pixels, so a plugin that keeps a copy of them, such as a texture, knows when to copy them again
 } DrawImage;
 
 /// @brief The clip rectangle of a surface, in pixels.
@@ -80,27 +80,31 @@ static SDL_Rect DrawBounds(const ECSSurface *surface)
     return bounds;
 }
 
+/// @brief Multiplies the two channels of a pair, bits 0 to 7 and 16 to 23, by a factor from 0 to 255, divided by 255 and rounded.
+static inline u32 DrawScalePair(u32 pair, u32 factor)
+{
+    u32 product = pair * factor + 0x00800080u;
+    return ((product + ((product >> 8u) & 0x00FF00FFu)) >> 8u) & 0x00FF00FFu;
+}
+
+/// @brief Premultiplies a colour by its alpha, as surfaces hold colours.
+static inline u32 DrawPremultiply(ECSColor color)
+{
+    u32 alpha = color >> 24u;
+    return DrawScalePair(color & 0x00FF00FFu, alpha) | (DrawScalePair(((color >> 8u) & 0xFFu) | 0x00FF0000u, alpha) << 8u);
+}
+
+/// @brief Blends a premultiplied colour over a pixel, with 255 less its alpha; two channels are blended at once.
+static inline u32 DrawOver(u32 pixel, u32 source, u32 inverse)
+{
+    return source + (DrawScalePair(pixel & 0x00FF00FFu, inverse) | (DrawScalePair((pixel >> 8u) & 0x00FF00FFu, inverse) << 8u));
+}
+
 /// @brief Blends a colour over a pixel; surfaces hold premultiplied colours.
 static void DrawBlend(u32 *pixel, ECSColor color)
 {
-    u32 alpha = color >> 24;
-
-    if (alpha == 0xFF)
-    {
-        *pixel = color;
-        return;
-    }
-
-    u32 blended = 0;
-
-    for (u32 shift = 0; shift < 32; shift += 8)
-    {
-        u32 source = shift == 24 ? alpha : ((color >> shift) & 0xFF) * alpha / 255;
-        u32 destination = (*pixel >> shift) & 0xFF;
-        blended |= (source + destination * (255 - alpha) / 255) << shift;
-    }
-
-    *pixel = blended;
+    u32 alpha = color >> 24u;
+    *pixel = alpha == 0xFF ? color : DrawOver(*pixel, DrawPremultiply(color), 255 - alpha);
 }
 
 /// @brief Blends a colour over a pixel inside the bounds, with its alpha multiplied by how much of the pixel a shape covers, from 0 to 1.
@@ -111,9 +115,42 @@ static void DrawCover(const ECSSurface *surface, SDL_Rect bounds, i32 column, i3
         return;
     }
 
-    u32 alpha = (u32)SDL_roundf((f32)(color >> 24) * SDL_min(coverage, 1.0f));
+    u32 alpha = (u32)SDL_roundf((f32)(color >> 24u) * SDL_min(coverage, 1.0f));
     u32 *pixel = (u32 *)((u8 *)surface->pixels.data + (usz)row * (usz)surface->pitch) + column;
-    DrawBlend(pixel, (color & 0x00FFFFFF) | (alpha << 24));
+    DrawBlend(pixel, (color & 0x00FFFFFFu) | (alpha << 24u));
+}
+
+/// @brief Blends a colour over a row of pixels, from one column up to another, without it, inside the bounds.
+static void DrawSpan(const ECSSurface *surface, SDL_Rect bounds, i32 row, i32 start, i32 end, ECSColor color)
+{
+    start = SDL_max(start, bounds.x);
+    end = SDL_min(end, bounds.x + bounds.w);
+
+    if (row < bounds.y || row >= bounds.y + bounds.h || start >= end || (color >> 24u) == 0)
+    {
+        return;
+    }
+
+    u32 *pixel = (u32 *)((u8 *)surface->pixels.data + (usz)row * (usz)surface->pitch);
+    u32 alpha = color >> 24u;
+
+    if (alpha == 0xFF)
+    {
+        for (i32 column = start; column < end; column++)
+        {
+            pixel[column] = color;
+        }
+
+        return;
+    }
+
+    // the colour is premultiplied once for the row
+    u32 source = DrawPremultiply(color);
+
+    for (i32 column = start; column < end; column++)
+    {
+        pixel[column] = DrawOver(pixel[column], source, 255 - alpha);
+    }
 }
 
 /// @brief A distance from the edge of a shape to a pixel's centre, in pixels, negative inside; it gives the shape's coverage of the pixel.
@@ -147,18 +184,90 @@ typedef struct DrawRounded
     f32 thickness; // of a ring, or 0 for the whole shape
 } DrawRounded;
 
-static f32 DrawRoundedDistance(const void *shape, f32 x, f32 y)
+/// @brief The distance from the whole shape's edge to a point, negative inside; on a row, it grows with the point's distance from the centre.
+static f32 DrawRoundedEdge(const DrawRounded *rounded, f32 x, f32 y)
 {
-    const DrawRounded *rounded = shape;
-
     // how far the point is past the straight part of each side, toward the corners
     f32 pastX = SDL_fabsf(x - rounded->centerX) - (rounded->halfWidth - rounded->radius);
     f32 pastY = SDL_fabsf(y - rounded->centerY) - (rounded->halfHeight - rounded->radius);
     f32 outside = SDL_sqrtf(SDL_max(pastX, 0.0f) * SDL_max(pastX, 0.0f) + SDL_max(pastY, 0.0f) * SDL_max(pastY, 0.0f));
-    f32 distance = outside + SDL_min(SDL_max(pastX, pastY), 0.0f) - rounded->radius;
+    return outside + SDL_min(SDL_max(pastX, pastY), 0.0f) - rounded->radius;
+}
 
-    // a ring is the band from the edge inwards by its thickness
-    return rounded->thickness > 0.0f ? SDL_fabsf(distance + rounded->thickness / 2.0f) - rounded->thickness / 2.0f : distance;
+/// @brief The distance from the shape's edge, the band from the whole shape's edge inwards by its thickness for a ring.
+static f32 DrawRoundedDistance(const DrawRounded *rounded, f32 edge)
+{
+    return rounded->thickness > 0.0f ? SDL_fabsf(edge + rounded->thickness / 2.0f) - rounded->thickness / 2.0f : edge;
+}
+
+/// @brief Finds, on a row, the first column from one column toward another where the whole shape's edge is farther than a distance, or the
+/// other column if none is. The columns go away from the centre, so the distance only grows; a binary search finds it.
+static i32 DrawRoundedReach(const DrawRounded *rounded, f32 y, i32 from, i32 until, f32 limit)
+{
+    i32 step = until >= from ? 1 : -1;
+    i32 low = 0;
+    i32 high = (until - from) * step;
+
+    while (low < high)
+    {
+        i32 middle = low + (high - low) / 2;
+
+        if (DrawRoundedEdge(rounded, (f32)(from + middle * step) + 0.5f, y) > limit)
+        {
+            high = middle;
+        }
+        else
+        {
+            low = middle + 1;
+        }
+    }
+
+    return from + low * step;
+}
+
+/// @brief Blends the pixels of a row between two columns, without the second, each by the part the shape covers, inside the bounds.
+static void DrawRoundedEdges(const ECSSurface *surface, SDL_Rect bounds, const DrawRounded *rounded, i32 row, i32 start, i32 end, ECSColor color)
+{
+    start = SDL_max(start, bounds.x);
+    end = SDL_min(end, bounds.x + bounds.w);
+
+    f32 y = (f32)row + 0.5f;
+
+    for (i32 column = start; column < end; column++)
+    {
+        DrawCover(surface, bounds, column, row, color, 0.5f - DrawRoundedDistance(rounded, DrawRoundedEdge(rounded, (f32)column + 0.5f, y)));
+    }
+}
+
+/// @brief Draws one side of a row of a rounded shape, from the column at the centre outwards: a ring's hole is passed over, the part the shape
+/// covers whole is a span, and only the pixels at the edges compute how much the shape covers.
+static void DrawRoundedSide(const ECSSurface *surface, SDL_Rect bounds, const DrawRounded *rounded, i32 row, i32 from, i32 until, ECSColor color)
+{
+    if (from == until)
+    {
+        return;
+    }
+
+    f32 y = (f32)row + 0.5f;
+    bool ring = rounded->thickness > 0.0f;
+    i32 hole = ring ? DrawRoundedReach(rounded, y, from, until, -rounded->thickness - 0.5f) : from;
+    i32 full = ring ? DrawRoundedReach(rounded, y, hole, until, -rounded->thickness + 0.5f) : from;
+    i32 fullEnd = DrawRoundedReach(rounded, y, full, until, -0.5f);
+    i32 end = DrawRoundedReach(rounded, y, fullEnd, until, 0.5f);
+
+    // spans run left to right, so the side to the left swaps its ends
+    if (until >= from)
+    {
+        DrawRoundedEdges(surface, bounds, rounded, row, hole, full, color);
+        DrawSpan(surface, bounds, row, full, fullEnd, color);
+        DrawRoundedEdges(surface, bounds, rounded, row, fullEnd, end, color);
+    }
+    else
+    {
+        DrawRoundedEdges(surface, bounds, rounded, row, full + 1, hole + 1, color);
+        DrawSpan(surface, bounds, row, fullEnd + 1, full + 1, color);
+        DrawRoundedEdges(surface, bounds, rounded, row, end + 1, fullEnd + 1, color);
+    }
 }
 
 /// @brief A line of a thickness between two points, with flat ends, in pixels.
@@ -180,25 +289,6 @@ static f32 DrawStrokeDistance(const void *shape, f32 x, f32 y)
 
     // the distance to the band across the line, and to the band along it, whichever is farther
     return SDL_max(across - stroke->halfThickness, SDL_fabsf(along - length / 2.0f) - length / 2.0f);
-}
-
-/// @brief Blends a colour over a row of pixels, from one column up to another, without it, inside the bounds.
-static void DrawSpan(const ECSSurface *surface, SDL_Rect bounds, i32 row, i32 start, i32 end, ECSColor color)
-{
-    start = SDL_max(start, bounds.x);
-    end = SDL_min(end, bounds.x + bounds.w);
-
-    if (row < bounds.y || row >= bounds.y + bounds.h || start >= end || (color >> 24) == 0)
-    {
-        return;
-    }
-
-    u32 *pixel = (u32 *)((u8 *)surface->pixels.data + (usz)row * (usz)surface->pitch);
-
-    for (i32 column = start; column < end; column++)
-    {
-        DrawBlend(&pixel[column], color);
-    }
 }
 
 /// @brief Fills a rectangle in pixels.
@@ -272,10 +362,18 @@ static void DrawRoundedPixels(const ECSSurface *surface, SDL_Rect bounds, f32 x,
     }
 
     DrawRounded shape = {x + width / 2.0f, y + height / 2.0f, width / 2.0f, height / 2.0f, SDL_clamp(radius, 0.0f, SDL_min(width, height) / 2.0f), thickness};
-    SDL_Rect area = {(i32)SDL_floorf(x) - 1, (i32)SDL_floorf(y) - 1, 0, 0};
-    area.w = (i32)SDL_ceilf(x + width) + 1 - area.x;
-    area.h = (i32)SDL_ceilf(y + height) + 1 - area.y;
-    DrawSmooth(surface, bounds, area, DrawRoundedDistance, &shape, color);
+    i32 left = (i32)SDL_floorf(x) - 1;
+    i32 right = (i32)SDL_ceilf(x + width) + 1;
+    i32 top = SDL_max((i32)SDL_floorf(y) - 1, bounds.y);
+    i32 bottom = SDL_min((i32)SDL_ceilf(y + height) + 1, bounds.y + bounds.h);
+    i32 center = SDL_clamp((i32)SDL_floorf(shape.centerX), left, right);
+
+    // the columns from the centre's outwards, on each side, reach farther from the centre one after another
+    for (i32 row = top; row < bottom; row++)
+    {
+        DrawRoundedSide(surface, bounds, &shape, row, center, right, color);
+        DrawRoundedSide(surface, bounds, &shape, row, center - 1, left - 1, color);
+    }
 }
 
 /// @brief Turns a rectangle in layout units into pixels.
@@ -318,6 +416,46 @@ static void DrawOutline(ECSSurface *surface, f32 x, f32 y, f32 width, f32 height
     DrawRect(surface, bounds, (SDL_Rect){rect.x, rect.y + rect.h - edge, rect.w, edge}, color);
     DrawRect(surface, bounds, (SDL_Rect){rect.x, rect.y + edge, edge, rect.h - 2 * edge}, color);
     DrawRect(surface, bounds, (SDL_Rect){rect.x + rect.w - edge, rect.y + edge, edge, rect.h - 2 * edge}, color);
+}
+
+// the pixels keep their colours; the part of the rectangle that nothing moves into keeps the ones it had
+static void DrawMove(ECSSurface *surface, f32 x, f32 y, f32 width, f32 height, f32 byX, f32 byY)
+{
+    if (!DrawCanDraw(surface))
+    {
+        return;
+    }
+
+    SDL_Rect bounds = DrawBounds(surface);
+    SDL_Rect rect = DrawToPixels(surface->scale, x, y, width, height);
+    i32 moveX = (i32)SDL_roundf(byX * surface->scale);
+    i32 moveY = (i32)SDL_roundf(byY * surface->scale);
+    SDL_Rect target = {0};
+
+    // the pixels land where the rectangle, moved, is still inside it; they come from there moved back, which is inside it too
+    if (!SDL_GetRectIntersection(&rect, &bounds, &rect))
+    {
+        return;
+    }
+
+    SDL_Rect moved = {rect.x + moveX, rect.y + moveY, rect.w, rect.h};
+
+    if (!SDL_GetRectIntersection(&moved, &rect, &target))
+    {
+        return;
+    }
+
+    // rows go against the move, so a row is read before a row moves over it
+    u8 *pixels = surface->pixels.data;
+    usz rowBytes = (usz)target.w * sizeof(u32);
+
+    for (i32 i = 0; i < target.h; i++)
+    {
+        i32 row = moveY > 0 ? target.y + target.h - 1 - i : target.y + i;
+        u8 *destination = pixels + (usz)row * (usz)surface->pitch + (usz)target.x * sizeof(u32);
+        const u8 *source = pixels + (usz)(row - moveY) * (usz)surface->pitch + (usz)(target.x - moveX) * sizeof(u32);
+        SDL_memmove(destination, source, rowBytes);
+    }
 }
 
 static void DrawLine(ECSSurface *surface, f32 startX, f32 startY, f32 endX, f32 endY, f32 thickness, ECSColor color)
@@ -434,23 +572,25 @@ static ECSColor DrawSample(const SDL_Surface *image, f32 imageX, f32 imageY)
     f32 down = imageY - (f32)top;
     f32 sums[4] = {0}; // blue, green and red, each multiplied by alpha, then alpha
 
-    for (i32 corner = 0; corner < 4; corner++)
+    for (u32 corner = 0; corner < 4; corner++)
     {
-        i32 column = SDL_clamp(left + (corner & 1), 0, image->w - 1);
-        i32 row = SDL_clamp(top + (corner >> 1), 0, image->h - 1);
-        f32 weight = ((corner & 1) ? across : 1.0f - across) * ((corner >> 1) ? down : 1.0f - down);
+        i32 right = (i32)(corner & 1u);
+        i32 below = (i32)(corner >> 1u);
+        i32 column = SDL_clamp(left + right, 0, image->w - 1);
+        i32 row = SDL_clamp(top + below, 0, image->h - 1);
+        f32 weight = (right != 0 ? across : 1.0f - across) * (below != 0 ? down : 1.0f - down);
         u32 pixel = ((const u32 *)((const u8 *)image->pixels + (usz)row * (usz)image->pitch))[column];
-        f32 alpha = (f32)(pixel >> 24) * weight;
+        f32 alpha = (f32)(pixel >> 24u) * weight;
 
         for (u32 channel = 0; channel < 3; channel++)
         {
-            sums[channel] += (f32)((pixel >> (channel * 8)) & 0xFF) * alpha;
+            sums[channel] += (f32)((pixel >> (channel * 8u)) & 0xFFu) * alpha;
         }
 
         sums[3] += alpha;
     }
 
-    ECSColor color = (u32)SDL_roundf(sums[3]) << 24;
+    ECSColor color = (u32)SDL_roundf(sums[3]) << 24u;
 
     for (u32 channel = 0; sums[3] > 0.0f && channel < 3; channel++)
     {
@@ -467,7 +607,7 @@ static ECSColor DrawMultiply(ECSColor color, ECSColor factor)
 
     for (u32 shift = 0; shift < 32; shift += 8)
     {
-        product |= (((color >> shift) & 0xFF) * ((factor >> shift) & 0xFF) / 255) << shift;
+        product |= (((color >> shift) & 0xFFu) * ((factor >> shift) & 0xFFu) / 255) << shift;
     }
 
     return product;
@@ -579,6 +719,15 @@ static void DrawSetImagePixels(void *imageHandle, SHUSlice pixels)
     {
         SDL_memcpy((u8 *)surface->pixels + (usz)row * (usz)surface->pitch, (const u8 *)pixels.data + (usz)row * (usz)surface->w * sizeof(u32), (usz)surface->w * sizeof(u32));
     }
+
+    // it goes round to 0 after the largest int, which no plugin reaches
+    image->version = image->version == SDL_MAX_SINT32 ? 0 : image->version + 1;
+}
+
+static i32 DrawImageVersion(void *imageHandle)
+{
+    const DrawImage *image = imageHandle;
+    return image->version;
 }
 
 static void DrawImageSize(void *imageHandle, i32 *retWidth, i32 *retHeight)
@@ -650,20 +799,13 @@ static void DrawDrawImage(ECSSurface *surface, void *imageHandle, f32 x, f32 y, 
 
 #pragma region Text
 
-/// @brief Finds the file of a font name: "ui" is the core's font, "mono" the setting draw.monoFont, or the font draw ships with when it is empty, and anything else a path. A relative path starts at the executable's folder.
+/// @brief Finds the file of a font name: "ui" is the core's font, "mono" the setting draw.monoFont, and anything else a path. A relative path starts at the executable's folder.
 /// @return The path, to free with SDL_free, or nullptr if out of memory.
 static char *DrawFontPath(const char *name)
 {
     const char *file = SDL_strcmp(name, "ui") == 0 ? ECSValue_GetString(ECSSetting_Get("ecs.font"), "") : SDL_strcmp(name, "mono") == 0 ? ECSValue_GetString(ECSSetting_Get("draw.monoFont"), "")
                                                                                                                                         : name;
-    bool shipped = SDL_strcmp(name, "mono") == 0 && file[0] == '\0';
     char *path = nullptr;
-
-    if (shipped)
-    {
-        return SDL_asprintf(&path, "%s%s", ECSPlugin_GetFolder(DRAW.plugin), DRAW_MONO_FONT) < 0 ? nullptr : path;
-    }
-
     return ECSPath_GetFull(&path, file) ? nullptr : path;
 }
 
@@ -848,6 +990,40 @@ static const char *DrawFontFile(void *fontHandle)
     return font->path;
 }
 
+// the words in the order that styledFont takes them, so a style read back is one that styledFont takes again
+static const char *DrawFontStyle(void *fontHandle)
+{
+    DrawFont *font = fontHandle;
+    static const struct
+    {
+        TTF_FontStyleFlags flag;
+        const char *word;
+    } WORDS[] = {{TTF_STYLE_BOLD, "bold"}, {TTF_STYLE_ITALIC, "italic"}, {TTF_STYLE_UNDERLINE, "underline"}, {TTF_STYLE_STRIKETHROUGH, "strike"}};
+    static const char *STYLES[16] = {0};
+    static char texts[16][32];
+    usz index = (usz)(font->style & 0xFU);
+
+    if (STYLES[index] == nullptr)
+    {
+        texts[index][0] = '\0';
+
+        for (usz i = 0; i < SDL_arraysize(WORDS); i++)
+        {
+            if ((font->style & WORDS[i].flag) != 0)
+            {
+                SDL_strlcat(texts[index], texts[index][0] == '\0' ? "" : " ", sizeof(texts[index]));
+                SDL_strlcat(texts[index], WORDS[i].word, sizeof(texts[index]));
+            }
+        }
+
+        STYLES[index] = texts[index];
+    }
+
+    return STYLES[index];
+}
+
+static void DrawMeasure(void *font, const char *text, f32 size, f32 scale, f32 *retWidth, f32 *retLineHeight);
+
 static f32 DrawText(ECSSurface *surface, void *font, const char *text, f32 x, f32 y, f32 size, ECSColor color)
 {
     if (text[0] == '\0' || surface->scale <= 0.0f)
@@ -863,26 +1039,39 @@ static f32 DrawText(ECSSurface *surface, void *font, const char *text, f32 x, f3
         return 0.0f;
     }
 
-    int width = 0;
     TTF_Text *drawn = TTF_CreateText(DRAW.engine, opened, text, 0);
 
     if (drawn != nullptr)
     {
-        TTF_SetTextColor(drawn, (Uint8)(color >> 16), (Uint8)(color >> 8), (Uint8)color, (Uint8)(color >> 24));
+        TTF_SetTextColor(drawn, (Uint8)(color >> 16u), (Uint8)(color >> 8u), (Uint8)color, (Uint8)(color >> 24u));
         TTF_DrawSurfaceText(drawn, (int)SDL_roundf(x * surface->scale), (int)SDL_roundf(y * surface->scale), target);
-        TTF_GetTextSize(drawn, &width, nullptr);
         TTF_DestroyText(drawn);
     }
 
     SDL_DestroySurface(target);
-    return (f32)width / surface->scale;
+
+    // the width is the one measure gives, so text drawn after it starts where it would in a line measured whole
+    f32 width = 0.0f;
+    f32 lineHeight = 0.0f;
+    DrawMeasure(font, text, size, surface->scale, &width, &lineHeight);
+    return width;
 }
 
 static void DrawMeasure(void *font, const char *text, f32 size, f32 scale, f32 *retWidth, f32 *retLineHeight)
 {
+    // SDL_ttf slants italic glyphs, which widens their ink and not where each starts the next, and it measures the ink;
+    // the same file upright gives the width the text takes, so its words measured one by one add up to the whole
+    DrawFont *measured = font;
+
+    if ((measured->style & TTF_STYLE_ITALIC) != 0)
+    {
+        DrawFont *upright = DrawFindOrAddStyledFont(measured->name, measured->style & ~(TTF_FontStyleFlags)TTF_STYLE_ITALIC);
+        measured = upright != nullptr ? upright : measured;
+    }
+
     // the text is measured at the size it is drawn at, as a font's glyphs do not grow evenly with its size
     scale = scale > 0.0f ? scale : 1.0f;
-    TTF_Font *opened = DrawFindOrOpenSize(font, size * scale);
+    TTF_Font *opened = DrawFindOrOpenSize(measured, size * scale);
     int width = 0;
 
     if (opened != nullptr)
@@ -1007,8 +1196,8 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     const ECSSettingDesc monoFont = {
         .name = "monoFont",
         .type = ECSSettingType_Path,
-        .description = "Monospace TrueType font, draw.font(\"mono\"); empty for the one draw ships with",
-        .defaultString = "",
+        .description = "Monospace TrueType font, draw.font(\"mono\"); a relative path starts at the executable's folder",
+        .defaultString = "resources/JetBrainsMono-Regular.ttf",
         .Changed = DrawFontsChanged,
     };
 
@@ -1035,6 +1224,15 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param width The rectangle's width, in layout units\n"
          "@param height The rectangle's height, in layout units\n"
          "@param color The colour, blended by its alpha"},
+        {"move", (ECSFunction)DrawMove, "void(handle<ecs.surface> surface, float x, float y, float width, float height, float byX, float byY)",
+         "Move the pixels of a rectangle by an offset, inside the rectangle, such as a view's that scrolled; the part that nothing moves into keeps its pixels\n"
+         "@param surface The panel's surface, as its Draw gives it; draw draws only into pixels surfaces\n"
+         "@param x The rectangle's left, in layout units\n"
+         "@param y The rectangle's top, in layout units\n"
+         "@param width The rectangle's width, in layout units\n"
+         "@param height The rectangle's height, in layout units\n"
+         "@param byX How far the pixels move right, in layout units, rounded to whole pixels\n"
+         "@param byY How far the pixels move down, in layout units, rounded to whole pixels"},
         {"outline", (ECSFunction)DrawOutline, "void(handle<ecs.surface> surface, float x, float y, float width, float height, float thickness, color color)",
          "Draw the edge of a rectangle\n"
          "@param surface The panel's surface, as its Draw gives it; draw draws only into pixels surfaces\n"
@@ -1104,6 +1302,10 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Replace an image's pixels, such as with a video's next frame\n"
          "@param image The image\n"
          "@param pixels ARGB8888 pixels in native byte order, not premultiplied, row after row, as many as the image has"},
+        {"imageVersion", (ECSFunction)DrawImageVersion, "int(handle<draw.image> image)",
+         "Give an image's version, which setImagePixels changes, so a plugin that keeps a copy of its pixels, such as a texture, knows when to copy them again\n"
+         "@param image The image\n"
+         "@return The version: 0 for a new image, and one more after each setImagePixels"},
         {"imageSize", (ECSFunction)DrawImageSize, "void(handle<draw.image> image, out int width, out int height)",
          "Give an image's size in pixels\n"
          "@param image The image\n"
@@ -1151,6 +1353,10 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param style Words separated by spaces: bold, italic, underline and strike, such as \"bold italic\"; empty for the font itself\n"
          "@param error Why there is no font, as memory ran out; nothing if there is one\n"
          "@return The font, the same handle for the same name and style"},
+        {"fontStyle", (ECSFunction)DrawFontStyle, "string(handle<draw.font> font)",
+         "Give the style of a font, as styledFont takes it, for plugins that draw text in other ways, such as gpu\n"
+         "@param font The font\n"
+         "@return Words separated by spaces, of bold, italic, underline and strike in that order; empty for the font itself"},
         {"fontFile", (ECSFunction)DrawFontFile, "string(handle<draw.font> font)",
          "Give the file a font is read from; a setting that names another file changes it\n"
          "@param font The font\n"
@@ -1199,6 +1405,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"image", "size", "imageSize"},
         {"image", "pixel", "imagePixel"},
         {"image", "pixels", "imagePixels"},
+        {"image", "version", "imageVersion"},
         {"image", "free", "freeImage"},
     };
 

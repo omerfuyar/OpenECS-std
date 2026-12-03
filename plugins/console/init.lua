@@ -1,68 +1,89 @@
 -- The console: a log of entries that other plugins add, each a box with its level's colour, its time and its text. An entry
 -- may name a file and a line, such as "components/coin.lua:12", and a click on it runs the command of the setting
 -- console.editor, which opens the file there in the user's code editor. An entry equal to the one before it stacks on it.
+-- Each entry has a source, such as what a tool's program prints or a plugin whose log line it is: the core's event ecs.logged
+-- brings every line of the log. Each panel's Show dropdown shows the entries from a level up, from the setting console.show at
+-- first, and its checkboxes some sources only. Its Sort dropdown orders them, from the setting console.sort at first: the newest first,
+-- the oldest first, by level or by source. A console that is not shown counts the entries it would show in a badge after its title.
 
 local ecs = require("ecs")
 local ui = require("ui")
 local process = require("process")
+local fs = require("fs")
 
 local STYLES = ui.styles()
 local LIMIT = 2000
-local LEVELS = { "info", "warn", "error" }
-local NAMES = { info = "Info", warn = "Warnings", error = "Errors" }
-local COLORS = { warn = "#e5c07b", error = "#e06c75" }
-
----@class console.Entry
----@field text string what was added, which may hold many lines
----@field level string info, warn or error
----@field time string when it was added last, as hours, minutes and seconds
----@field count integer how many times it was added in a row
----@field file string? the first file that it names
----@field line integer? the line of that file
----@field links console.Link[]? more links, which the plugin that added it gives
-
----A link of an entry's, after its place: a text, and what a click on it does.
----@class console.Link
----@field text string
----@field tooltip string?
----@field onClick fun()
+-- the levels that the Show dropdown offers, from the highest, each showing the entries of its level and the levels above
+local LEVELS = { "error", "warn", "info", "debug" }
+local NAMES = { "Error", "Warning", "Info", "Debug" }
+local RANKS = { error = 1, warn = 2, info = 3, debug = 4 }
+local COLORS = { debug = "textDim", warn = "warning", error = "error" }
+-- the orders that the Sort dropdown offers; the list keeps the edge where new entries come, so they show while it is there
+local SORTS = { "newest", "oldest", "level", "source" }
+local SORT_NAMES = { "Newest first", "Oldest first", "Level", "Source" }
+local SORT_RANKS = { newest = 1, oldest = 2, level = 3, source = 4 }
+-- the colour of a console's badge, by the worst level of the entries it counts; info's and debug's is the text colour
+local BADGE_COLORS = { warn = "warning", error = "error" }
+-- how much larger than the text an entry's count is, so an entry added many times stands out
+local COUNT_SIZE = 1.25
 
 local entries = {} ---@type console.Entry[]
+local added = 0 -- grows with each add, so a panel knows when its filtered entries are old
 local panels = {} ---@type table<ecs.Panel, table>
 local folder = "" -- the folder that the files that entries name are in
-
-ecs.setting.declare({
-  name = "clearOnRun",
-  type = "bool",
-  description = "Whether the console clears when the tool starts a run of its program, such as a game that plays",
-  default = true,
-})
-
+local DEFAULT_SOURCE = "output" -- the source of an entry whose adder names none
 ecs.setting.declare({
   name = "editor",
   type = "string",
   description = "The command that opens a file at a line in a code editor; {file} and {line} stand for them",
   default = "code --goto {file}:{line}",
 })
+ecs.setting.declare({
+  name = "show",
+  type = "choice",
+  description = "The level that a new console's Show dropdown shows the entries from, with the levels above it; a console keeps its own choice",
+  choices = NAMES,
+  default = "Warning",
+})
+
+ecs.setting.declare({
+  name = "sort",
+  type = "choice",
+  description = "The order that a new console's Sort dropdown shows the entries in; a console keeps its own choice",
+  choices = SORT_NAMES,
+  default = "Newest first",
+})
 
 local warned = false -- the user was told that the code editor did not start
 local add
 
 local function redraw()
-  for panel, state in pairs(panels) do
-    state.follow = true
+  for panel in pairs(panels) do
     panel:redraw()
+  end
+end
+
+-- the badge after a console's title: how many of the entries it shows came since it was last shown, in the colour of the worst of them
+local function showBadge(state)
+  state.panel:setBadge(state.unseen > 0 and tostring(state.unseen) or nil, state.unseen > 0 and BADGE_COLORS[state.worst] or nil)
+end
+
+-- counts an entry in the badge of each console that is not shown and would show it
+local function countUnseen(level, source)
+  for _, state in pairs(panels) do
+    if not state.visible and RANKS[level] <= RANKS[state.show] and not state.hiddenSources[source] then
+      state.worst = (state.unseen == 0 or RANKS[level] < RANKS[state.worst]) and level or state.worst
+      state.unseen += 1
+      showBadge(state)
+    end
   end
 end
 
 local isWindows = package.config:sub(1, 1) == "\\"
 
 local function isFile(path)
-  local file = io.open(path, "rb")
-  if file then
-    file:close()
-  end
-  return file ~= nil
+  local info = fs.info(path)
+  return info ~= nil and info.type == "file"
 end
 
 -- The path of a command's program: a path as it is, and a name in the folders of PATH. On Windows, a name may lack its ending,
@@ -128,13 +149,13 @@ local function openFile(file, line)
   local program = command[1] and resolve(command[1])
   if program then
     command[1] = program
-    if process.start(command, "") then
+    if process.start(command, "", {}) then
       return
     end
   end
   -- Without the code editor, the system opens the file with the program that it has for such files.
   local opener = isWindows and { "cmd", "/c", "start", "", file } or { "xdg-open", file }
-  local started, err = process.start(opener, "")
+  local started, err = process.start(opener, "", {})
   if not warned then
     warned = true
     add(("The code editor did not start: %s. The setting console.editor names its command."):format(tostring(command[1])), "warn")
@@ -144,24 +165,33 @@ local function openFile(file, line)
   end
 end
 
-function add(text, level, links)
+function add(text, level, links, source, time)
   text = tostring(text):gsub("\r?\n$", "")
   links = type(links) == "table" and #links > 0 and links or nil
-  level = level or "info"
-  local time = tostring(os.date("%H:%M:%S"))
+  level = RANKS[level] and level or "info"
+  source = source and source ~= "" and source or DEFAULT_SOURCE
+  time = time or tostring(os.date("%H:%M:%S"))
   local last = entries[#entries]
-  if last and last.text == text and last.level == level then
+  if last and last.text == text and last.level == level and last.source == source then
     last.count, last.time = last.count + 1, time
     last.links = links or last.links
   else
     local file, number = text:match("([%w_%-./\\]+%.%a+):(%d+)")
-    entries[#entries + 1] = { text = text, level = level, time = time, count = 1, file = file, line = tonumber(number), links = links }
+    entries[#entries + 1] = { text = text, level = level, source = source, time = time, count = 1, file = file, line = tonumber(number), links = links, serial = added + 1 }
   end
+  added += 1
+  countUnseen(level, source)
   while #entries > LIMIT do
     table.remove(entries, 1)
   end
   redraw()
 end
+
+-- every line of the log, which the core's setting ecs.log chooses, with its plugin as its source; the Show dropdown hides the
+-- lower levels
+ecs.event.subscribe("ecs.logged", function(_, line)
+  add(line.message, line.level, nil, line.plugin, (line.time:gsub("%.%d+$", "")))
+end)
 
 -- The links that the plugin that added an entry gave, in a row.
 local function linksOf(entry)
@@ -180,11 +210,12 @@ local function linksOf(entry)
 end
 
 -- An entry's box: its time, the place it names as a link, and its count, above its text, framed in its level's colour.
-local function entryBox(i, entry, chosen)
+local function entryBox(entry, chosen)
   local color = COLORS[entry.level]
-  return ui.column({ id = "entry" .. i, padding = 4, gap = 2, background = chosen and "selected" or "tabRow", border = color or "tabShown" }, {
+  return ui.column({ id = "entry" .. entry.serial, padding = 4, gap = 2, background = chosen and "selected" or "tabRow", border = color or "frame" }, {
     ui.row({ gap = 8 }, {
       ui.text(entry.time, { style = STYLES.note }),
+      ui.text(entry.source, { style = STYLES.note, tooltip = "Where it comes from" }),
       entry.file and ui.text({ { text = entry.file .. ":" .. (entry.line or 1), link = "open" } }, {
         style = STYLES.note, tooltip = "Open the file at the line in the code editor", onLink = function()
           openFile(entry.file, entry.line)
@@ -192,7 +223,9 @@ local function entryBox(i, entry, chosen)
       }) or false,
       linksOf(entry),
       ui.space(),
-      entry.count > 1 and ui.text("×" .. entry.count, { style = STYLES.note, tooltip = "Added this many times in a row" }) or false,
+      -- the count of an entry added again in a row, bold, larger, in its level's colour or the accent, so it stands out
+      entry.count > 1 and ui.text({ { text = "×" .. entry.count, bold = true, color = color or "accent" } },
+        { id = "count" .. entry.serial, size = (ecs.setting.get("ecs.fontSize") or 14) * COUNT_SIZE, tooltip = "Added this many times in a row" }) or false,
     }),
     ui.text(entry.text, { font = "mono", color = color, wrap = true }),
   })
@@ -212,25 +245,14 @@ local function copy(entry)
   ecs.clipboard.setText(entry.count > 1 and ("%s (×%d)"):format(entry.text, entry.count) or entry.text)
 end
 
--- A click on an entry chooses it, and a second click on it soon after, a double click, goes to what it is about.
-local function activate(state, entry)
-  if state.clicked == entry then
-    state.clicked = nil
-    goTo(entry)
-  else
-    state.clicked = entry
-    ecs.timer.start(0.4, false, function()
-      if state.clicked == entry then
-        state.clicked = nil
-      end
-    end)
-  end
-end
+-- each panel's state is an object of Console, whose functions are methods
+local Console = {}
+Console.__index = Console
 
 -- The menu of a right click on an entry, which the click chose.
-local function menu(state, entry, x, y)
-  state.chosen = entry
-  ui.menu(state.panel, x, y, {
+function Console:menu(entry)
+  self.chosen = entry
+  self.panel:openMenu({
     { label = "Go to", enabled = entry.file ~= nil or entry.links ~= nil, onClick = function()
       goTo(entry)
     end },
@@ -240,101 +262,219 @@ local function menu(state, entry, x, y)
   })
 end
 
+-- a new panel shows from the level of the setting console.show, and a restored one from its own
+function Console.create(panel, saved)
+  local state = setmetatable({ panel = panel, follow = true, show = "warn", sort = "newest", hiddenSources = {}, visible = false, unseen = 0 }, Console)
+  for i, name in ipairs(NAMES) do
+    if ecs.setting.get("console.show") == name then
+      state.show = LEVELS[i]
+    end
+  end
+  for i, name in ipairs(SORT_NAMES) do
+    if ecs.setting.get("console.sort") == name then
+      state.sort = SORTS[i]
+    end
+  end
+  if type(saved) == "table" and RANKS[saved.show] then
+    state.show = saved.show
+  end
+  if type(saved) == "table" and SORT_RANKS[saved.sort] then
+    state.sort = saved.sort
+  end
+  if type(saved) == "table" and type(saved.hiddenSources) == "table" then
+    state.hiddenSources = saved.hiddenSources
+  end
+  panels[panel] = state
+  return state
+end
+
+-- the entries that the panel's Show dropdown, checkboxes and search show in the order of its Sort, how many each level has, and the sources
+-- in order of their first entry, with how many each has of the level shown; they are kept until an entry is added, the entries are cleared, or the
+-- search, the level or a checkbox changes, as a draw that only a hover asks for filters the same entries
+function Console:filter()
+  local rank = RANKS[self.show]
+  local key = self.show .. "\0" .. self.sort .. "\0" .. (self.search or "")
+  for source in pairs(self.hiddenSources) do
+    key = key .. "\0" .. source
+  end
+  local kept = self.filtered
+
+  if kept and kept.entries == entries and kept.added == added and kept.key == key then
+    return kept
+  end
+
+  kept = { entries = entries, added = added, key = key, shown = {}, places = {}, bySerial = {}, counts = { debug = 0, info = 0, warn = 0, error = 0 }, sources = {}, bySource = {} }
+  local shown, counts, sources, bySource = kept.shown, kept.counts, kept.sources, kept.bySource
+
+  for _, entry in ipairs(entries) do
+    counts[entry.level] = (counts[entry.level] or 0) + entry.count
+    if not bySource[entry.source] then
+      sources[#sources + 1], bySource[entry.source] = entry.source, 0
+    end
+    -- a source counts the entries of the level shown and the levels above, as Show shows them
+    bySource[entry.source] += RANKS[entry.level] <= rank and entry.count or 0
+    if RANKS[entry.level] <= rank and not self.hiddenSources[entry.source] and ui.matches(self.search or "", entry.text) then
+      shown[#shown + 1] = entry
+    end
+  end
+
+  -- the Sort dropdown's order: by arrival, either way, or by level, the worst first, or by source, A to Z, each the newest first
+  local sort = self.sort
+  if sort ~= "oldest" then
+    table.sort(shown, function(a, b)
+      if sort == "level" and a.level ~= b.level then
+        return RANKS[a.level] < RANKS[b.level]
+      elseif sort == "source" and a.source ~= b.source then
+        return a.source < b.source
+      end
+      return a.serial > b.serial
+    end)
+  end
+  for place, entry in ipairs(shown) do
+    kept.places[entry], kept.bySerial[entry.serial] = place, entry
+  end
+
+  self.filtered = kept
+  return kept
+end
+
+function Console:draw(surface)
+  local filtered = self:filter()
+  local counts, shown = filtered.counts, filtered.shown
+  local items, selected = {}, self.chosen and filtered.places[self.chosen]
+  -- the entry being read stays in place as entries come before it: ui learns its place now, and a long console builds only the
+  -- entries in view, around it
+  local anchored = ui.anchored(self.panel, "entries")
+  local reading = anchored and filtered.bySerial[tonumber(anchored:match("^entry(%d+)$"))]
+  if reading then
+    ui.anchorMoved(self.panel, "entries", filtered.places[reading])
+  end
+  local first, last = ui.range(self.panel, "entries", #shown)
+  for index = first, last do
+    items[#items + 1] = entryBox(shown[index], shown[index] == self.chosen)
+  end
+  self.shown, self.built = #shown, #items
+  if #shown == 0 then
+    items[1] = ui.text(#entries == 0 and "Nothing was printed yet." or "The filters hide every entry.", { style = STYLES.note, selectable = false })
+  end
+  -- the search shows only the entries that hold each word typed
+  local header = {}
+  header[#header + 1] = ui.search(self.search or "", { width = 200, placeholder = "Search logs", onChange = function(text)
+    self.search = text ~= "" and text or nil
+  end })
+  header[#header + 1] = ui.space()
+  -- the Show dropdown shows the entries from a level up, and how many each choice shows
+  local choices, total = {}, 0
+  for i, level in ipairs(LEVELS) do
+    total += counts[level] or 0
+    choices[i] = ("%s (%d)"):format(NAMES[i], total)
+  end
+  header[#header + 1] = ui.text("Show", { style = STYLES.note })
+  header[#header + 1] = ui.dropdown(RANKS[self.show], choices, {
+    id = "show", width = 200, tooltip = "Show the entries of this level and the levels above it: Error shows errors, Warning warnings and errors, Info info too, and Debug every entry", onChange = function(choice)
+      self.show = LEVELS[choice]
+    end,
+  })
+  -- the Sort dropdown orders the entries; a change shows the edge where new ones come
+  header[#header + 1] = ui.text("Sort", { style = STYLES.note })
+  header[#header + 1] = ui.dropdown(SORT_RANKS[self.sort], SORT_NAMES, {
+    id = "sort", width = 130, tooltip = "The order of the entries: the newest first, the oldest first, the errors first, or by where they come from, each the newest first", onChange = function(choice)
+      self.sort, self.follow = SORTS[choice], true
+    end,
+  })
+  header[#header + 1] = ui.button("Clear", { id = "clear", tooltip = "Take out every entry", onClick = function()
+    entries = {}
+    redraw()
+  end })
+  -- a checkbox for each source shows its entries or hides them
+  local sources = { ui.text("Sources", { style = STYLES.note }) }
+  for _, source in ipairs(filtered.sources) do
+    sources[#sources + 1] = ui.toggle(not self.hiddenSources[source], {
+      id = "source:" .. source, look = "check", label = source, tooltip = "Show the entries from here",
+      onChange = function(on)
+        self.hiddenSources[source] = not on or nil
+      end,
+    })
+    -- its count, bold in the accent, so it stands out from the name
+    sources[#sources + 1] = ui.text({ { text = tostring(filtered.bySource[source]), bold = true, color = "accent" } }, { id = "count:" .. source })
+  end
+  if #filtered.sources == 0 then
+    sources[#sources + 1] = ui.text("none yet", { style = STYLES.note })
+  end
+  -- the search, the Show dropdown and Clear are a bar along the top, over the sources and the entries
+  ui.show(self.panel, surface, ui.column({}, {
+    ui.row({ style = STYLES.bar, gap = 8, align = "center", wrap = true }, header),
+    ui.row({ style = STYLES.bar, gap = 8, align = "center", wrap = true }, sources),
+    -- a click chooses an entry, a double click or Return goes to what it is about, as in every list (OpenECS-std DESIGN 5), and a right
+    -- click opens its menu
+    -- the list stays at the edge where new entries come while it is there, and elsewhere keeps the entry at its top in place
+    ui.list({ id = "entries", padding = 8, gap = 4, grow = 1, anchor = self.sort == "oldest" and "end" or "start", count = #shown, first = first, selected = selected, onSelect = function(index)
+      self.chosen = shown[index]
+    end, onOpen = function(index)
+      if shown[index] then
+        goTo(shown[index])
+      end
+    end, onMenu = function(index)
+      if index and shown[index] then
+        self:menu(shown[index])
+      end
+    end }, items),
+  }))
+  -- a new console, and a change of Sort, show that edge
+  if self.follow and #shown > 0 then
+    self.follow = false
+    ui.revealItem(self.panel, "entries", self.sort == "oldest" and #shown or 1)
+  end
+end
+
+function Console:event(event)
+  -- a console that shows clears its badge; one that is hidden counts the entries that come
+  if event.type == "shown" or event.type == "hidden" then
+    self.visible = event.type == "shown"
+    self.unseen = self.visible and 0 or self.unseen
+    showBadge(self)
+  end
+  ui.event(self.panel, event)
+end
+
+-- the level it shows from, its order, the sources it hides, how many entries show and are built, each source's count, the first ten
+-- entries' texts, and where the bar's dropdowns and Clear are, which a test reads
+function Console:saveState()
+  local filtered = self:filter()
+  local order, count = {}, nil
+  for i = 1, math.min(10, #filtered.shown) do
+    order[i] = filtered.shown[i].text
+    -- the first shown entry's count of repeats, for a test of its look
+    count = count or (filtered.shown[i].count > 1 and ui.rect(self.panel, "count" .. filtered.shown[i].serial)) or nil
+  end
+  return { show = self.show, sort = self.sort, hiddenSources = self.hiddenSources, shown = self.shown, built = self.built, chosen = self.chosen and self.chosen.text or nil,
+    sources = filtered.bySource, order = order, rects = { show = ui.rect(self.panel, "show"), sort = ui.rect(self.panel, "sort"), clear = ui.rect(self.panel, "clear"), count = count } }
+end
+
+function Console:destroy()
+  ui.forget(self.panel)
+  panels[self.panel] = nil
+end
+
 ecs.panel.registerType({
   name = "log",
   title = "Console",
-  create = function(panel, saved)
-    local state = { panel = panel, follow = true, hidden = {} }
-    if type(saved) == "table" and type(saved.hidden) == "table" then
-      state.hidden = saved.hidden
-    end
-    panels[panel] = state
-    return state
-  end,
-  draw = function(state, surface)
-    local counts = { info = 0, warn = 0, error = 0 }
-    local items, shown, selected = {}, {}, nil
-    for i, entry in ipairs(entries) do
-      counts[entry.level] = (counts[entry.level] or 0) + entry.count
-      if not state.hidden[entry.level] and ui.matches(state.search or "", entry.text) then
-        items[#items + 1] = entryBox(i, entry, entry == state.chosen)
-        shown[#items] = entry
-        selected = entry == state.chosen and #items or selected
-      end
-    end
-    state.shown = #items
-    if #items == 0 then
-      items[1] = ui.text(#entries == 0 and "Nothing was printed yet." or "The filters hide every entry.", { style = STYLES.note, selectable = false })
-    end
-    -- the levels' toggles filter the entries, and show how many each has
-    local header = {}
-    for _, level in ipairs(LEVELS) do
-      header[#header + 1] = ui.toggle(not state.hidden[level], {
-        id = "show:" .. level, label = ("%s %d"):format(NAMES[level], counts[level] or 0), tooltip = "Show the entries of this level",
-        onChange = function(on)
-          state.hidden[level] = not on or nil
-        end,
-      })
-    end
-    -- the search shows only the entries that hold each word typed
-    header[#header + 1] = ui.search(state.search or "", { width = 200, placeholder = "Search entries", onChange = function(text)
-      state.search = text ~= "" and text or nil
-    end })
-    header[#header + 1] = ui.space()
-    header[#header + 1] = ui.toggle(ecs.setting.get("console.clearOnRun") == true, {
-      id = "clearOnRun", label = "Clear on run", tooltip = "Clear the console when the tool starts a run, such as a game that plays",
-      onChange = function(on)
-        ecs.setting.set("console.clearOnRun", on)
-      end,
-    })
-    header[#header + 1] = ui.button("Clear", { id = "clear", tooltip = "Take out every entry", onClick = function()
-      entries = {}
-      redraw()
-    end })
-    ui.show(state.panel, surface, ui.column({ padding = 8, gap = 6 }, {
-      ui.row({ gap = 8, align = "center", wrap = true }, header),
-      -- a click chooses an entry, a double click goes to what it is about, and a right click opens its menu
-      ui.list({ id = "entries", gap = 4, grow = 1, selected = selected, onSelect = function(index)
-        state.chosen = shown[index]
-      end, onActivate = function(index)
-        activate(state, shown[index])
-      end, onMenu = function(index, x, y)
-        if index and shown[index] then
-          menu(state, shown[index], x, y)
-        end
-      end }, items),
-    }))
-    if state.follow and #items > 0 and items[#items].id then
-      state.follow = false
-      ui.reveal(state.panel, "entries", items[#items].id)
-    end
-  end,
-  event = function(state, event)
-    ui.event(state.panel, event)
-  end,
-  -- the levels it hides, and how many entries show, which a test reads
-  saveState = function(state)
-    return { hidden = state.hidden, shown = state.shown, chosen = state.chosen and state.chosen.text or nil }
-  end,
-  destroy = function(state)
-    ui.forget(state.panel)
-    panels[state.panel] = nil
-  end,
+  create = Console.create,
+  draw = Console.draw,
+  event = Console.event,
+  saveState = Console.saveState,
+  destroy = Console.destroy,
 })
 
 ecs.service.register({
-  add = { sig = "void(string text, string level, value links)", doc = "Add an entry to the console, which stacks on the last one when it is equal\n@param text The entry's text, which may hold many lines\n@param level info, warn or error\n@param links Lua only, or nil: more links after the place it names, each a table of its text, tooltip and onClick (console.Link)", fn = add },
+  add = { sig = "void(string text, string level, value<console.Link[]?> links, string source)", doc = "Add an entry to the console, which stacks on the last one when it is equal, from the same source\n@param text The entry's text, which may hold many lines\n@param level debug, info, warn or error; info when it is none of them\n@param links Lua only, or nil: more links after the place it names, each a table of its text, tooltip and onClick (console.Link)\n@param source Where it comes from, such as \"game\", which the console's checkboxes show or hide; \"output\" when empty or nil", fn = function(text, level, links, source)
+    add(text, level, links, source)
+  end },
   clear = { sig = "void()", doc = "Clear the console", fn = function()
     entries = {}
     redraw()
   end },
-  run = { sig = "void()", doc = "Say that the tool starts a run of its program, such as a game that plays: the console clears when the setting console.clearOnRun is on", fn = function()
-    if ecs.setting.get("console.clearOnRun") == true then
-      entries = {}
-      redraw()
-    end
-  end },
-  entries = { sig = "value()", doc = "The console's entries\n@return The entries, each a table of its text, level, time, count, and the file and line it names (console.Entry)", fn = function()
+  entries = { sig = "value<console.Entry[]>()", doc = "The console's entries\n@return The entries, each a table of its text, level, time, count, and the file and line it names (console.Entry)", fn = function()
     return entries
   end },
   setFolder = { sig = "void(string folder)", doc = "Say which folder the files that the entries name are in\n@param folder The folder's path, ending with a slash", fn = function(path)
@@ -348,6 +488,15 @@ ecs.service.register({
     end
   end },
 })
+
+-- a badge in a colour of the theme takes the theme's new colour
+ecs.event.subscribe("ecs.settingChanged", function(_, changed)
+  if changed.name:match("^ecs%.color") then
+    for _, state in pairs(panels) do
+      showBadge(state)
+    end
+  end
+end)
 
 -- the console's default key; presets and the user's settings can change it
 ecs.key.bind("console.log", "Ctrl+C", "console.copy")
