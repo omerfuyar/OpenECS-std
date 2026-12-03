@@ -5814,6 +5814,10 @@ function board.paintWire(surface, x1, y1, out1, x2, y2, out2, color)
   local reach = math.max(math.abs(x2 - x1) / 2, 2 * size.checkSize)
   local cx1, cx2 = x1 + (out1 and reach or -reach), x2 + (out2 and reach or -reach)
   local points, indices = ffi.new("float[?]", (steps + 1) * 4), ffi.new("uint32_t[?]", steps * 6)
+  -- half its width: 1, and never below what keeps it 1.5 pixels wide when the board is zoomed out, else a nearly level wire's thin
+  -- strip misses the pixels' middles along part of its length, and breaks
+  local zoom = board.view and board.view.zoom or 1
+  local half = math.max(1, 0.75 / zoom)
 
   -- a point of the curve, from 0 to 1
   local function at(t)
@@ -5829,10 +5833,10 @@ function board.paintWire(surface, x1, y1, out1, x2, y2, out2, color)
     local afterX, afterY = at(math.min(steps, i + 1) / steps)
     local dx, dy = afterX - beforeX, afterY - beforeY
     local length = math.sqrt(dx * dx + dy * dy)
-    local nx, ny = 0, 1
+    local nx, ny = 0, half
 
     if length > 0 then
-      nx, ny = -dy / length, dx / length
+      nx, ny = -dy / length * half, dx / length * half
     end
 
     points[i * 4], points[i * 4 + 1], points[i * 4 + 2], points[i * 4 + 3] = x + nx, y + ny, x - nx, y - ny
