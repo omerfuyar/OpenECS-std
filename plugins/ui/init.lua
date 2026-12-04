@@ -85,7 +85,7 @@ local styles = {
 local TOOLTIP_DELAY, TOOLTIP_TIME = 0.5, 5
 
 -- the elements that take the pointer
-local INTERACTIVE = { button = true, toggle = true, selector = true, dropdown = true, slider = true, field = true, key = true, color = true, pin = true }
+local INTERACTIVE = { button = true, toggle = true, selector = true, dropdown = true, slider = true, field = true, key = true, color = true, pin = true, curve = true }
 
 -- the elements that take typing while they have the keys
 local TAKES_TYPING = { field = true, key = true }
@@ -1546,13 +1546,29 @@ local function formatNumber(number)
   return ("%.14g"):format(number)
 end
 
+-- a number as a number field shows it while it is not typed in: with digits, at most that many after the point, without the zeros at the
+-- end, so 120.0004 shows 120 with 3; typing in it shows the whole number, as formatNumber gives it
+function inside.numberText(node, number)
+  if not node.digits then
+    return formatNumber(number)
+  end
+
+  local text = ("%." .. node.digits .. "f"):format(number)
+
+  if node.digits > 0 then
+    text = text:gsub("0+$", ""):gsub("%.$", "")
+  end
+
+  return text == "-0" and "0" or text
+end
+
 -- element constructors -------------------------------------------------------
 
 -- every prop an element may have; one that is not here is a mistake, such as onchange for onChange
 local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step valid open up alpha secret disabled placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
+  .. "sort ascending vertical wrap label look min max step digits smooth valid open up alpha secret disabled placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
   .. "anchor x y side shape wires grid minZoom maxZoom onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag "
   .. "onMove"):gmatch("%S+") do
   PROPS[name] = true
@@ -2204,6 +2220,18 @@ function elements.slider(value, props)
   return node
 end
 
+-- a curve: points, each { x = , y = }, from x 0 at its left to 1 at its right, and y from min at its bottom to max at its top, 0 and 1 if
+-- missing; smooth draws it smooth through its points, else straight between them. A press on a point drags it, and on the empty part adds a
+-- point there and drags it; a double click on a point, or Delete after a press on it, takes it away. The first and the last points stay at x
+-- 0 and 1. onChange gets the points at each change, with true second while a drag gives them, and onSubmit those that an edit ends on
+function elements.curve(points, props)
+  local node = element("curve", props)
+  ecs.check(node.id, "A curve needs an id, which keeps its drag.")
+  node.min, node.max = node.min or 0, node.max or 1
+  node.points = inside.curvePoints(points, node)
+  return node
+end
+
 -- one of a few choices, side by side, or of a list of them in a popup
 -- selected is the chosen one's number, from 1, and onChange gets the number of the one the user chooses, when it is another
 local function choiceElement(elementType, selected, choices, props)
@@ -2293,6 +2321,8 @@ function elements.number(value, props)
   local node = elements.field("", props)
   local onChange, onSubmit = node.onChange, node.onSubmit
   node.isNumber = true
+  ecs.check(node.digits == nil or (type(node.digits) == "number" and node.digits >= 0 and node.digits <= 14 and node.digits % 1 == 0),
+    "A number's digits are a whole number from 0 to 14.")
   node.value = snapNumber(node, tonumber(value) or 0)
   node.text = formatNumber(node.value)
 
@@ -2443,7 +2473,7 @@ end
 local CONTAINERS = { column = true, row = true, scroll = true, block = true }
 
 -- elements that take the whole width of a column when nothing says otherwise
-local WIDE = { field = true, key = true, dropdown = true, selector = true, slider = true, separator = true, graph = true }
+local WIDE = { field = true, key = true, dropdown = true, selector = true, slider = true, separator = true, graph = true, curve = true }
 
 -- the axis of a container: true for a row
 local function horizontal(node)
@@ -2784,6 +2814,8 @@ function measure(node, state, room)
     end
   elseif node.type == "slider" then
     width, height = size.fieldWidth, math.max(size.checkSize, line)
+  elseif node.type == "curve" then
+    width, height = size.fieldWidth, inside.CURVE.height
   elseif TAKES_TYPING[node.type] then
     width, height = size.fieldWidth, boxed
   elseif node.type == "image" then
@@ -3225,12 +3257,15 @@ function inside.typed()
   else
     -- a dragged number shows the number the drag gives, before the panel has taken it
     local drag = state.numberDrag
-    local shown = drag and drag.id == node.id and drag.shown and formatNumber(drag.shown) or node.text
+    local shown = drag and drag.id == node.id and drag.shown and inside.numberText(node, drag.shown) or node.isNumber and inside.numberText(node, node.value) or node.text
     -- an empty field shows its placeholder, dimmed, until it is typed in
     if shown == "" and node.placeholder then
       draw.text(surface, font, ellipsize(font, tostring(node.placeholder), textSize, room), box.x + size.paddingX, textY, textSize, "textDim")
     else
-      draw.text(surface, font, ellipsize(font, inside.shown(node, shown), textSize, room), box.x + size.paddingX, textY, textSize, node.color or "text")
+      -- with align "end", the text that is not typed in stands at the field's right
+      local text = ellipsize(font, inside.shown(node, shown), textSize, room)
+      local x = node.align == "end" and box.x + box.width - size.paddingX - measureText(font, text, textSize) or box.x + size.paddingX
+      draw.text(surface, font, text, x, textY, textSize, node.color or "text")
     end
   end
 end
@@ -3684,6 +3719,8 @@ function paint(node, surface, state)
     paintSelector(node, surface, state, hover)
   elseif node.type == "toggle" then
     paintToggle(node, surface, hover)
+  elseif node.type == "curve" then
+    inside.paintCurve(node, surface, state, hover)
   elseif node.type == "slider" then
     local radius = size.checkSize / 2
     local centerY = box.y + box.height / 2
@@ -4191,6 +4228,21 @@ local function readColor(text)
   return tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16), #hex == 8 and tonumber(hex:sub(7, 8), 16) or 255
 end
 
+-- a colour typed in the picker as "#RRGGBB", with alpha "#RRGGBBAA", or "#RGB", with or without "#", as readColor reads it, or nil
+function inside.typedColor(typed, withAlpha)
+  local hex = tostring(typed):gsub("%s", ""):gsub("^#", "")
+
+  if hex:match("^%x%x%x$") then
+    hex = hex:gsub("%x", "%0%0")
+  end
+
+  if hex:match("^%x%x%x%x%x%x$") or (withAlpha and hex:match("^%x%x%x%x%x%x%x%x$")) then
+    return "#" .. hex:upper()
+  end
+
+  return nil
+end
+
 -- red, green and blue from 0 to 1 of a hue, a saturation and a value, each from 0 to 1
 local function hsvToRgb(hue, saturation, value)
   local sector = (hue % 1) * 6
@@ -4280,7 +4332,7 @@ local function pickerImages(hue, saturation, value, alpha, scale)
 end
 
 -- opens a colour element's picker below it, in a popup of ui's elements (ui.popup): a square of saturation and value, a hue bar beside it,
--- an alpha bar below it with alpha = true, each an image element, and the colour's text; a press and a drag change the colour, which the
+-- an alpha bar below it with alpha = true, each an image element, and a field of the colour's text, which takes a typed colour at Return; a press and a drag change the colour, which the
 -- popup shows, and the colour a press ends on goes to onChange. The arrows move saturation and value, and with Shift, Up and Down the hue and
 -- Left and Right the alpha; each goes to onChange. Return closes it
 local function openColorPicker(panel, state, node)
@@ -4295,12 +4347,14 @@ local function openColorPicker(panel, state, node)
   local width = PICKER.square + PICKER.gap + PICKER.bar + 2 * PICKER.gap
   local textSize = node.size or fontSize()
   local line = lineHeight(fontOf(node), textSize)
-  local height = PICKER.square + 3 * PICKER.gap + line + (node.alpha and PICKER.bar + PICKER.gap or 0)
+  local height = PICKER.square + 3 * PICKER.gap + line + 2 * size.paddingY + (node.alpha and PICKER.bar + PICKER.gap or 0)
   local box, scale = node.layout, state.scale
   -- the pictures, and what they were made for, so they are made again only when the colour or the scale changes
   local pictures, madeFor = {}, nil
   local dragging
   local popup
+  -- whether the hex field's typed text is a colour, which its outline shows
+  local typedValid = true
 
   local function text()
     local r, g, b = hsvToRgb(hue, saturation, value)
@@ -4385,8 +4439,26 @@ local function openColorPicker(panel, state, node)
       return elements.column({ padding = PICKER.gap, gap = PICKER.gap, grow = 1 }, {
         elements.row({ gap = PICKER.gap }, { square, hues }),
         alphas,
-        -- the colour's text, as onChange will get it
-        elements.text(text(), { size = node.size, font = node.font }),
+        -- the colour's text, as onChange will get it, which takes a typed colour too: #RRGGBB, #RRGGBBAA or #RGB, with or without #
+        elements.field(text(), { id = "hex", stretch = true, size = node.size, font = node.font, valid = typedValid,
+          tooltip = "The colour as #RRGGBB" .. (node.alpha and " or #RRGGBBAA" or "") .. "; Return takes a typed one",
+          onChange = function(typed)
+            typedValid = inside.typedColor(typed, node.alpha) ~= nil
+          end,
+          onSubmit = function(typed)
+            local r, g, b, a = readColor(inside.typedColor(typed, node.alpha))
+
+            if not r then
+              return false
+            end
+
+            hue, saturation, value = rgbToHsv(r / 255, g / 255, b / 255)
+            alpha = node.alpha and a or 255
+            typedValid = true
+            change()
+            popup:redraw()
+            panel:redraw()
+          end }),
       })
     end,
     event = function(event)
@@ -4893,6 +4965,8 @@ local function handleKeyDown(panel, state, event)
     nudgeSelector(node, event.key == "Right")
   elseif node and node.type == "slider" and leftOrRight then
     nudgeSlider(node, event.key == "Right")
+  elseif node and node.type == "curve" and (event.key == "Delete" or event.key == "Backspace") and state.curveChosen and state.curveChosen.id == node.id then
+    inside.curveRemove(state, node, state.curveChosen.index)
   elseif node and enter and node.type ~= "selector" and node.type ~= "slider" and node.type ~= "scroll" then
     activate(panel, state, node, node.type ~= "text" and node.layout.x or nil)
   elseif list and (event.key == "Up" or event.key == "Down") then
@@ -4914,6 +4988,249 @@ local function slide(state, node, x)
     state.slid, node.value = value, value
     call(node.onChange, value, true)
   end
+end
+
+-- a curve's height, when it has none of its own, the room around its points, and how near a press finds a point, in layout units
+inside.CURVE = { height = 80, inset = 5, reach = 7, steps = 64 }
+
+-- a curve's points, copied, each kept from min to max, in the order of their x from 0 to 1, with the first at 0 and the last at 1; a straight
+-- line from min to max when there are fewer than two
+function inside.curvePoints(points, node)
+  local copied = {}
+
+  for _, point in ipairs(type(points) == "table" and points or {}) do
+    if type(point) == "table" and type(point.x) == "number" and type(point.y) == "number" then
+      copied[#copied + 1] = { x = clamp(point.x, 0, 1), y = clamp(point.y, node.min, node.max) }
+    end
+  end
+
+  if #copied < 2 then
+    return { { x = 0, y = node.min }, { x = 1, y = node.max } }
+  end
+
+  table.sort(copied, function(a, b)
+    return a.x < b.x
+  end)
+  copied[1].x, copied[#copied].x = 0, 1
+  return copied
+end
+
+-- a curve's y at an x: straight between its points, or with smooth a cubic through them that never goes past them, Fritsch and Carlson's
+-- monotone cubic with the harmonic mean of the slopes beside each point, as a program that reads the curve computes it
+function inside.curveAt(points, x, smooth)
+  local count = #points
+
+  if count == 0 then
+    return 0
+  elseif x <= points[1].x then
+    return points[1].y
+  elseif x >= points[count].x then
+    return points[count].y
+  end
+
+  local i = 1
+
+  while points[i + 1].x < x do
+    i = i + 1
+  end
+
+  local a, b = points[i], points[i + 1]
+  local width = b.x - a.x
+
+  if width <= 0 then
+    return b.y
+  end
+
+  local t = (x - a.x) / width
+
+  if not smooth then
+    return a.y + (b.y - a.y) * t
+  end
+
+  -- the slope at a point: the harmonic mean of the slopes beside it, 0 where they differ in sign, and the one beside an end
+  local function slope(k)
+    local before = k > 1 and (points[k].y - points[k - 1].y) / math.max(points[k].x - points[k - 1].x, 1e-9) or nil
+    local after = k < count and (points[k + 1].y - points[k].y) / math.max(points[k + 1].x - points[k].x, 1e-9) or nil
+
+    if not before or not after then
+      return before or after or 0
+    end
+
+    return before * after > 0 and 2 * before * after / (before + after) or 0
+  end
+
+  local t2, t3 = t * t, t * t * t
+  return (2 * t3 - 3 * t2 + 1) * a.y + (t3 - 2 * t2 + t) * width * slope(i) + (-2 * t3 + 3 * t2) * b.y + (t3 - t2) * width * slope(i + 1)
+end
+
+-- where a curve's point is in its box, and the point at a place in it
+function inside.curvePlace(node, point)
+  local box, inset = node.layout, inside.CURVE.inset
+  local span = node.max - node.min
+  return box.x + inset + point.x * (box.width - 2 * inset), box.y + inset + (1 - (span > 0 and (point.y - node.min) / span or 0)) * (box.height - 2 * inset)
+end
+
+function inside.curvePoint(node, x, y)
+  local box, inset = node.layout, inside.CURVE.inset
+  local across, up = clamp((x - box.x - inset) / math.max(box.width - 2 * inset, 1), 0, 1), clamp(1 - (y - box.y - inset) / math.max(box.height - 2 * inset, 1), 0, 1)
+  return { x = across, y = node.min + up * (node.max - node.min) }
+end
+
+-- the points that a curve shows: those of its drag, while it is dragged
+function inside.curveShown(node, state)
+  local drag = state.curveDrag
+  return drag and drag.id == node.id and drag.points or node.points
+end
+
+-- the field, its quarters, the curve as a strip of triangles, as a board's wire, and its points, the one last pressed in the accent colour
+function inside.paintCurve(node, surface, state, hover)
+  local box = node.layout
+  local points = inside.curveShown(node, state)
+  draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, "field")
+
+  for i = 1, 3 do
+    local x, y = inside.curvePlace(node, { x = i / 4, y = node.min + i / 4 * (node.max - node.min) })
+    draw.fill(surface, x, box.y + 1, 1, box.height - 2, "frame")
+    draw.fill(surface, box.x + 1, y, box.width - 2, 1, "frame")
+  end
+
+  local steps = inside.CURVE.steps
+  local strip, indices = ffi.new("float[?]", (steps + 1) * 4), ffi.new("uint32_t[?]", steps * 6)
+
+  for i = 0, steps do
+    local x, y = inside.curvePlace(node, { x = i / steps, y = inside.curveAt(points, i / steps, node.smooth) })
+    strip[i * 4], strip[i * 4 + 1], strip[i * 4 + 2], strip[i * 4 + 3] = x, y - 0.75, x, y + 0.75
+
+    if i > 0 then
+      local first, place = (i - 1) * 2, (i - 1) * 6
+      indices[place], indices[place + 1], indices[place + 2] = first, first + 1, first + 2
+      indices[place + 3], indices[place + 4], indices[place + 5] = first + 1, first + 3, first + 2
+    end
+  end
+
+  draw.triangles(surface, strip, indices, "accent")
+  local chosen = state.curveChosen
+
+  for index, point in ipairs(points) do
+    local x, y = inside.curvePlace(node, point)
+    local picked = chosen and chosen.id == node.id and chosen.index == index
+    draw.circle(surface, x, y, 3.5, 0, picked and "accent" or "text")
+  end
+
+  draw.roundedOutline(surface, box.x, box.y, box.width, box.height, size.radius, 1, (hover or state.curveDrag) and "accent" or "frame")
+end
+
+-- gives a curve's points to onChange, with whether a drag gave them, and to onSubmit when the edit ends
+function inside.curveGive(node, points, dragging, ends)
+  call(node.onChange, inside.curvePoints(points, node), dragging)
+
+  if ends then
+    call(node.onSubmit, inside.curvePoints(points, node))
+  end
+end
+
+-- a press on a curve: on a point it drags it, or with a double click takes it away; on the empty part it adds a point and drags it
+function inside.curvePress(state, node, x, y, clicks)
+  local points = inside.curvePoints(node.points, node)
+  local nearest, distance = nil, inside.CURVE.reach
+
+  for index, point in ipairs(points) do
+    local px, py = inside.curvePlace(node, point)
+    local away = math.sqrt((px - x) ^ 2 + (py - y) ^ 2)
+
+    if away <= distance then
+      nearest, distance = index, away
+    end
+  end
+
+  if nearest and clicks >= 2 then
+    inside.curveRemove(state, node, nearest)
+    return
+  end
+
+  local start = inside.curvePoints(node.points, node)
+
+  if not nearest then
+    local added = inside.curvePoint(node, x, y)
+    nearest = #points
+
+    for index = 2, #points do
+      if added.x < points[index].x then
+        nearest = index
+        break
+      end
+    end
+
+    table.insert(points, nearest, added)
+    inside.curveGive(node, points, true, false)
+  end
+
+  state.curveDrag = { id = node.id, index = nearest, start = start, points = points, moved = start ~= nil and #start ~= #points }
+  state.curveChosen = { id = node.id, index = nearest }
+end
+
+-- a drag of a curve's point: the first and the last stay at x 0 and 1, and the others between their neighbours
+function inside.curveMove(state, node, x, y)
+  local drag = state.curveDrag
+  local points, index = drag.points, drag.index
+  local moved = inside.curvePoint(node, x, y)
+
+  if index == 1 or index == #points then
+    moved.x = index == 1 and 0 or 1
+  else
+    moved.x = clamp(moved.x, points[index - 1].x + 0.001, points[index + 1].x - 0.001)
+  end
+
+  points[index], drag.moved = moved, true
+  inside.curveGive(node, points, true, false)
+end
+
+-- takes a point away from a curve, but its first and its last, as one edit
+function inside.curveRemove(state, node, index)
+  local points = inside.curvePoints(node.points, node)
+
+  if index <= 1 or index >= #points then
+    return false
+  end
+
+  table.remove(points, index)
+  state.curveChosen = nil
+  inside.curveGive(node, points, false, true)
+  return true
+end
+
+-- Escape while a number or a slider is dragged ends the drag and puts the value back: onSubmit gets the value the press started from, so a
+-- panel that showed the drag's values shows the old one again; the release then gives nothing. Whether a drag was cancelled
+function inside.cancelDrag(panel, state)
+  local drag, sliding, curveDrag = state.numberDrag, state.sliding, state.curveDrag
+  local dragged = drag and findById(state.root, drag.id)
+  local slid = sliding and findById(state.root, sliding)
+  local curve = curveDrag and findById(state.root, curveDrag.id)
+  state.curveDrag = nil
+
+  if curve then
+    state.pressed = nil
+    inside.curveGive(curve, curveDrag.start, false, true)
+    panel:redraw()
+    return true
+  end
+
+  if not (dragged or slid) then
+    return false
+  end
+
+  state.pressed, state.numberDrag, state.sliding, state.slid = nil, nil, nil, nil
+
+  if dragged and drag.moved then
+    dragged.onSubmit(formatNumber(drag.value))
+  elseif slid and slid.type == "slider" then
+    slid.value = state.slideStart or slid.value
+    call(slid.onSubmit, slid.value)
+  end
+
+  state.slideStart = nil
+  panel:redraw()
+  return true
 end
 
 -- the inspector: whether ui outlines every element of every panel and names the one under the pointer, for the person who builds a panel
@@ -5192,6 +5509,18 @@ local function handlePointerMove(panel, state, x, y, shift)
     return true
   end
 
+  -- a curve's point follows the pointer
+  if state.curveDrag then
+    local node = findById(root, state.curveDrag.id)
+
+    if node then
+      inside.curveMove(state, node, board.into(node, x, y))
+      panel:redraw()
+    end
+
+    return true
+  end
+
   local drag = state.numberDrag
 
   if drag then
@@ -5388,8 +5717,11 @@ local function handlePointerDown(panel, state, event, x, y)
   elseif node and node.type == "key" then
     startEditing(panel, state, node)
   elseif node and node.type == "slider" then
-    state.sliding, state.slid = node.id, nil
+    state.sliding, state.slid, state.slideStart = node.id, nil, node.value
     slide(state, node, (board.into(node, x, y)))
+  elseif node and node.type == "curve" then
+    local curveX, curveY = board.into(node, x, y)
+    inside.curvePress(state, node, curveX, curveY, state.pressClicks or 1)
   end
 
   if node or item then
@@ -5413,6 +5745,14 @@ local function handlePointerUp(panel, state, x, y)
   local pressed = state.pressed
   local drag = state.numberDrag
   local slid = state.sliding and findById(state.root, state.sliding)
+  -- a curve's drag gives the points that it ends on to onSubmit
+  local curveDrag = state.curveDrag
+  local curve = curveDrag and findById(state.root, curveDrag.id)
+  state.curveDrag = nil
+
+  if curve and curveDrag.moved then
+    inside.curveGive(curve, curveDrag.points, false, true)
+  end
   state.pressed, state.dragging, state.sliding, state.selecting, state.numberDrag, state.itemDrag = nil, nil, nil, nil, nil, nil
   local node = find(state.root, x, y, interactive)
 
@@ -5433,7 +5773,7 @@ local function handlePointerUp(panel, state, x, y)
     state.cursorPosition = positionAt(dragged, state.typed, textStart(dragged, state), drag.x)
   end
 
-  if pressed and node and node.id == pressed.id and node.type == pressed.type and not TAKES_TYPING[node.type] and node.type ~= "slider" then
+  if pressed and node and node.id == pressed.id and node.type == pressed.type and not TAKES_TYPING[node.type] and node.type ~= "slider" and node.type ~= "curve" then
     activate(panel, state, node, x, y, state.pressClicks)
 
     if state.pressModified then
@@ -6173,6 +6513,10 @@ local function handleEvent(panel, event)
       panel:redraw()
       return true
     end
+  end
+
+  if event.type == "keyDown" and event.key == "Escape" and inside.cancelDrag(panel, state) then
+    return true
   end
 
   -- Tab leaves a field too
@@ -6947,6 +7291,7 @@ local CALLBACKS = {
   board = { "onSelect", "onMove" },
   section = { "onChange" },
   color = { "onChange" },
+  curve = { "onChange", "onSubmit" },
 }
 
 -- the callbacks that an element keeps only when its props have them as true, since they change how it behaves: a clicked column or row is
@@ -6971,7 +7316,7 @@ local TAKES = {
 local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step valid alpha secret disabled placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
+  .. "sort ascending vertical wrap label look min max step digits smooth valid alpha secret disabled placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
   .. "side shape grid minZoom maxZoom onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
 end
@@ -7492,6 +7837,15 @@ ecs.service.register({
         .. "@param props The slider's properties (ui.SliderProps); min and max are 0 and 1 if missing\n"
         .. "@return The slider",
     fn = elements.slider,
+  },
+  curve = {
+    sig = "value<ui.Element>(value<ui.CurvePoint[]> points, value<ui.CurveProps> props)",
+    doc = "A curve through points from x 0 to 1, y from min to max, which a press on a point drags, a press on the empty part adds a point to, and a double click "
+        .. "or Delete takes a point from; onChange gets the points at each change, with true second during a drag, and onSubmit those an edit ends on\n"
+        .. "@param points Its points, each { x = , y = }; a straight line from min to max with fewer than two\n"
+        .. "@param props The curve's properties (ui.CurveProps); it needs an id, and min and max are 0 and 1 if missing\n"
+        .. "@return The curve",
+    fn = elements.curve,
   },
   selector = {
     sig = "value<ui.Element>(int selected, value<ui.Text[]?> choices, value<ui.ChoiceProps?> props)",
