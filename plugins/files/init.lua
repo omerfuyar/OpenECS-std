@@ -334,18 +334,19 @@ function Files:ask(asking)
   self.panel:redraw()
 end
 
--- the menu of a right click: about the file or folder under it, id, or beside the files about the folder; New makes a file in the
--- folder into, which ends with a slash or is empty for the top
+-- the menu of a right click: about the file or folder under it, id, or beside the files about the folder; New's submenu makes a folder, a
+-- file of each of the tool's kinds, or a file, in the folder into, which ends with a slash or is empty for the top
 menu = function(state, id, into)
-  local entries = {
-    { label = "New folder", onClick = function() state:ask({ kind = "folder", folder = into, label = "New folder", text = "" }) end },
+  local made = {
+    { label = "Folder", onClick = function() state:ask({ kind = "folder", folder = into, label = "New folder", text = "" }) end },
   }
   for i, kind in ipairs(handlers.kinds or {}) do
-    entries[#entries + 1] = { label = "New " .. kind.label:lower(), onClick = function()
+    made[#made + 1] = { label = kind.label, onClick = function()
       state:ask({ kind = i, folder = into, label = "New " .. kind.label:lower(), text = "" })
     end }
   end
-  entries[#entries + 1] = { label = "New file", onClick = function() state:ask({ kind = "file", folder = into, label = "New file", text = "" }) end }
+  made[#made + 1] = { label = "File", onClick = function() state:ask({ kind = "file", folder = into, label = "New file", text = "" }) end }
+  local entries = { { label = "New", entries = made } }
   if id then
     local isDir = isFolder(id)
     entries[#entries + 1] = { line = true }
