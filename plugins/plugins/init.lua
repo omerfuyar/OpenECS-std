@@ -14,10 +14,14 @@ local STATE_VERSION = 2
 
 local lists = {} -- every open list's state, by its panel handle
 
+---A plugin as the list shows it: OpenECS's information, and the enabled plugins that depend on it.
+---@class plugins.Entry: ecs.PluginInfo
+---@field neededBy string[]
+
 -- every plugin but the list's own and the ones it needs, through others too, as disabling them would close the list itself; each with
 -- neededBy, the enabled plugins that depend on it, which keep it enabled
 local function readPlugins()
-  local all, byName = ecs.plugins.list(), {}
+  local all, byName = ecs.plugins.list() --[[@as plugins.Entry[] ]], {}
 
   for _, entry in ipairs(all) do
     byName[entry.name] = entry
