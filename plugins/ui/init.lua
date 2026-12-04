@@ -5381,6 +5381,21 @@ local function paintInspector(surface, state, width, height)
 end
 
 -- a move of the pointer: a drag of a scroll bar, of a field's selection or of a slider goes on; otherwise the element under it is hovered
+-- the pointer's shape: two arrows across over a number that a drag changes and over a slider, and while either drags, as a divider's between
+-- side-by-side panels (DESIGN 5, OpenECS DESIGN 4); gives back what the event's handler gave
+function inside.cursor(panel, state, ...)
+  local over = state.numberDrag and findById(state.root, state.numberDrag.id) or state.sliding and findById(state.root, state.sliding) or state.hover
+  local wanted = over and ((over.isNumber and state.editing ~= over.id) or over.type == "slider") and "resizeX" or "default"
+
+  -- a popup of ui's has no shape of its own: the core keeps its panel's
+  if state.cursor ~= wanted and not state.popup then
+    state.cursor = wanted
+    panel.cursor = wanted
+  end
+
+  return ...
+end
+
 local function handlePointerMove(panel, state, x, y, shift)
   local root = state.root
   state.pointerX, state.pointerY = x, y
@@ -6404,11 +6419,11 @@ local function handleEvent(panel, event)
   local x, y = (event.x or 0) / state.scale, (event.y or 0) / state.scale
 
   if event.type == "pointerMove" then
-    return handlePointerMove(panel, state, x, y, event.shift)
+    return inside.cursor(panel, state, handlePointerMove(panel, state, x, y, event.shift))
   elseif event.type == "pointerDown" and event.button == 1 then
-    return handlePointerDown(panel, state, event, x, y)
+    return inside.cursor(panel, state, handlePointerDown(panel, state, event, x, y))
   elseif event.type == "pointerUp" and event.button == 1 then
-    return handlePointerUp(panel, state, x, y)
+    return inside.cursor(panel, state, handlePointerUp(panel, state, x, y))
   elseif event.type == "pointerDown" and event.button == 3 then
     return handleMenuDown(panel, state, x, y)
   elseif event.type == "pointerUp" and event.button == 3 then
