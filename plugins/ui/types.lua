@@ -62,6 +62,7 @@
 ---@field size? number The font size of its text, in layout units.
 ---@field font? string A font name of draw, such as "ui" or "mono".
 ---@field tooltip? string A text that shows when the pointer rests on it.
+---@field disabled? boolean Dimmed, and takes neither the pointer nor the keys, with its children, such as a field whose check box is off; its tooltip still shows.
 ---@field keys? string The key combination that does what it does, such as "Ctrl+S", which its tooltip names after its text, dimmed.
 ---@field onMenu? fun(x: number, y: number) A release of the right button on it gives the place, in layout units, such as to open panel:openMenu there.
 ---@field onDrag? fun(): string?, any A press on it and a move of the drag threshold drag the type and the value that it gives as the core's data; nil drags nothing.
@@ -221,8 +222,9 @@
 ---the text's font.
 ---@class ui.Span
 ---@field text? string Empty for a picture.
----@field icon? string An icon, as ui.icon names it: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step,
----stop, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings, in the span's colour.
+---@field icon? string An icon, as ui.icon names it: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop,
+---grid, window, axes, target, sparkle, motion,
+---folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings, in the span's colour.
 ---@field image? string The path of an image, which fits a square a line high.
 ---@field bold? boolean
 ---@field italic? boolean

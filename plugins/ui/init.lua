@@ -341,7 +341,32 @@ end
 
 draw = setmetatable({}, { __index = drawn })
 
+-- what disabled elements draw takes half its colour's alpha, so it reads as dimmed (DESIGN 5); depth is how many of them paint is inside
+-- in ui's own draw, which no other plugin sees, as ui's main chunk has room for no more locals
+draw.disabled = { depth = 0 }
+
+-- a colour as a disabled element draws it: a theme colour's name is looked up, as draw looks it up, and its alpha halved
+function draw.disabled.color(color)
+  if draw.disabled.depth == 0 or type(color) ~= "string" then
+    return color
+  end
+
+  local hex = color
+
+  if color:sub(1, 1) ~= "#" then
+    hex = ecs.setting.get("ecs.color" .. color:sub(1, 1):upper() .. color:sub(2))
+  end
+
+  if type(hex) ~= "string" or not hex:match("^#%x%x%x%x%x%x") then
+    return color
+  end
+
+  local alpha = #hex >= 9 and tonumber(hex:sub(8, 9), 16) or 255
+  return ("%s%02X"):format(hex:sub(1, 7), math.floor(alpha / 2))
+end
+
 function draw.fill(surface, x, y, width, height, color)
+  color = draw.disabled.color(color)
   x, y, width, height = board.rect(x, y, width, height)
 
   if not recording then
@@ -353,6 +378,7 @@ function draw.fill(surface, x, y, width, height, color)
 end
 
 function draw.outline(surface, x, y, width, height, thickness, color)
+  color = draw.disabled.color(color)
   x, y, width, height = board.rect(x, y, width, height)
   thickness = board.length(thickness)
 
@@ -365,6 +391,7 @@ function draw.outline(surface, x, y, width, height, thickness, color)
 end
 
 function draw.rounded(surface, x, y, width, height, radius, color)
+  color = draw.disabled.color(color)
   x, y, width, height = board.rect(x, y, width, height)
   radius = board.length(radius)
 
@@ -377,6 +404,7 @@ function draw.rounded(surface, x, y, width, height, radius, color)
 end
 
 function draw.roundedOutline(surface, x, y, width, height, radius, thickness, color)
+  color = draw.disabled.color(color)
   x, y, width, height = board.rect(x, y, width, height)
   radius, thickness = board.length(radius), board.length(thickness)
 
@@ -389,6 +417,7 @@ function draw.roundedOutline(surface, x, y, width, height, radius, thickness, co
 end
 
 function draw.circle(surface, x, y, radius, thickness, color)
+  color = draw.disabled.color(color)
   x, y = board.rect(x, y, 0, 0)
   radius, thickness = board.length(radius), board.length(thickness)
 
@@ -413,6 +442,7 @@ function draw.image(surface, picture, x, y, width, height)
 end
 
 function draw.text(surface, font, text, x, y, textSize, color)
+  color = draw.disabled.color(color)
   local view = board.view
   x, y = board.rect(x, y, 0, 0)
 
@@ -440,6 +470,7 @@ end
 
 -- triangles compare by the bytes of their buffers, which a plugin may fill again in place, so their call keeps the bytes as its key
 function draw.triangles(surface, points, indices, color)
+  color = draw.disabled.color(color)
   local view = board.view
 
   -- a board's points are put where the board shows them, in a copy, as the buffer is the plugin's
@@ -1500,7 +1531,7 @@ end
 local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step valid open up alpha secret placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
+  .. "sort ascending vertical wrap label look min max step valid open up alpha secret disabled placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
   .. "anchor x y side shape wires grid minZoom maxZoom onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag "
   .. "onMove"):gmatch("%S+") do
   PROPS[name] = true
@@ -1556,6 +1587,18 @@ local function element(elementType, props, children)
     end
 
     node[name] = value
+  end
+
+  -- a disabled container's elements are disabled with it, so none of them takes the pointer or the keys (DESIGN 5)
+  if node.disabled then
+    local function disable(list)
+      for _, child in ipairs(list or {}) do
+        child.disabled = true
+        disable(child.children)
+      end
+    end
+
+    disable(children)
   end
 
   -- the element takes each prop of its style that it does not give itself; a style's own style comes after it, so the nearer one wins
@@ -2358,10 +2401,11 @@ end
 do
   inside.ICONS = {
     eye = true, eyeClosed = true, lock = true, lockOpen = true, move = true, turn = true, scale = true, rect = true, shape = true, play = true,
-    playNode = true, pause = true, step = true, stop = true, folder = true, folderPackage = true, file = true, fileText = true, fileCode = true,
+    playNode = true, pause = true, step = true, stop = true, grid = true, window = true, axes = true, target = true, sparkle = true,
+    motion = true, folder = true, folderPackage = true, file = true, fileText = true, fileCode = true,
     fileData = true, fileNode = true, fileSound = true, fileFont = true, fileShader = true, fileSettings = true,
   }
-  inside.ICON_NAMES = "eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings"
+  inside.ICON_NAMES = "eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings"
 
   function elements.icon(name, props)
     ecs.check(inside.ICONS[name] == true, ("'%s' is not an icon: %s."):format(tostring(name), inside.ICON_NAMES))
@@ -3396,6 +3440,72 @@ do
     draw.rounded(surface, bx, by, s * 0.6, s * 0.6, s * 0.06, color)
   end
 
+  -- a grid: three lines across and three down
+  function shapes.grid(surface, at, _, half, color)
+    for _, place in ipairs({ 0.16, 0.5, 0.84 }) do
+      local x1, y1 = at(place, 0.1)
+      local x2, y2 = at(place, 0.9)
+      stroke(surface, x1, y1, x2, y2, half * 0.7, color)
+      x1, y1 = at(0.1, place)
+      x2, y2 = at(0.9, place)
+      stroke(surface, x1, y1, x2, y2, half * 0.7, color)
+    end
+  end
+
+  -- a window: a rectangle with its title's bar
+  function shapes.window(surface, at, s, half, color)
+    local x1, y1 = at(0.1, 0.18)
+    draw.roundedOutline(surface, x1, y1, s * 0.8, s * 0.64, s * 0.06, 2 * half, color)
+    draw.fill(surface, x1, y1, s * 0.8, s * 0.16, color)
+  end
+
+  -- two arrows at a right angle, out of the lower left: the x and y axes
+  function shapes.axes(surface, at, s, half, color)
+    local ox, oy = at(0.2, 0.8)
+    local ex, ey = at(0.76, 0.8)
+    stroke(surface, ox, oy, ex, ey, half, color)
+    local tipX, tipY = at(0.92, 0.8)
+    head(surface, tipX, tipY, 1, 0, s * 0.18, s * 0.15, color)
+    ex, ey = at(0.2, 0.24)
+    stroke(surface, ox, oy, ex, ey, half, color)
+    tipX, tipY = at(0.2, 0.08)
+    head(surface, tipX, tipY, 0, -1, s * 0.18, s * 0.15, color)
+  end
+
+  -- a ring around a dot, such as a light's reach
+  function shapes.target(surface, at, s, half, color)
+    local cx, cy = at(0.5, 0.5)
+    draw.circle(surface, cx, cy, s * 0.38, 2 * half, color)
+    draw.circle(surface, cx, cy, s * 0.1, 0, color)
+  end
+
+  -- a star of four points
+  function shapes.sparkle(surface, at, _, _, color)
+    local points = { { 0.5, 0.06 }, { 0.94, 0.5 }, { 0.5, 0.94 }, { 0.06, 0.5 } }
+    local cx, cy = at(0.5, 0.5)
+
+    for i, point in ipairs(points) do
+      local following = points[i % 4 + 1]
+      local x1, y1 = at(point[1], point[2])
+      local x2, y2 = at(following[1], following[2])
+      local mx, my = at((point[1] + following[1]) / 2 * 0.6 + 0.2, (point[2] + following[2]) / 2 * 0.6 + 0.2)
+      triangle(surface, x1, y1, mx, my, cx, cy, color)
+      triangle(surface, mx, my, x2, y2, cx, cy, color)
+    end
+  end
+
+  -- a ball on the right, with three lines of speed behind it
+  function shapes.motion(surface, at, s, half, color)
+    local cx, cy = at(0.72, 0.5)
+    draw.circle(surface, cx, cy, s * 0.2, 0, color)
+
+    for _, line in ipairs({ { 0.3, 0.08, 0.46 }, { 0.5, 0.04, 0.44 }, { 0.7, 0.08, 0.46 } }) do
+      local x1, y1 = at(line[2], line[1])
+      local x2, y2 = at(line[3], line[1])
+      stroke(surface, x1, y1, x2, y2, half, color)
+    end
+  end
+
   -- strokes through points given as u, v pairs, with round joins, closed back to the first when closed is true
   local function lines(surface, at, half, color, points, closed)
     local count = #points / 2
@@ -3715,6 +3825,10 @@ end
 
 -- draws an element and its children; it reads the interaction state, and changes none of it
 function paint(node, surface, state)
+  if node.disabled then
+    draw.disabled.depth += 1
+  end
+
   local box = node.layout
   local font, textSize = fontOf(node), node.size or fontSize()
   local line = lineHeight(font, textSize)
@@ -3869,6 +3983,10 @@ function paint(node, surface, state)
       draw.roundedOutline(surface, box.x, box.y, box.width, box.height, corner, 2, "accent")
     end
   end
+
+  if node.disabled then
+    draw.disabled.depth -= 1
+  end
 end
 
 -- the first element, in the order they are shown, that passes a test
@@ -3905,6 +4023,11 @@ end
 
 -- the elements that take the pointer: buttons, fields and the like, and containers with onClick
 local function interactive(node)
+  -- a disabled element takes nothing, so the pointer and the keys pass it by (DESIGN 5)
+  if node.disabled then
+    return false
+  end
+
   return INTERACTIVE[node.type] == true or (CONTAINERS[node.type] == true and node.onClick ~= nil) or (node.type == "text" and node.onLink ~= nil)
 end
 
@@ -7064,7 +7187,7 @@ local TAKES = {
 local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step valid alpha secret placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
+  .. "sort ascending vertical wrap label look min max step valid alpha secret disabled placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
   .. "side shape grid minZoom maxZoom onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
 end
@@ -7672,7 +7795,7 @@ ecs.service.register({
   icon = {
     sig = "value<ui.Element>(string name, value<ui.Props?> props)",
     doc = "A small picture, a line of text high and drawn from shapes in its color, the text's colour if missing\n"
-        .. "@param name The picture: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings\n"
+        .. "@param name The picture: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings\n"
         .. "@param props The icon's properties (ui.Props), such as color, tooltip, and label, a short text written small inside it, such as a file's ending on a page\n"
         .. "@return The icon element",
     fn = elements.icon,
