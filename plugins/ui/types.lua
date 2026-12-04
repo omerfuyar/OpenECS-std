@@ -267,6 +267,7 @@
 ---@field onSubmit? fun(text: string): boolean? Gets the text when Return is pressed; false keeps typing.
 ---@field valid? boolean false marks the text as wrong.
 ---@field placeholder? string The text an empty field shows, dimmed, until it is typed in, such as Search.
+---@field secret? boolean A field for a secret, such as a password: it shows a dot for each character, and Ctrl+C and Ctrl+X copy nothing.
 
 ---@class ui.NumberProps: ui.Props
 ---@field id string

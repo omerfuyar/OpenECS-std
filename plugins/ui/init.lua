@@ -1500,7 +1500,7 @@ end
 local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step valid open up alpha placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
+  .. "sort ascending vertical wrap label look min max step valid open up alpha secret placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
   .. "anchor x y side shape wires grid minZoom maxZoom onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag "
   .. "onMove"):gmatch("%S+") do
   PROPS[name] = true
@@ -3004,12 +3004,17 @@ local function sliderValue(node, x)
   return snapNumber(node, node.min + progress * (node.max - node.min))
 end
 
+-- what a field shows of a text: a secret's is a dot for each character, so its widths and its cursor's places are the dots'
+function inside.shown(node, text)
+  return node.secret and (text:gsub("[^\128-\191][\128-\191]*", "•")) or text
+end
+
 -- the text an edited field shows, where it starts, and the width before the cursor: the text moves left when the cursor would leave the field,
 -- so the cursor stays in view
 local function fieldText(node, state)
   local font, textSize = fontOf(node), node.size or fontSize()
   local room = node.layout.width - 2 * size.paddingX
-  local before = measureText(font, state.typed:sub(1, state.cursorPosition - 1), textSize)
+  local before = measureText(font, inside.shown(node, state.typed:sub(1, state.cursorPosition - 1)), textSize)
   local textX = node.layout.x + size.paddingX - (before > room and before - room or 0)
   return textX, before
 end
@@ -3154,11 +3159,11 @@ function inside.typed()
     local first, last = selection(state)
 
     if first then
-      local left = textX + measureText(font, state.typed:sub(1, first - 1), textSize)
-      draw.fill(surface, left, textY, textX + measureText(font, state.typed:sub(1, last - 1), textSize) - left, line, "selected")
+      local left = textX + measureText(font, inside.shown(node, state.typed:sub(1, first - 1)), textSize)
+      draw.fill(surface, left, textY, textX + measureText(font, inside.shown(node, state.typed:sub(1, last - 1)), textSize) - left, line, "selected")
     end
 
-    draw.text(surface, font, state.typed, textX, textY, textSize, node.color or "text")
+    draw.text(surface, font, inside.shown(node, state.typed), textX, textY, textSize, node.color or "text")
     draw.fill(surface, textX + before, textY, 2, line, "accent")
   elseif editing then
     draw.text(surface, font, "Press a key", box.x + size.paddingX, textY, textSize, "textDim")
@@ -3170,7 +3175,7 @@ function inside.typed()
     if shown == "" and node.placeholder then
       draw.text(surface, font, ellipsize(font, tostring(node.placeholder), textSize, room), box.x + size.paddingX, textY, textSize, "textDim")
     else
-      draw.text(surface, font, ellipsize(font, shown, textSize, room), box.x + size.paddingX, textY, textSize, node.color or "text")
+      draw.text(surface, font, ellipsize(font, inside.shown(node, shown), textSize, room), box.x + size.paddingX, textY, textSize, node.color or "text")
     end
   end
 end
@@ -4584,7 +4589,7 @@ local function positionAt(node, text, textX, x)
 
   while at <= #text do
     local after = nextCharacter(text, at)
-    local right = textX + measureText(font, text:sub(1, after - 1), textSize)
+    local right = textX + measureText(font, inside.shown(node, text:sub(1, after - 1)), textSize)
 
     if x < (left + right) / 2 then
       return at
@@ -4681,6 +4686,8 @@ local function editField(panel, state, node, event)
     state.cursorPosition = movedCursor(typed, at, key, event.ctrl)
   elseif key == "A" and event.ctrl then
     state.anchor, state.cursorPosition = 1, #typed + 1
+  elseif (key == "C" or key == "X") and event.ctrl and node.secret then
+    -- a secret is not copied, nor cut, so it reaches no clipboard
   elseif (key == "C" or key == "X") and event.ctrl and first then
     ecs.clipboard.setText(typed:sub(first, last - 1))
 
@@ -7057,7 +7064,7 @@ local TAKES = {
 local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step valid alpha placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
+  .. "sort ascending vertical wrap label look min max step valid alpha secret placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
   .. "side shape grid minZoom maxZoom onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
 end
