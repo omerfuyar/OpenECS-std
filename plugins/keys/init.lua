@@ -530,35 +530,30 @@ local function prefixLines(keys)
   return lines
 end
 
-local function showPrefixKeys(value)
-  if prefixPopup then
-    prefixPopup:close()
-    prefixPopup = nil
-  end
+-- how long the notice of a key without a function stays, in seconds
+local NOTICE_SECONDS = 1.5
 
-  local panel = value.waiting and value.panel and ecs.layout.findPanel(value.panel)
+local noticeTimer
 
-  if not panel then
-    return
-  end
-
+-- opens the popup of lines at the bottom right of the panel's OS window: a heading, a key with what it does, or a text in its colour
+local function openPrefixPopup(panel, lines)
   local font = draw.font("ui")
   local size = ecs.setting.get("ecs.fontSize") or 13
-  local lines = prefixLines(value.keys or {})
   local margin, padding, gap = 12, 12, 16
   local keyWidth, textWidth, lineHeight = 0, 0, 0
 
   for _, line in ipairs(lines) do
     local width, height = draw.measure(font, line.heading or line.text, size, 1)
     lineHeight = math.max(lineHeight, height)
+    textWidth = math.max(textWidth, width)
 
-    if line.heading then
-      textWidth = math.max(textWidth, width)
-    else
+    if line.key then
       keyWidth = math.max(keyWidth, (draw.measure(font, line.key, size, 1)))
-      textWidth = math.max(textWidth, width)
     end
   end
+
+  -- the texts of keys stand after the widest key, and lines without a key at the left
+  local textLeft = keyWidth > 0 and keyWidth + gap or 0
 
   -- a heading has room above it, apart from the first
   local step, above = lineHeight + 3, 6
@@ -570,7 +565,7 @@ local function showPrefixKeys(value)
     y = y + step
   end
 
-  local boxWidth = 2 * padding + keyWidth + gap + textWidth
+  local boxWidth = 2 * padding + textLeft + textWidth
   local boxHeight = y + padding
   local radius = ecs.setting.get("ui.radius") or 3
 
@@ -592,13 +587,15 @@ local function showPrefixKeys(value)
       draw.roundedOutline(surface, margin, margin, boxWidth, boxHeight, radius + 1, 1, "frame")
 
       for i, line in ipairs(lines) do
-        local y = margin + tops[i]
+        local top = margin + tops[i]
 
         if line.heading then
-          draw.text(surface, font, line.heading, margin + padding, y, size, "textDim")
+          draw.text(surface, font, line.heading, margin + padding, top, size, "textDim")
+        elseif line.key then
+          draw.text(surface, font, line.key, margin + padding, top, size, "accent")
+          draw.text(surface, font, line.text, margin + padding + textLeft, top, size, "text")
         else
-          draw.text(surface, font, line.key, margin + padding, y, size, "accent")
-          draw.text(surface, font, line.text, margin + padding + keyWidth + gap, y, size, "text")
+          draw.text(surface, font, line.text, margin + padding, top, size, line.color or "text")
         end
       end
     end,
@@ -607,6 +604,38 @@ local function showPrefixKeys(value)
     end,
   })
   prefixPopup = popup
+end
+
+-- the list while the core waits; when the key that came has no function, a notice in the theme's error colour for a moment, with the
+-- prefix and the key: "Alt+W, J: no function"
+local function showPrefixKeys(value)
+  if noticeTimer then
+    noticeTimer:stop()
+    noticeTimer = nil
+  end
+
+  if prefixPopup then
+    prefixPopup:close()
+    prefixPopup = nil
+  end
+
+  local panel = value.panel and ecs.layout.findPanel(value.panel)
+
+  if panel and value.waiting then
+    openPrefixPopup(panel, prefixLines(value.keys or {}))
+  elseif panel and value.unknown then
+    local text = ("%s, %s: no function"):format(tostring(ecs.setting.get("ecs.prefix")), value.unknown)
+    openPrefixPopup(panel, { { text = text, color = "error" } })
+
+    noticeTimer = ecs.timer.start(NOTICE_SECONDS, false, function()
+      noticeTimer = nil
+
+      if prefixPopup then
+        prefixPopup:close()
+        prefixPopup = nil
+      end
+    end)
+  end
 end
 
 ecs.event.subscribe("ecs.prefix", function(_, value)
