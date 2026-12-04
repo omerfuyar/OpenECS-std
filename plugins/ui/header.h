@@ -120,7 +120,7 @@ struct UiProps
     UiFlag stretch;                // takes the parent's whole cross size
     f64 padding;                   // room inside a container's edges
     f64 gap;                       // room between a container's children
-    const char *align;             // where a container puts children that do not stretch: "start", "center" or "end"
+    const char *align;             // where a container puts children that do not stretch: "start", "center" or "end"; "end" puts a field's or number's text at its right
     const char *background;        // a colour, such as "#202226", or a theme colour, such as "panel"
     const char *hoverBackground;   // the background while the pointer is over it
     const char *border;            // the colour of a line around it
@@ -145,8 +145,10 @@ struct UiProps
     f64 min;                       // a slider's or number's least value; min and max count when they differ
     f64 max;                       // a slider's or number's greatest value
     f64 step;                      // what a slider's or number's value is rounded to
+    f64 digits;                    // the most digits after the point that a number shows while it is not typed in, without zeros at the end; UI_ZERO for whole numbers
     UiFlag valid;                  // UI_FALSE marks a field's text as wrong, and keeps Return from giving it
     UiFlag alpha;                  // a colour element whose picker has an alpha bar, and gives "#RRGGBBAA"
+    UiFlag smooth;                 // a curve drawn smooth through its points, as a monotone cubic that never goes past them
     UiFlag secret;                 // a field for a secret, such as a password, which shows a dot for each character and copies nothing
     UiFlag disabled;               // dimmed, and takes neither the pointer nor the keys, with its children; its tooltip still shows
     const UiSpan *spans;           // a button's or a section's label as spans, in place of its text, which stays its id: UI_LABEL(...)
@@ -430,7 +432,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         f64 number;
-    } numbers[] = {{"width", props->width}, {"height", props->height}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"step", props->step}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
+    } numbers[] = {{"width", props->width}, {"height", props->height}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
 
     for (usz i = 0; i < UI__COUNT(numbers); i++)
     {
@@ -455,7 +457,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"secret", props->secret}, {"disabled", props->disabled}, {"ascending", props->ascending}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"secret", props->secret}, {"disabled", props->disabled}, {"ascending", props->ascending}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
@@ -953,6 +955,69 @@ static inline bool Ui_Number(const char *type, f64 *value, bool *dragging, const
     *value = ECSValue_GetNumber(ECSValue_GetTableField(Ui__TakeSubmit(props->id), "value"), *value);
     Ui_SetNumber(Ui_Add(type, props), "value", *value);
     return Ui__Note(Ui_current->changed, props->id, *value != was);
+}
+
+/// @brief A point of a curve: x from 0 to 1, and y from the curve's min to its max.
+typedef struct UiPoint
+{
+    f64 x;
+    f64 y;
+} UiPoint;
+
+/// @brief Reads a curve's points that ui gave, into points of a capacity; gives whether it read them, and reads none when they are more.
+static inline bool Ui__ReadPoints(const ECSValue *list, UiPoint *points, i32 *count, i32 capacity)
+{
+    // more points than the array holds change nothing, as cutting them would take the curve's end away
+    if (list == nullptr || ECSValue_GetListCount(list) > (usz)capacity)
+    {
+        return false;
+    }
+
+    i32 read = 0;
+
+    for (usz i = 0; i < ECSValue_GetListCount(list); i++)
+    {
+        const ECSValue *point = ECSValue_GetListItem(list, i);
+        points[read].x = ECSValue_GetNumber(ECSValue_GetTableField(point, "x"), 0.0);
+        points[read].y = ECSValue_GetNumber(ECSValue_GetTableField(point, "y"), 0.0);
+        read++;
+    }
+
+    *count = read;
+    return true;
+}
+
+/// @brief A curve through count points, from x 0 to 1 and y from min to max, in an array of a capacity, which a drag, a press on the empty part
+/// and a double click or Delete change: it writes the new points and their count, and nothing when they are more than the capacity. dragging, when it is not nullptr,
+/// gets whether a drag gave the change, so a tool can show the dragged points and wait for the release.
+static inline bool Ui_Curve(UiPoint *points, i32 *count, i32 capacity, bool *dragging, const UiProps *props)
+{
+    bool changed = false;
+    const ECSValue *taken = Ui_Take(props->id, "onChange");
+    changed = Ui__ReadPoints(ECSValue_GetTableField(taken, "value"), points, count, capacity) || changed;
+
+    if (dragging != nullptr)
+    {
+        *dragging = taken != nullptr && ECSValue_GetBool(ECSValue_GetTableField(taken, "dragging"), false);
+    }
+
+    // a submit gives the points that the edit ends on, which onChange gave too, or, after Escape, those it started from
+    changed = Ui__ReadPoints(ECSValue_GetTableField(Ui__TakeSubmit(props->id), "value"), points, count, capacity) || changed;
+    ECSValue *list = Ui_SetTable(Ui_Add("curve", props), "value");
+
+    for (i32 i = 0; list != nullptr && i < *count; i++)
+    {
+        ECSValue *point = Ui_AddItem(list);
+
+        if (point != nullptr)
+        {
+            ECSValue_SetTable(point);
+            Ui_SetNumber(point, "x", points[i].x);
+            Ui_SetNumber(point, "y", points[i].y);
+        }
+    }
+
+    return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
 /// @brief Whether the element with an id was submitted since the last draw, which its macro took before in this UI_SHOW: Return in a field, a
@@ -1505,6 +1570,8 @@ static inline const char *Ui_OpenedBlock(const char *id)
 #define UI_BUTTON(label, ...) Ui_Button((label), &(UiProps){__VA_ARGS__})
 #define UI_TOGGLE(on, ...) Ui_Toggle((on), &(UiProps){__VA_ARGS__})
 #define UI_SLIDER(value, ...) Ui_Number("slider", (value), nullptr, &(UiProps){__VA_ARGS__})
+#define UI_CURVE(points, count, capacity, ...) Ui_Curve((points), (count), (capacity), nullptr, &(UiProps){__VA_ARGS__})
+#define UI_CURVE_DRAG(points, count, capacity, dragging, ...) Ui_Curve((points), (count), (capacity), (dragging), &(UiProps){__VA_ARGS__})
 #define UI_NUMBER(value, ...) Ui_Number("number", (value), nullptr, &(UiProps){__VA_ARGS__})
 #define UI_SLIDER_DRAG(value, dragging, ...) Ui_Number("slider", (value), (dragging), &(UiProps){__VA_ARGS__})
 #define UI_NUMBER_DRAG(value, dragging, ...) Ui_Number("number", (value), (dragging), &(UiProps){__VA_ARGS__})

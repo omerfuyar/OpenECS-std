@@ -54,7 +54,7 @@
 ---@field stretch? boolean Whether it takes the parent's whole cross size.
 ---@field padding? number Room inside a container's edges.
 ---@field gap? number Room between a container's children.
----@field align? "start"|"center"|"end" Where a container puts children that do not stretch.
+---@field align? "start"|"center"|"end" Where a container puts children that do not stretch; on a field or a number, "end" puts its text at its right while it is not typed in.
 ---@field background? ecs.Color A colour, such as "#202226" or a theme colour, such as "tabRow".
 ---@field hoverBackground? ecs.Color The background while the pointer is over it.
 ---@field border? ecs.Color The colour of a line around it.
@@ -250,7 +250,20 @@
 ---@field max? number 1 if missing.
 ---@field step? number Rounds the value.
 ---@field onChange? fun(value: number, dragging: boolean) Gets each value of a drag, with dragging true, and of Left and Right, with it false.
----@field onSubmit? fun(value: number) Gets the value that a drag's release ends on, and each of Left and Right.
+---@field onSubmit? fun(value: number) Gets the value that a drag's release ends on, and each of Left and Right; Escape during a drag gives the value it started from.
+
+---A point of a curve: x from 0 to 1, and y from the curve's min to its max.
+---@class ui.CurvePoint
+---@field x number
+---@field y number
+
+---@class ui.CurveProps: ui.Props
+---@field id string
+---@field min? number The y at its bottom; 0 if missing.
+---@field max? number The y at its top; 1 if missing.
+---@field smooth? boolean Drawn smooth through its points, as a monotone cubic that never goes past them; straight between them if missing.
+---@field onChange? fun(points: ui.CurvePoint[], dragging: boolean) Gets the points at each change, with dragging true while a drag gives them.
+---@field onSubmit? fun(points: ui.CurvePoint[]) Gets the points that an edit ends on: a drag's release, a point taken away, or Escape during a drag, which gives those it started from.
 
 ---A selector, tabs or a dropdown.
 ---@class ui.ChoiceProps: ui.Props
@@ -276,7 +289,8 @@
 ---@field max? number
 ---@field step? number
 ---@field onChange? fun(value: number, dragging: boolean) Gets the number at each edit that gives another one, with dragging true while a drag sideways gives it.
----@field onSubmit? fun(value: number) Gets the number when Return is pressed, and the one that a drag sideways ends on.
+---@field onSubmit? fun(value: number) Gets the number when Return is pressed, and the one that a drag sideways ends on; Escape during a drag gives the number it started from.
+---@field digits? integer At most this many digits after the point while it is not typed in, without zeros at the end: 120.0004 shows 120 with 3; typing shows the whole number.
 
 ---@class ui.KeyProps: ui.Props
 ---@field id string
