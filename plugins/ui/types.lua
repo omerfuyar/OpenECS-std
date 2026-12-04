@@ -222,9 +222,8 @@
 ---the text's font.
 ---@class ui.Span
 ---@field text? string Empty for a picture.
----@field icon? string An icon, as ui.icon names it: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop,
----grid, window, axes, target, sparkle, motion,
----folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings, in the span's colour.
+---@field icon? string An icon, as ui.icon names it: one of ui's, such as eye, lock, move or fileText, or one that a plugin registered with
+---ui.registerIcon, in the span's colour.
 ---@field image? string The path of an image, which fits a square a line high.
 ---@field bold? boolean
 ---@field italic? boolean

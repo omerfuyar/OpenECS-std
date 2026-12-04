@@ -1,4 +1,5 @@
--- The plugin list: every plugin in the plugin folders, loaded or not, and enables or disables the one the user chooses (OpenECS DESIGN 9.10).
+-- The plugin list: every plugin in the plugin folders, loaded or not, in sections by where it comes from, with buttons that enable, disable
+-- and reload each (OpenECS DESIGN 9.10).
 -- It is built with the ui standard plugin, as the panel list is.
 
 local ecs = require("ecs")
@@ -8,17 +9,19 @@ local ui = require("ui")
 -- ui's own styles, which the first-party views share so they look alike
 local STYLES = ui.styles()
 
--- version of a list's saved state: the plugin that was chosen
-local STATE_VERSION = 1
+-- version of a list's saved state: the plugin that was chosen, and the sections closed
+local STATE_VERSION = 2
 
 local lists = {} -- every open list's state, by its panel handle
 
--- every plugin but the list's own and the ones it needs, through others too, as disabling them would close the list itself; by name
+-- every plugin but the list's own and the ones it needs, through others too, as disabling them would close the list itself; each with
+-- neededBy, the enabled plugins that depend on it, which keep it enabled
 local function readPlugins()
   local all, byName = ecs.plugins.list(), {}
 
   for _, entry in ipairs(all) do
     byName[entry.name] = entry
+    entry.neededBy = {}
   end
 
   local needed = {}
@@ -41,12 +44,15 @@ local function readPlugins()
       plugins[#plugins + 1] = entry
     end
 
-    -- an enabled plugin keeps the plugins it depends on enabled, which the list fades
     for _, dependency in ipairs(entry.enabled and entry.depends or {}) do
       if byName[dependency] then
-        byName[dependency].needed = true
+        table.insert(byName[dependency].neededBy, entry.name)
       end
     end
+  end
+
+  for _, entry in ipairs(plugins) do
+    table.sort(entry.neededBy)
   end
 
   table.sort(plugins, function(a, b)
@@ -56,30 +62,56 @@ local function readPlugins()
   return plugins
 end
 
+-- the sections, by where the plugins come from: the tool's own first, then the user's, then those that OpenECS ships
+local ORIGINS = {
+  { origin = "tool", title = "This tool" },
+  { origin = "user", title = "Your plugins" },
+  { origin = "openecs", title = "OpenECS" },
+}
+
 local function stateText(entry)
   return entry.failed and "failed" or entry.enabled and "enabled" or "disabled"
+end
+
+-- names as a sentence: "a", "a and b", "a, b and c"
+local function names(list)
+  return #list < 2 and (list[1] or "") or table.concat(list, ", ", 1, #list - 1) .. " and " .. list[#list]
 end
 
 -- each panel's state is an object of Plugins, whose functions are methods
 local Plugins = {}
 Plugins.__index = Plugins
 
--- the plugins that match the list's search, by name, description, state or the plugins they depend on
+-- whether an origin's section shows open: while the list searches, every section with a plugin that matches does
+function Plugins:isOpen(origin)
+  return self.query ~= "" or not self.closed[origin]
+end
+
+-- the plugins that match the list's search, by name, description, state or the plugins they need and that need them; the list's items are
+-- the plugins of the open sections, in the sections' order, which Up and Down choose
 function Plugins:refresh()
-  local chosen = self.plugins[self.selected]
-  self.plugins = {}
+  local chosen = self.items[self.selected]
+  self.plugins, self.items = {}, {}
 
   for _, entry in ipairs(readPlugins()) do
-    local texts = { entry.name, entry.description or "", entry.version or "", stateText(entry), table.concat(entry.depends or {}, " ") }
+    local texts = { entry.name, entry.description or "", entry.version or "", stateText(entry), table.concat(entry.depends or {}, " "), table.concat(entry.neededBy, " ") }
 
     if ui.matches(self.query, table.concat(texts, "\n")) then
       self.plugins[#self.plugins + 1] = entry
     end
   end
 
-  self.selected = math.min(math.max(self.selected, 1), math.max(#self.plugins, 1))
+  for _, section in ipairs(ORIGINS) do
+    for _, entry in ipairs(self.plugins) do
+      if entry.origin == section.origin and self:isOpen(section.origin) then
+        self.items[#self.items + 1] = entry
+      end
+    end
+  end
 
-  for i, entry in ipairs(self.plugins) do
+  self.selected = math.min(math.max(self.selected, 1), math.max(#self.items, 1))
+
+  for i, entry in ipairs(self.items) do
     if chosen and entry.name == chosen.name then
       self.selected = i
     end
@@ -88,49 +120,119 @@ function Plugins:refresh()
   self.panel:redraw()
 end
 
--- the core makes the change when the current pass of the main loop ends, then emits ecs.pluginsChanged, which refreshes every list
+-- a plugin's buttons, at the right of its row: Enable or Disable, and Reload; the core makes the change when the current pass of the main
+-- loop ends, then emits ecs.pluginsChanged, which refreshes every list. A button that cannot act now is dimmed, and its tooltip says why
+local function buttons(entry)
+  local toggle
+
+  if entry.enabled then
+    local blocked = #entry.neededBy > 0
+    toggle = ui.button("Disable", {
+      id = "disable:" .. entry.name,
+      disabled = blocked,
+      tooltip = blocked and ("Needed by %s, which %s enabled: disable %s first"):format(names(entry.neededBy), #entry.neededBy == 1 and "is" or "are",
+        #entry.neededBy == 1 and "it" or "them") or ("Disable " .. entry.name .. ", and close its panels"),
+      onClick = function()
+        ecs.plugins.disable(entry.name)
+      end,
+    })
+  else
+    toggle = ui.button("Enable", {
+      id = "enable:" .. entry.name,
+      tooltip = #(entry.depends or {}) > 0 and ("Enable " .. entry.name .. ", and " .. names(entry.depends) .. ", which it needs") or ("Enable " .. entry.name),
+      onClick = function()
+        ecs.plugins.enable(entry.name)
+      end,
+    })
+  end
+
+  local reloads = entry.enabled or entry.failed
+  local reload = ui.button("Reload", {
+    id = "reload:" .. entry.name,
+    disabled = not reloads,
+    tooltip = reloads and ("Read " .. entry.name .. "'s files again, and the plugins that need it") or "Only an enabled plugin reloads: enable it first",
+    onClick = function()
+      ecs.plugins.reload(entry.name)
+    end,
+  })
+
+  return ui.row({ gap = 6 }, { toggle, reload })
+end
+
+-- what Return in the search does to the chosen plugin: Disable or Enable, as its button does, unless the button is dimmed
 local function toggle(entry)
-  if entry and not (entry.enabled and entry.needed) then
-    (entry.enabled and ecs.plugins.disable or ecs.plugins.enable)(entry.name)
+  if entry and entry.enabled and #entry.neededBy == 0 then
+    ecs.plugins.disable(entry.name)
+  elseif entry and not entry.enabled then
+    ecs.plugins.enable(entry.name)
   end
 end
 
--- the list's elements: the title, then a row for each plugin with its state, version, description and the plugins it depends on;
--- a click, or Return on the chosen one, toggles it, unless an enabled plugin needs it, which fades its row
-function Plugins:view()
-  local rows = {}
+-- a plugin's row: its name, version and state, and its buttons at the right; under them its description, the plugins it needs and the
+-- enabled ones that need it. An enabled plugin's state and plugins are in colour, a disabled one's row is dimmed, and a failed one's state
+-- is in the error's colour
+local function row(entry)
+  local dim = not entry.enabled and not entry.failed
+  local color = dim and "textDim" or nil
+  local depends = entry.depends or {}
 
-  for _, entry in ipairs(self.plugins) do
-    local faded = entry.enabled and entry.needed
-    local depends = entry.depends or {}
+  local children = {
+    ui.row({ gap = 12 }, {
+      ui.text(entry.name, { color = color }),
+      ui.text(entry.version, { style = STYLES.note }),
+      ui.text(stateText(entry), { style = not dim and not entry.failed and STYLES.heading or nil, color = entry.failed and "error" or color }),
+      ui.space(),
+      buttons(entry),
+    }),
+  }
 
-    local children = {
-      ui.row({ gap = 12 }, {
-        ui.text(entry.name, { color = faded and "textDim" or nil }),
-        ui.text(entry.version, { style = STYLES.note }),
-        ui.text(stateText(entry), { style = entry.enabled and not faded and STYLES.heading or STYLES.note }),
-      }),
-    }
-
-    if entry.description ~= "" then
-      children[#children + 1] = ui.text(entry.description, { style = STYLES.note, wrap = true })
-    end
-
-    if #depends > 0 then
-      children[#children + 1] = ui.text("Depends on " .. table.concat(depends, ", "), { style = faded and STYLES.note or STYLES.heading, wrap = true })
-    end
-
-    rows[#rows + 1] = ui.column({ style = STYLES.item, gap = 6 }, children)
+  if entry.description ~= "" then
+    children[#children + 1] = ui.text(entry.description, { style = STYLES.note, wrap = true })
   end
 
-  if #rows == 0 then
+  if #depends > 0 then
+    children[#children + 1] = ui.text("Needs " .. names(depends), { style = not dim and STYLES.heading or nil, color = color, wrap = true })
+  end
+
+  if #entry.neededBy > 0 then
+    children[#children + 1] = ui.text("Needed by " .. names(entry.neededBy), { style = not dim and STYLES.heading or nil, color = color, wrap = true })
+  end
+
+  return ui.column({ style = STYLES.item, gap = 6 }, children)
+end
+
+-- the list's elements: the title, the search, then a section for each origin that has plugins, which a click on its heading opens and closes
+function Plugins:view()
+  local sections = {}
+
+  for _, section in ipairs(ORIGINS) do
+    local rows = {}
+
+    for _, entry in ipairs(self.plugins) do
+      if entry.origin == section.origin then
+        rows[#rows + 1] = row(entry)
+      end
+    end
+
+    if #rows > 0 then
+      sections[#sections + 1] = ui.section(section.title, {
+        id = "origin:" .. section.origin,
+        open = self:isOpen(section.origin),
+        onChange = function(open)
+          self.closed[section.origin] = not open or nil
+          self:refresh()
+        end,
+      }, rows)
+    end
+  end
+
+  if #sections == 0 then
     local empty = self.query ~= "" and "No plugin matches the search." or "No other plugin is in the plugin folders."
-    rows[1] = ui.text(empty, { color = "textDim", selectable = false })
+    sections[1] = ui.text(empty, { color = "textDim", selectable = false })
   end
 
   return ui.column({ style = STYLES.view }, {
     ui.text("Plugins", { style = STYLES.title }),
-    ui.text("Return enables or disables the chosen plugin. A faded plugin stays enabled, as an enabled plugin needs it.", { style = STYLES.note, wrap = true }),
     ui.search(self.query, {
       placeholder = "Search plugins",
       results = "list",
@@ -138,9 +240,9 @@ function Plugins:view()
         self.query = query
         self:refresh()
       end,
-      -- Return toggles the plugin the self chose, as in the self
+      -- Return enables or disables the chosen plugin, as its first button does; a click on a row only chooses it
       onSubmit = function()
-        toggle(self.plugins[self.selected])
+        toggle(self.items[self.selected])
       end,
     }),
     ui.list({
@@ -150,16 +252,20 @@ function Plugins:view()
         self.selected = index
         self.panel:redraw()
       end,
-      onClick = function(index)
-        toggle(self.plugins[index])
-      end,
-    }, rows),
+    }, sections),
   })
 end
 
 function Plugins.create(panel, saved, version)
-  local list = setmetatable({ panel = panel, plugins = {}, selected = 1, query = "" }, Plugins)
+  local list = setmetatable({ panel = panel, plugins = {}, items = {}, selected = 1, closed = {}, query = "" }, Plugins)
   lists[panel] = list
+
+  if version == STATE_VERSION and saved then
+    for _, origin in ipairs(saved.closed or {}) do
+      list.closed[origin] = true
+    end
+  end
+
   list:refresh()
 
   -- the list has the keys from the start, so Up, Down and Return work at once
@@ -167,7 +273,7 @@ function Plugins.create(panel, saved, version)
 
   -- the plugin chosen last time is chosen again
   if version == STATE_VERSION and saved and saved.selected then
-    for i, entry in ipairs(list.plugins) do
+    for i, entry in ipairs(list.items) do
       if entry.name == saved.selected then
         list.selected = i
       end
@@ -182,8 +288,14 @@ function Plugins:destroy()
 end
 
 function Plugins:saveState()
-  local chosen = self.plugins[self.selected]
-  return { selected = chosen and chosen.name or nil }
+  local chosen, closed = self.items[self.selected], {}
+
+  for origin in pairs(self.closed) do
+    closed[#closed + 1] = origin
+  end
+
+  table.sort(closed)
+  return { selected = chosen and chosen.name or nil, closed = closed }
 end
 
 function Plugins:event(event)
