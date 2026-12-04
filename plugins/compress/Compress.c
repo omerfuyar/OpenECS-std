@@ -22,6 +22,12 @@
 
 /// @brief The most bytes that minizip reads or writes in one call.
 #define COMPRESS_ZIP_CHUNK 0x40000000u
+/// @brief The flag of a zip entry whose name and comment are UTF-8, bit 11 of its general purpose flags (the zip format's APPNOTE, 4.4.4).
+#define COMPRESS_ZIP_UTF8 0x0800u
+
+/// @brief Who made a zip entry (APPNOTE, 4.4.2): Windows' VFAT, 14, whose attributes are DOS's with long names, and version 6.3 of the format, which
+/// has the UTF-8 flag. Info-ZIP's unzip ignores the flag of an entry made by DOS, 0, minizip's default, and reads its name in DOS's old code page.
+#define COMPRESS_ZIP_MADE_BY ((14u << 8) | 63u)
 
 typedef enum CompressFormat
 {
@@ -721,7 +727,9 @@ static bool CompressWriteEntry(zipFile archive, const char *name, const u8 *data
         info.tmz_date = (tm_zip){date.second, date.minute, date.hour, date.day, date.month - 1, date.year};
     }
 
-    if (zipOpenNewFileInZip64(archive, name, &info, nullptr, 0, nullptr, 0, nullptr, Z_DEFLATED, level == 0 ? Z_DEFAULT_COMPRESSION : level, size >= 0xFFFFFFFFu) != ZIP_OK)
+    // the names are UTF-8, which the entry's flag says, so another tool reads a name such as 'Coin rün' as it is, and not in the old code page of DOS
+    if (zipOpenNewFileInZip4_64(archive, name, &info, nullptr, 0, nullptr, 0, nullptr, Z_DEFLATED, level == 0 ? Z_DEFAULT_COMPRESSION : level, 0, -MAX_WBITS, DEF_MEM_LEVEL,
+                                Z_DEFAULT_STRATEGY, nullptr, 0, COMPRESS_ZIP_MADE_BY, COMPRESS_ZIP_UTF8, size >= 0xFFFFFFFFu) != ZIP_OK)
     {
         return false;
     }
