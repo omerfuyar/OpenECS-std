@@ -760,7 +760,7 @@ static void *GpuNewTexture(i32 width, i32 height, SHUSlice pixels, const char **
         return nullptr;
     }
 
-    // its pixels are ARGB with premultiplied alpha, as draw's images are, and blend so
+    // its pixels are ARGB with premultiplied alpha, and blend so; draw's images are not premultiplied
     SDL_Texture *texture = SDL_CreateTexture(GPU.renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, width, height);
 
     if (texture == nullptr || !SDL_UpdateTexture(texture, nullptr, pixels.data, width * 4))
@@ -2106,7 +2106,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param colors One colour for each point, ARGB without premultiplied alpha; fewer colours than points draw nothing\n"
          "@param indices The 32-bit indices of the points, from 0, three for each triangle; a triangle with an index past the points is left out"},
         {"texture", (ECSFunction)GpuNewTexture, "handle<gpu.texture>(int width, int height, buffer pixels, out string error)",
-         "Make a texture on the GPU from pixels, ARGB with premultiplied alpha in native byte order, row after row, as draw's images have\n"
+         "Make a texture on the GPU from pixels, ARGB with premultiplied alpha in native byte order, row after row; draw's images are not premultiplied, so their colours are multiplied by their alpha first\n"
          "@param width The texture's width in pixels, at least 1\n"
          "@param height The texture's height in pixels, at least 1\n"
          "@param pixels Exactly 4 bytes for each pixel, which are copied\n"

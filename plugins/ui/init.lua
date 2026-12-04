@@ -279,18 +279,39 @@ do
   -- the images that the show being drawn drew, or nil outside a show
   onGpu.shown = nil
 
+  -- an image's pixels as gpu's textures take them, with their colours premultiplied by their alpha: draw's images are not premultiplied
+  function onGpu.premultiplied(picture)
+    local imageWidth, imageHeight = drawn.imageSize(picture)
+    local count = imageWidth * imageHeight
+    local pixels = ffi.new("uint8_t[?]", count * 4)
+    ffi.copy(pixels, drawn.imagePixels(picture), count * 4)
+
+    -- ARGB in the native byte order, little-endian: blue, green, red, then alpha
+    for at = 0, count * 4 - 1, 4 do
+      local alpha = pixels[at + 3]
+
+      if alpha < 255 then
+        pixels[at] = math.floor(pixels[at] * alpha / 255 + 0.5)
+        pixels[at + 1] = math.floor(pixels[at + 1] * alpha / 255 + 0.5)
+        pixels[at + 2] = math.floor(pixels[at + 2] * alpha / 255 + 0.5)
+      end
+    end
+
+    return ffi.string(pixels, count * 4)
+  end
+
   function onGpu.image(surface, picture, x, y, width, height)
     local kept = textures[picture]
     local version = drawn.imageVersion(picture)
 
     if kept == nil then
       local imageWidth, imageHeight = drawn.imageSize(picture)
-      kept = { texture = gpu.texture(imageWidth, imageHeight, drawn.imagePixels(picture)) or false, version = version, users = 0 }
+      kept = { texture = gpu.texture(imageWidth, imageHeight, onGpu.premultiplied(picture)) or false, version = version, users = 0 }
       textures[picture] = kept
     elseif kept.version ~= version then
       kept.version = version
 
-      if kept.texture and not gpu.updateTexture(kept.texture, drawn.imagePixels(picture)) then
+      if kept.texture and not gpu.updateTexture(kept.texture, onGpu.premultiplied(picture)) then
         gpu.freeTexture(kept.texture)
         kept.texture = false
       end
@@ -2108,7 +2129,7 @@ function inside.span(span)
     return { text = "", image = span.path }
   end
 
-  ecs.check(span.icon == nil or inside.ICONS[span.icon] == true, ("'%s' is not an icon: %s."):format(tostring(span.icon), inside.ICON_NAMES))
+  ecs.check(span.icon == nil or inside.icons[span.icon] ~= nil, ("'%s' is not an icon: %s."):format(tostring(span.icon), inside.iconNames()))
   return setmetatable({ text = (span.icon or span.image) and "" or tostring(span.text or "") }, { __index = span })
 end
 
@@ -2396,23 +2417,13 @@ function elements.image(source, props)
   return node
 end
 
--- a small picture, a line of text high, in its colour: an eye, open or closed, a padlock, locked or open, a tool's mark, such as move,
--- or a player's button, such as play; the main chunk is near Lua's 200 locals, so the names stay inside this block
-do
-  inside.ICONS = {
-    eye = true, eyeClosed = true, lock = true, lockOpen = true, move = true, turn = true, scale = true, rect = true, shape = true, play = true,
-    playNode = true, pause = true, step = true, stop = true, grid = true, window = true, axes = true, target = true, sparkle = true,
-    motion = true, folder = true, folderPackage = true, file = true, fileText = true, fileCode = true,
-    fileData = true, fileNode = true, fileSound = true, fileFont = true, fileShader = true, fileSettings = true,
-  }
-  inside.ICON_NAMES = "eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings"
-
-  function elements.icon(name, props)
-    ecs.check(inside.ICONS[name] == true, ("'%s' is not an icon: %s."):format(tostring(name), inside.ICON_NAMES))
-    local node = element("icon", props)
-    node.name = name
-    return node
-  end
+-- a small picture, a line of text high, in its colour: one of the icons registered, ui's own, such as an eye, a padlock or a tool's mark,
+-- or another plugin's (DESIGN 5)
+function elements.icon(name, props)
+  ecs.check(inside.icons[name] ~= nil, ("'%s' is not an icon: %s."):format(tostring(name), inside.iconNames()))
+  local node = element("icon", props)
+  node.name = name
+  return node
 end
 
 function elements.space(props)
@@ -3293,390 +3304,148 @@ local function paintGraph(node, surface)
   end
 end
 
--- an icon, drawn from strokes, curves, a circle and a rounded box, which a show records; the main chunk is at Lua's 200 locals, so it is a
--- function of ui's draw, and its helpers stay inside the block
+-- icons: grids of characters registered by name, ui's own and other plugins' alike (DESIGN 5). Each is drawn as an image as large as the
+-- pixels it takes, of how much of each pixel the grid's cells cover, in the colour asked, and kept for the next draw. The main chunk is at
+-- Lua's 200 locals, so the registry is a field of inside and draw.icon is a function of ui's draw
 do
-  -- a stroke between two points, as two triangles offset by half its thickness across it
-  local function stroke(surface, x1, y1, x2, y2, half, color)
-    local length = math.sqrt((x2 - x1) ^ 2 + (y2 - y1) ^ 2)
+  -- each icon by its name: side, the cells across and down, and cells, how much of each cell is covered, from 0 to 1, row after row
+  inside.icons = {}
 
-    if length == 0 then
+  -- the images made, by the icon's name, its side in pixels and its colour; they are dropped together when there are too many, or when an
+  -- icon is registered again, and made again as they are drawn
+  local made, madeCount = {}, 0
+  local MADE = 512
+
+  -- reads a grid: a row a line, '#' a covered cell, '+' a half covered one and '.' an empty one; spaces and tabs are left out, so the rows
+  -- can be indented; gives nil and why when it is not a square of 4 to 64 cells a side
+  local function readIcon(rows)
+    local cells, side, count = {}, nil, 0
+
+    for line in rows:gsub("[ \t\r]", ""):gmatch("[^\n]+") do
+      count = count + 1
+
+      if line:find("[^#+.]") then
+        return nil, ("row %d has a character other than #, + and ."):format(count)
+      end
+
+      side = side or #line
+
+      if #line ~= side then
+        return nil, ("row %d has %d cells, not %d as the first"):format(count, #line, side)
+      end
+
+      for i = 1, side do
+        local cell = line:byte(i)
+        cells[#cells + 1] = cell == 35 and 1 or cell == 43 and 0.5 or 0
+      end
+    end
+
+    if not side or count ~= side or side < 4 or side > 64 then
+      return nil, ("it has %d rows of %d cells, not a square of 4 to 64"):format(count, side or 0)
+    end
+
+    return { side = side, cells = cells }
+  end
+
+  -- registers an icon, or replaces the one of its name, as a plugin that reloads does
+  function inside.registerIcon(name, rows)
+    ecs.check(type(name) == "string" and name ~= "", "An icon needs a name.")
+    ecs.check(type(rows) == "string", ("The icon '%s' needs its rows as a text."):format(name))
+    local icon, message = readIcon(rows)
+    ecs.check(icon ~= nil, ("The icon '%s' cannot be read: %s."):format(name, message))
+    inside.icons[name] = icon
+    clearTable(made)
+    madeCount = 0
+  end
+
+  -- the names of the icons, for a misuse's message
+  function inside.iconNames()
+    local names = {}
+
+    for name in pairs(inside.icons) do
+      names[#names + 1] = name
+    end
+
+    table.sort(names)
+    return table.concat(names, ", ")
+  end
+
+  -- the pixels of an icon of pixels a side, in a colour of #RRGGBB and its alpha: each pixel takes the cells under it, by how much of it
+  -- each covers, so the icon scales smoothly to any size
+  local function iconImage(icon, pixels, red, green, blue, alpha)
+    local side, cells = icon.side, icon.cells
+    local bytes = ffi.new("uint8_t[?]", pixels * pixels * 4)
+    local step = side / pixels
+
+    for py = 0, pixels - 1 do
+      local top, bottom = py * step, (py + 1) * step
+
+      for px = 0, pixels - 1 do
+        local left, right = px * step, (px + 1) * step
+        local covered = 0
+
+        for cy = math.floor(top), math.min(side - 1, math.ceil(bottom) - 1) do
+          local down = math.min(bottom, cy + 1) - math.max(top, cy)
+
+          for cx = math.floor(left), math.min(side - 1, math.ceil(right) - 1) do
+            covered = covered + cells[cy * side + cx + 1] * down * (math.min(right, cx + 1) - math.max(left, cx))
+          end
+        end
+
+        -- ARGB in the native byte order, which is little-endian on every platform OpenECS builds for
+        local at = (py * pixels + px) * 4
+        bytes[at], bytes[at + 1], bytes[at + 2] = blue, green, red
+        bytes[at + 3] = math.floor(alpha * covered / (step * step) + 0.5)
+      end
+    end
+
+    return drawn.newImage(pixels, pixels, ffi.string(bytes, pixels * pixels * 4))
+  end
+
+  -- an icon by its name, in a square of side s whose top left is at x, y; a name that is not registered draws nothing
+  function draw.icon(surface, name, x, y, s, color)
+    local icon = inside.icons[name]
+    local zoom = board.view and board.view.zoom or 1
+    local pixels = math.floor(s * zoom * (surface.scale or 1) + 0.5)
+
+    if not icon or pixels < 1 then
       return
     end
 
-    local nx, ny = -(y2 - y1) / length * half, (x2 - x1) / length * half
-    triangle(surface, x1 + nx, y1 + ny, x2 + nx, y2 + ny, x2 - nx, y2 - ny, color)
-    triangle(surface, x1 + nx, y1 + ny, x2 - nx, y2 - ny, x1 - nx, y1 - ny, color)
-  end
+    -- a theme colour's name is looked up, as draw looks it up, and a disabled element's is faded
+    local hex = draw.disabled.color(color)
 
-  -- strokes through the points of a curve, given as a function from 0 to 1
-  local function curve(surface, at, half, color)
-    local steps = 10
-    local x1, y1 = at(0)
-
-    for i = 1, steps do
-      local x2, y2 = at(i / steps)
-      stroke(surface, x1, y1, x2, y2, half, color)
-      x1, y1 = x2, y2
-    end
-  end
-
-  -- an arrow's head: a triangle whose tip is at x, y, pointing along dx, dy, as long as length and as wide as twice wide
-  local function head(surface, x, y, dx, dy, length, wide, color)
-    local norm = math.sqrt(dx * dx + dy * dy)
-    dx, dy = dx / norm, dy / norm
-    local bx, by = x - dx * length, y - dy * length
-    triangle(surface, x, y, bx - dy * wide, by + dx * wide, bx + dy * wide, by - dx * wide, color)
-  end
-
-  -- the icons drawn in a square of side s by their names, besides the eyes and the padlocks; at(u, v) is the point at u and v, from 0 to
-  -- 1, across and down the square, and half is half a stroke's thickness
-  local shapes = {}
-
-  -- four arrows out from the middle
-  function shapes.move(surface, at, s, half, color)
-    local midX, midY = at(0.5, 0.5)
-
-    for _, way in ipairs({ { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } }) do
-      local endX, endY = at(0.5 + way[1] * 0.3, 0.5 + way[2] * 0.3)
-      local tipX, tipY = at(0.5 + way[1] * 0.46, 0.5 + way[2] * 0.46)
-      stroke(surface, midX, midY, endX, endY, half, color)
-      head(surface, tipX, tipY, way[1], way[2], s * 0.18, s * 0.15, color)
-    end
-  end
-
-  -- three quarters of a circle, with an arrow's head at its end
-  function shapes.turn(surface, at, s, half, color)
-    local cx, cy = at(0.5, 0.5)
-    local radius, from, to = s * 0.32, 0.3 * math.pi, 1.7 * math.pi
-    curve(surface, function(t)
-      local angle = from + t * (to - from)
-      return cx + math.cos(angle) * radius, cy - math.sin(angle) * radius
-    end, half, color)
-    -- the head points along the circle where the arc ends, going round as the angle grows
-    local endX, endY = cx + math.cos(to) * radius, cy - math.sin(to) * radius
-    local dx, dy = -math.sin(to), -math.cos(to)
-    head(surface, endX + dx * s * 0.16, endY + dy * s * 0.16, dx, dy, s * 0.3, s * 0.2, color)
-  end
-
-  -- a square in the lower left, and an arrow out of its corner, up and right
-  function shapes.scale(surface, at, s, half, color)
-    local x1, y1 = at(0.1, 0.46)
-    draw.outline(surface, x1, y1, s * 0.44, s * 0.44, 2 * half, color)
-    local fromX, fromY = at(0.5, 0.5)
-    local toX, toY = at(0.78, 0.22)
-    stroke(surface, fromX, fromY, toX, toY, half, color)
-    local tipX, tipY = at(0.9, 0.1)
-    head(surface, tipX, tipY, 1, -1, s * 0.26, s * 0.15, color)
-  end
-
-  -- a rectangle, with a handle at each corner
-  function shapes.rect(surface, at, s, half, color)
-    local x1, y1 = at(0.16, 0.24)
-    draw.outline(surface, x1, y1, s * 0.68, s * 0.52, 2 * half, color)
-
-    for _, corner in ipairs({ { 0.16, 0.24 }, { 0.84, 0.24 }, { 0.16, 0.76 }, { 0.84, 0.76 } }) do
-      local cx, cy = at(corner[1], corner[2])
-      draw.fill(surface, cx - s * 0.08, cy - s * 0.08, s * 0.16, s * 0.16, color)
-    end
-  end
-
-  -- a polygon's outline, with a dot at each point
-  function shapes.shape(surface, at, s, half, color)
-    local points = { { 0.18, 0.82 }, { 0.1, 0.38 }, { 0.5, 0.12 }, { 0.9, 0.4 }, { 0.76, 0.84 } }
-
-    for i, point in ipairs(points) do
-      local following = points[i % #points + 1]
-      local x1, y1 = at(point[1], point[2])
-      local x2, y2 = at(following[1], following[2])
-      stroke(surface, x1, y1, x2, y2, half, color)
+    if type(hex) == "string" and hex:sub(1, 1) ~= "#" then
+      hex = ecs.setting.get("ecs.color" .. hex:sub(1, 1):upper() .. hex:sub(2))
     end
 
-    for _, point in ipairs(points) do
-      local cx, cy = at(point[1], point[2])
-      draw.circle(surface, cx, cy, s * 0.1, 0, color)
+    if type(hex) ~= "string" or not hex:match("^#%x%x%x%x%x%x") then
+      hex = "#FFFFFF"
     end
-  end
 
-  -- a triangle that points right
-  function shapes.play(surface, at, _, _, color)
-    local x1, y1 = at(0.24, 0.14)
-    local x2, y2 = at(0.24, 0.86)
-    local x3, y3 = at(0.86, 0.5)
-    triangle(surface, x1, y1, x2, y2, x3, y3, color)
-  end
+    local key = name .. "@" .. pixels .. hex
+    local picture = made[key]
 
-  -- a smaller triangle in the upper left, and a node's box in the lower right
-  function shapes.playNode(surface, at, s, half, color)
-    local x1, y1 = at(0.08, 0.08)
-    local x2, y2 = at(0.08, 0.68)
-    local x3, y3 = at(0.58, 0.38)
-    triangle(surface, x1, y1, x2, y2, x3, y3, color)
-    local bx, by = at(0.5, 0.52)
-    draw.roundedOutline(surface, bx, by, s * 0.42, s * 0.38, s * 0.06, 2 * half, color)
-  end
-
-  -- two bars
-  function shapes.pause(surface, at, s, _, color)
-    for _, left in ipairs({ 0.22, 0.6 }) do
-      local bx, by = at(left, 0.16)
-      draw.fill(surface, bx, by, s * 0.18, s * 0.68, color)
-    end
-  end
-
-  -- a triangle that points right, against a bar: the next frame
-  function shapes.step(surface, at, s, _, color)
-    local x1, y1 = at(0.16, 0.16)
-    local x2, y2 = at(0.16, 0.84)
-    local x3, y3 = at(0.64, 0.5)
-    triangle(surface, x1, y1, x2, y2, x3, y3, color)
-    local bx, by = at(0.68, 0.16)
-    draw.fill(surface, bx, by, s * 0.16, s * 0.68, color)
-  end
-
-  -- a square
-  function shapes.stop(surface, at, s, _, color)
-    local bx, by = at(0.2, 0.2)
-    draw.rounded(surface, bx, by, s * 0.6, s * 0.6, s * 0.06, color)
-  end
-
-  -- a grid: three lines across and three down
-  function shapes.grid(surface, at, _, half, color)
-    for _, place in ipairs({ 0.16, 0.5, 0.84 }) do
-      local x1, y1 = at(place, 0.1)
-      local x2, y2 = at(place, 0.9)
-      stroke(surface, x1, y1, x2, y2, half * 0.7, color)
-      x1, y1 = at(0.1, place)
-      x2, y2 = at(0.9, place)
-      stroke(surface, x1, y1, x2, y2, half * 0.7, color)
-    end
-  end
-
-  -- a window: a rectangle with its title's bar
-  function shapes.window(surface, at, s, half, color)
-    local x1, y1 = at(0.1, 0.18)
-    draw.roundedOutline(surface, x1, y1, s * 0.8, s * 0.64, s * 0.06, 2 * half, color)
-    draw.fill(surface, x1, y1, s * 0.8, s * 0.16, color)
-  end
-
-  -- two arrows at a right angle, out of the lower left: the x and y axes
-  function shapes.axes(surface, at, s, half, color)
-    local ox, oy = at(0.2, 0.8)
-    local ex, ey = at(0.76, 0.8)
-    stroke(surface, ox, oy, ex, ey, half, color)
-    local tipX, tipY = at(0.92, 0.8)
-    head(surface, tipX, tipY, 1, 0, s * 0.18, s * 0.15, color)
-    ex, ey = at(0.2, 0.24)
-    stroke(surface, ox, oy, ex, ey, half, color)
-    tipX, tipY = at(0.2, 0.08)
-    head(surface, tipX, tipY, 0, -1, s * 0.18, s * 0.15, color)
-  end
-
-  -- a ring around a dot, such as a light's reach
-  function shapes.target(surface, at, s, half, color)
-    local cx, cy = at(0.5, 0.5)
-    draw.circle(surface, cx, cy, s * 0.38, 2 * half, color)
-    draw.circle(surface, cx, cy, s * 0.1, 0, color)
-  end
-
-  -- a star of four points
-  function shapes.sparkle(surface, at, _, _, color)
-    local points = { { 0.5, 0.06 }, { 0.94, 0.5 }, { 0.5, 0.94 }, { 0.06, 0.5 } }
-    local cx, cy = at(0.5, 0.5)
-
-    for i, point in ipairs(points) do
-      local following = points[i % 4 + 1]
-      local x1, y1 = at(point[1], point[2])
-      local x2, y2 = at(following[1], following[2])
-      local mx, my = at((point[1] + following[1]) / 2 * 0.6 + 0.2, (point[2] + following[2]) / 2 * 0.6 + 0.2)
-      triangle(surface, x1, y1, mx, my, cx, cy, color)
-      triangle(surface, mx, my, x2, y2, cx, cy, color)
-    end
-  end
-
-  -- a ball on the right, with three lines of speed behind it
-  function shapes.motion(surface, at, s, half, color)
-    local cx, cy = at(0.72, 0.5)
-    draw.circle(surface, cx, cy, s * 0.2, 0, color)
-
-    for _, line in ipairs({ { 0.3, 0.08, 0.46 }, { 0.5, 0.04, 0.44 }, { 0.7, 0.08, 0.46 } }) do
-      local x1, y1 = at(line[2], line[1])
-      local x2, y2 = at(line[3], line[1])
-      stroke(surface, x1, y1, x2, y2, half, color)
-    end
-  end
-
-  -- strokes through points given as u, v pairs, with round joins, closed back to the first when closed is true
-  local function lines(surface, at, half, color, points, closed)
-    local count = #points / 2
-
-    for i = 1, closed and count or count - 1 do
-      local j = i % count + 1
-      local x1, y1 = at(points[2 * i - 1], points[2 * i])
-      local x2, y2 = at(points[2 * j - 1], points[2 * j])
-      stroke(surface, x1, y1, x2, y2, half, color)
-      draw.circle(surface, x1, y1, half, 0, color)
-      draw.circle(surface, x2, y2, half, 0, color)
-    end
-  end
-
-  -- a file's page, with its top right corner folded; files draw thinner strokes than the tools' icons, as they are drawn large in a grid
-  local function page(surface, at, half, color)
-    lines(surface, at, half, color, { 0.2, 0.08, 0.58, 0.08, 0.8, 0.3, 0.8, 0.92, 0.2, 0.92 }, true)
-    lines(surface, at, half, color, { 0.58, 0.08, 0.58, 0.3, 0.8, 0.3 })
-  end
-
-  -- a folder: its tab, and its body
-  local function folder(surface, at, half, color)
-    lines(surface, at, half, color, { 0.08, 0.2, 0.38, 0.2, 0.46, 0.3, 0.92, 0.3, 0.92, 0.82, 0.08, 0.82 }, true)
-  end
-
-  function shapes.folder(surface, at, _, half, color)
-    folder(surface, at, half * 0.6, color)
-  end
-
-  -- a folder with a box in it, a package's
-  function shapes.folderPackage(surface, at, _, half, color)
-    folder(surface, at, half * 0.6, color)
-    lines(surface, at, half * 0.6, color, { 0.36, 0.44, 0.64, 0.44, 0.64, 0.7, 0.36, 0.7 }, true)
-    lines(surface, at, half * 0.6, color, { 0.5, 0.44, 0.5, 0.54 })
-  end
-
-  -- a page alone, for a file of no known kind, whose label is its ending
-  function shapes.file(surface, at, _, half, color)
-    page(surface, at, half * 0.6, color)
-  end
-
-  -- a page of lines of text
-  function shapes.fileText(surface, at, _, half, color)
-    page(surface, at, half * 0.6, color)
-
-    for i, v in ipairs({ 0.46, 0.6, 0.74 }) do
-      lines(surface, at, half * 0.6, color, { 0.32, v, i == 3 and 0.54 or 0.68, v })
-    end
-  end
-
-  -- a page of code: < and >
-  function shapes.fileCode(surface, at, _, half, color)
-    page(surface, at, half * 0.6, color)
-    lines(surface, at, half * 0.6, color, { 0.43, 0.48, 0.32, 0.62, 0.43, 0.76 })
-    lines(surface, at, half * 0.6, color, { 0.57, 0.48, 0.68, 0.62, 0.57, 0.76 })
-  end
-
-  -- a page of data: a table's cells
-  function shapes.fileData(surface, at, _, half, color)
-    page(surface, at, half * 0.6, color)
-    lines(surface, at, half * 0.6, color, { 0.32, 0.44, 0.68, 0.44, 0.68, 0.8, 0.32, 0.8 }, true)
-    lines(surface, at, half * 0.6, color, { 0.32, 0.62, 0.68, 0.62 })
-    lines(surface, at, half * 0.6, color, { 0.5, 0.44, 0.5, 0.8 })
-  end
-
-  -- a page of nodes: a parent and its two children, linked
-  function shapes.fileNode(surface, at, s, half, color)
-    page(surface, at, half * 0.6, color)
-    lines(surface, at, half * 0.5, color, { 0.34, 0.8, 0.5, 0.46, 0.66, 0.8 })
-
-    for _, point in ipairs({ { 0.5, 0.46 }, { 0.34, 0.8 }, { 0.66, 0.8 } }) do
-      local cx, cy = at(point[1], point[2])
-      draw.circle(surface, cx, cy, s * 0.065, 0, color)
-    end
-  end
-
-  -- a page of sound: a note
-  function shapes.fileSound(surface, at, s, half, color)
-    page(surface, at, half * 0.6, color)
-    local cx, cy = at(0.42, 0.76)
-    draw.circle(surface, cx, cy, s * 0.07, 0, color)
-    lines(surface, at, half * 0.6, color, { 0.48, 0.76, 0.48, 0.42, 0.64, 0.52 })
-  end
-
-  -- a page of a font: an A
-  function shapes.fileFont(surface, at, _, half, color)
-    page(surface, at, half * 0.6, color)
-    lines(surface, at, half * 0.6, color, { 0.34, 0.8, 0.5, 0.42, 0.66, 0.8 })
-    lines(surface, at, half * 0.6, color, { 0.41, 0.66, 0.59, 0.66 })
-  end
-
-  -- a page of a shader: a star of four points
-  function shapes.fileShader(surface, at, _, half, color)
-    page(surface, at, half * 0.6, color)
-    local points = { { 0.5, 0.38 }, { 0.72, 0.62 }, { 0.5, 0.86 }, { 0.28, 0.62 } }
-    local cx, cy = at(0.5, 0.62)
-
-    for i, point in ipairs(points) do
-      local following = points[i % 4 + 1]
-      local x1, y1 = at(point[1], point[2])
-      local x2, y2 = at(following[1], following[2])
-      local mx, my = at((point[1] + following[1]) / 2 * 0.7 + 0.5 * 0.3, (point[2] + following[2]) / 2 * 0.7 + 0.62 * 0.3)
-      triangle(surface, x1, y1, mx, my, cx, cy, color)
-      triangle(surface, mx, my, x2, y2, cx, cy, color)
-    end
-  end
-
-  -- a page of settings: a gear
-  function shapes.fileSettings(surface, at, s, half, color)
-    page(surface, at, half * 0.6, color)
-    local cx, cy = at(0.5, 0.62)
-    draw.circle(surface, cx, cy, s * 0.11, half * 1.2, color)
-
-    for i = 0, 7 do
-      local angle = i * math.pi / 4
-      stroke(surface, cx + math.cos(angle) * s * 0.12, cy + math.sin(angle) * s * 0.12, cx + math.cos(angle) * s * 0.19,
-        cy + math.sin(angle) * s * 0.19, half * 0.8, color)
-    end
-  end
-
-  -- an icon by its name, in a square of side s whose top left is at x, y
-  function draw.icon(surface, name, x, y, s, color)
-    local cx, top = x + s / 2, y
-    local half = math.max(0.6, s / 16)
-
-    if shapes[name] then
-      shapes[name](surface, function(u, v)
-        return x + u * s, y + v * s
-      end, s, half, color)
-    elseif name == "eye" or name == "eyeClosed" then
-      local cy, across = top + s * 0.5, s * 0.42
-
-      if name == "eye" then
-        -- the lids meet at the corners, and the pupil is between them
-        curve(surface, function(t)
-          local u = 2 * t - 1
-          return cx + u * across, cy - s * 0.24 * (1 - u * u)
-        end, half, color)
-        curve(surface, function(t)
-          local u = 2 * t - 1
-          return cx + u * across, cy + s * 0.24 * (1 - u * u)
-        end, half, color)
-        draw.circle(surface, cx, cy, s * 0.12, 0, color)
-      else
-        -- a shut lid, with its lashes below it
-        local function lid(u)
-          return cx + u * across, cy + s * 0.14 * (1 - u * u)
-        end
-
-        curve(surface, function(t)
-          return lid(2 * t - 1)
-        end, half, color)
-
-        for _, u in ipairs({ -0.55, 0, 0.55 }) do
-          local x, y = lid(u)
-          stroke(surface, x, y, x + u * s * 0.12, y + s * 0.16, half, color)
-        end
+    if not picture then
+      if madeCount >= MADE then
+        clearTable(made)
+        madeCount = 0
       end
-    else
-      -- the body, and the shackle's arch over it: an open padlock's shackle is lifted, and only its left leg reaches the body
-      local bodyTop, radius = top + s * 0.48, s * 0.2
-      draw.rounded(surface, cx - s * 0.32, bodyTop, s * 0.64, s * 0.42, s * 0.08, color)
-      local archY = name == "lock" and top + s * 0.3 or top + s * 0.2
-      curve(surface, function(t)
-        local angle = math.pi + t * math.pi
-        return cx + math.cos(angle) * radius, archY + math.sin(angle) * radius
-      end, half, color)
-      stroke(surface, cx - radius, archY, cx - radius, bodyTop, half, color)
-      stroke(surface, cx + radius, archY, cx + radius, name == "lock" and bodyTop or archY + s * 0.08, half, color)
+
+      local alpha = #hex >= 9 and tonumber(hex:sub(8, 9), 16) or 255
+      picture = iconImage(icon, pixels, tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16), tonumber(hex:sub(6, 7), 16), alpha)
+      made[key], madeCount = picture or false, madeCount + 1
+    end
+
+    if picture then
+      draw.image(surface, picture, x, y, s, s)
     end
   end
+end
+
+-- ui's own icons, from the file beside this one, registered as another plugin's are
+for name, rows in pairs(dofile(ecs.plugin.folder .. "icons.lua")) do
+  inside.registerIcon(name, rows)
 end
 
 local function paintDisclosure(node, surface)
@@ -7809,11 +7578,18 @@ ecs.service.register({
   },
   icon = {
     sig = "value<ui.Element>(string name, value<ui.Props?> props)",
-    doc = "A small picture, a line of text high and drawn from shapes in its color, the text's colour if missing\n"
-        .. "@param name The picture: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings\n"
+    doc = "A small picture, a line of text high, of a registered icon in its color, the text's colour if missing\n"
+        .. "@param name The icon's name: one of ui's, eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader and fileSettings, or one that a plugin registered with registerIcon\n"
         .. "@param props The icon's properties (ui.Props), such as color, tooltip, and label, a short text written small inside it, such as a file's ending on a page\n"
         .. "@return The icon element",
     fn = elements.icon,
+  },
+  registerIcon = {
+    sig = "void(string name, string rows)",
+    doc = "Register an icon, which icon elements and spans name, or replace the one of its name, as a plugin that reloads does; name a plugin's own icons after it, such as sketch.brush\n"
+        .. "@param name The icon's name\n"
+        .. "@param rows Its grid, a row a line: # a covered cell, + a half covered one and . an empty one, a square of 4 to 64 cells a side, 16 as ui's own; spaces and tabs are left out. ui draws it in one colour, smoothly at any size",
+    fn = inside.registerIcon,
   },
   space = {
     sig = "value<ui.Element>(value<ui.Props?> props)",
