@@ -1,5 +1,5 @@
 // The net standard plugin: TCP connections and servers, TLS connections and servers, and UDP sockets, that never block the program (DESIGN 9).
-// SDL_net resolves names and moves data in the background; a plugin asks for the state of a connection and takes what arrived when it wants, such as from a timer.
+// SDL_net resolves names and moves data in the background; a plugin asks for the state of a connection and takes what arrived when it wants, such as from a timer, or when a watch tells it that something arrived.
 
 // SDL_net is compiled into this plugin (DESIGN 1); its functions stay inside it, and it finds the network interfaces with getifaddrs, as its own build does on Linux
 // its socket code needs the POSIX names that strict C23 leaves out
@@ -52,6 +52,23 @@ typedef enum NetState
     NetState_Connected = 1,
 } NetState;
 
+/// @brief The function that a watched connection calls on the main thread when something arrived (DESIGN 9).
+typedef void (*NetArrivedFunction)(void);
+
+/// @brief A watch of a connection: a thread that waits for its socket to have something to read, and tells the main thread.
+/// Its connection and each call that waits for the main thread hold it; the last to let go frees it.
+typedef struct NetWatch
+{
+    struct NetConnection *connection; // main thread only: nullptr once the watch stopped
+    NetArrivedFunction Arrived;       // main thread only
+    SDL_Thread *thread;               // nullptr until the socket exists
+    Socket handle;                    // the socket's own handle, which the thread waits on; SDL_net's socket is the main thread's
+    SDL_AtomicInt stop;               // the thread ends
+    SDL_Semaphore *told;              // the main thread called Arrived, so the thread waits again
+    SDL_AtomicInt holders;
+    ECSTimer resolving; // moves a connection on while its host's name resolves, as nothing else may call it
+} NetWatch;
+
 /// @brief A TCP connection: to a host, while its name resolves, then a stream socket.
 typedef struct NetConnection
 {
@@ -64,6 +81,7 @@ typedef struct NetConnection
     mbedtls_ssl_context *tls;     // a TLS connection's state, or nullptr for plain TCP
     bool secured;                 // the TLS handshake is done
     struct NetServer *acceptedBy; // the TLS server that accepted it, whose configuration it uses, or nullptr
+    NetWatch *watch;              // nullptr unless it is watched
 } NetConnection;
 
 /// @brief A server that waits for TCP connections, and for TLS, its certificate, key and configuration.
@@ -391,6 +409,200 @@ static void NetAdvance(NetConnection *connection)
     }
 }
 
+#pragma region Watches
+
+/// @brief How long the thread of a watch waits at most before it looks whether it must end, in milliseconds: stopping a watch waits
+/// for it, as the socket must not close while the thread waits on its handle.
+#define NET_WATCH_WAIT 20
+
+static void NetWatchRelease(NetWatch *watch)
+{
+    if (SDL_AddAtomicInt(&watch->holders, -1) == 1)
+    {
+        SDL_DestroySemaphore(watch->told);
+        SDL_free(watch);
+    }
+}
+
+static void NetWatchStop(NetConnection *connection);
+
+/// @brief On the main thread: tells the watch's function that something arrived, then lets the thread wait again. A TLS connection
+/// that holds decrypted data that receive did not take is told again at the next pass, as its socket has nothing more to read.
+static void NetArrive(void *data)
+{
+    NetWatch *watch = data;
+
+    if (watch->connection != nullptr)
+    {
+        watch->Arrived();
+    }
+
+    // the function may have closed the connection, which stops the watch
+    NetConnection *connection = watch->connection;
+
+    if (connection != nullptr && connection->failed)
+    {
+        NetWatchStop(connection);
+    }
+    else if (connection != nullptr && connection->tls != nullptr && connection->secured && mbedtls_ssl_get_bytes_avail(connection->tls) > 0)
+    {
+        SDL_AddAtomicInt(&watch->holders, 1);
+
+        if (ECS_RunOnMainThread(NetArrive, watch) != SHUResult_Ok)
+        {
+            NetWatchRelease(watch);
+        }
+    }
+
+    SDL_SignalSemaphore(watch->told);
+    NetWatchRelease(watch);
+}
+
+/// @brief The thread of a watch: waits until its socket has something to read, or closed, and tells the main thread; then waits until
+/// the main thread has called the function, so what waits unread is told once for each pass of the main loop, not without end.
+static int NetWatchRun(void *data)
+{
+    NetWatch *watch = data;
+
+    while (SDL_GetAtomicInt(&watch->stop) == 0)
+    {
+        struct pollfd wanted = {.fd = watch->handle, .events = POLLIN};
+
+        if (poll(&wanted, 1, NET_WATCH_WAIT) <= 0 || SDL_GetAtomicInt(&watch->stop) != 0)
+        {
+            continue;
+        }
+
+        SDL_AddAtomicInt(&watch->holders, 1);
+
+        if (ECS_RunOnMainThread(NetArrive, watch) != SHUResult_Ok)
+        {
+            NetWatchRelease(watch);
+            SDL_Delay(NET_WATCH_WAIT);
+            continue;
+        }
+
+        while (SDL_GetAtomicInt(&watch->stop) == 0 && !SDL_WaitSemaphoreTimeout(watch->told, NET_WATCH_WAIT))
+        {
+        }
+    }
+
+    return 0;
+}
+
+static void NetWatchStart(NetConnection *connection);
+
+/// @brief Moves on a watched connection whose host's name resolves, as nothing else may call it, until it has a socket or fails.
+static void NetWatchResolve(void *data)
+{
+    NetConnection *connection = data;
+    NetAdvance(connection);
+
+    if (connection->socket != nullptr || connection->failed)
+    {
+        ECSTimer_Stop(&connection->watch->resolving);
+        NetWatchStart(connection);
+    }
+}
+
+/// @brief Starts the thread of a watch once its connection has a socket; until then a timer moves the connection on. A connection that
+/// failed is told at once, so the watch's owner reads its status.
+static void NetWatchStart(NetConnection *connection)
+{
+    NetWatch *watch = connection->watch;
+
+    if (watch->thread != nullptr || watch->resolving != nullptr)
+    {
+        return;
+    }
+
+    if (connection->failed)
+    {
+        SDL_AddAtomicInt(&watch->holders, 1);
+
+        if (ECS_RunOnMainThread(NetArrive, watch) != SHUResult_Ok)
+        {
+            NetWatchRelease(watch);
+        }
+
+        return;
+    }
+
+    if (connection->socket == nullptr)
+    {
+        if (ECSTimer_Start(NET.plugin, &watch->resolving, NET_WATCH_WAIT / 1000.0, true, NetWatchResolve, connection) != SHUResult_Ok)
+        {
+            ECS_LogError(NET.plugin, "A watch cannot wait for its connection: out of memory.");
+        }
+
+        return;
+    }
+
+    watch->handle = connection->socket->handle;
+    watch->thread = SDL_CreateThread(NetWatchRun, "net watch", watch);
+
+    if (watch->thread == nullptr)
+    {
+        ECS_LogError(NET.plugin, "A watch cannot start its thread: %s", SDL_GetError());
+    }
+}
+
+/// @brief Stops a connection's watch, if it has one, before its socket closes: its thread ends, and the calls that wait for the main
+/// thread call nothing.
+static void NetWatchStop(NetConnection *connection)
+{
+    NetWatch *watch = connection->watch;
+
+    if (watch == nullptr)
+    {
+        return;
+    }
+
+    connection->watch = nullptr;
+    watch->connection = nullptr;
+    ECSTimer_Stop(&watch->resolving);
+    SDL_SetAtomicInt(&watch->stop, 1);
+    SDL_SignalSemaphore(watch->told);
+    SDL_WaitThread(watch->thread, nullptr);
+    ECSService_ReleaseCallback((ECSFunction)watch->Arrived);
+    NetWatchRelease(watch);
+}
+
+static bool NetWatchConnection(void *connectionHandle, NetArrivedFunction Arrived, const char **retError)
+{
+    NetConnection *connection = connectionHandle;
+    *retError = nullptr;
+
+    if (!ECS_Check(NET.plugin, Arrived != nullptr, "A watch needs an arrived function."))
+    {
+        return false;
+    }
+
+    // watching again replaces the function
+    NetWatchStop(connection);
+    NetWatch *watch = SDL_calloc(1, sizeof(NetWatch));
+    SDL_Semaphore *told = watch != nullptr ? SDL_CreateSemaphore(0) : nullptr;
+
+    if (told == nullptr)
+    {
+        SDL_free(watch);
+        ECSService_ReleaseCallback((ECSFunction)Arrived);
+        ECS_Fail(NET.plugin, retError, "out of memory");
+        return false;
+    }
+
+    watch->connection = connection;
+    watch->Arrived = Arrived;
+    watch->told = told;
+    SDL_SetAtomicInt(&watch->holders, 1);
+    connection->watch = watch;
+    NetAdvance(connection);
+    NetWatchStart(connection);
+    return true;
+}
+
+#pragma endregion Watches
+
 static void NetConnectionDestroy(void *object);
 
 static void *NetConnect(const char *host, i32 port, const char **retError)
@@ -426,6 +638,7 @@ static void *NetConnect(const char *host, i32 port, const char **retError)
 static void NetConnectionDestroy(void *object)
 {
     NetConnection *connection = object;
+    NetWatchStop(connection);
 
     if (connection->tls != nullptr)
     {
@@ -615,6 +828,7 @@ static void NetClose(void *connectionHandle)
 {
     NetConnection *connection = connectionHandle;
 
+    NetWatchStop(connection);
     NET_DestroyStreamSocket(connection->socket);
     connection->socket = nullptr;
     NetFailConnection(connection, "It was closed.");
@@ -1091,6 +1305,13 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param maxBytes The most bytes to take, above 0\n"
          "@param error Why nothing can be taken, as memory ran out; nothing otherwise, also when nothing has arrived\n"
          "@return What arrived, kept until the next receive on the connection; empty if nothing has"},
+        {"watch", (ECSFunction)NetWatchConnection, "bool(handle<net.connection> connection, keep fn<void()> arrived, out string error)",
+         "Watch a connection: arrived is called on the main thread when something arrives, so a plugin takes it at once, with no timer\n"
+         "@param connection The connection; one whose host's name resolves is watched once it connects\n"
+         "@param arrived Called on the main thread when data arrives, or the connection closes or fails, once for each pass of the main loop while what arrived is not taken; "
+         "it replaces the function of an earlier watch, and closing the connection ends the watch\n"
+         "@param error Why it cannot be watched, as memory ran out; nothing if it is\n"
+         "@return True if it is watched"},
         {"close", (ECSFunction)NetClose, "void(handle<net.connection> connection)",
          "Close a connection\n"
          "@param connection The connection; its status is -1 after"},
@@ -1163,6 +1384,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"connection", "error", "error"},
         {"connection", "send", "send"},
         {"connection", "receive", "receive"},
+        {"connection", "watch", "watch"},
         {"connection", "close", "close"},
         {"server", "accept", "accept"},
         {"server", "port", "port"},
