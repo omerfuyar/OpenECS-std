@@ -137,6 +137,7 @@ struct UiProps
     const char *icon;              // a section's icon before its title, as ui's icon names it
     UiFlag fold;                   // UI_FALSE: a section whose heading does not fold, always open
     const char *unit;              // a number's unit, such as "px", dimmed at its right while it is not typed in
+    const char *note;              // a property's note, such as a setting's description: a dimmed line under its row, which wraps
     UiFlag wrap;                   // text that breaks into lines at its width, or a row whose children go on more lines when they do not fit
     const char *wrapMark;          // what a text that wraps shows, dimmed, at the start of each line after a break, such as "↪ "; its lines start after it
     i32 maxLines;                  // the most lines a text shows: it wraps, and its last shown line ends with an ellipsis when more follow
@@ -435,6 +436,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetString(table, "slot", props->slot);
     Ui_SetString(table, "icon", props->icon);
     Ui_SetString(table, "unit", props->unit);
+    Ui_SetString(table, "note", props->note);
 
     const struct
     {

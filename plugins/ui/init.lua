@@ -1571,7 +1571,7 @@ local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step digits smooth valid open up alpha secret disabled placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
-  .. "slot icon fold unit "
+  .. "slot icon fold unit note "
   .. "anchor x y side shape wires grid minZoom maxZoom onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag "
   .. "onMove"):gmatch("%S+") do
   PROPS[name] = true
@@ -2367,8 +2367,7 @@ function elements.number(value, props)
   local node = elements.field("", props)
   local onChange, onSubmit = node.onChange, node.onSubmit
   node.isNumber = true
-  -- a number stands at the field's right, with at most 3 digits after the point, unless the panel says otherwise (DESIGN 5)
-  node.align = node.align or "end"
+  -- a number shows at most 3 digits after the point, unless the panel says otherwise, at the field's left as every field's text (DESIGN 5)
   node.digits = node.digits or 3
   ecs.check(node.digits == nil or (type(node.digits) == "number" and node.digits >= 0 and node.digits <= 14 and node.digits % 1 == 0),
     "A number's digits are a whole number from 0 to 14.")
@@ -2508,14 +2507,22 @@ function elements.icon(name, props)
   return node
 end
 
--- a property: a label and its control on one row (DESIGN 5). The children are the control and what goes with it, at the row's right edge,
--- where a field, a path or a dropdown grows from the label to the edge; a child with slot = "start", such as a lock, stands before the
--- label, and one with slot = "end", such as a reset, after the others. The labels of the properties of one column are as wide as the
--- widest of them, at most half the column, and a longer one is cut; the tooltip is the label's, such as what the property means
+-- a property: a label and its controls on one row (DESIGN 5). The row is split at a fixed share, the label's part on the left, two fifths,
+-- and the controls' part on the right, so the controls of every property start at one place, whatever the labels. A field, a number, a
+-- path, a dropdown and a slider grow to fill the controls' part, sharing it when there are several; a check box, a colour or a button keeps
+-- its width, at the part's right when nothing grows. A child with slot = "start", such as a lock, stands before the label, in the label's
+-- part, and one with slot = "end", such as a reset, after the controls, taking its room from them. A label too long for its part is cut;
+-- the tooltip is the label's, such as what the property means. A note, such as a setting's description, is a dimmed line under the row,
+-- which wraps: the property is then a column of the two, which takes the id, the padding and the background
 function elements.property(label, props, children)
   props = props or {}
   local rowProps = shallowCopy(props)
-  rowProps.tooltip = nil
+  rowProps.tooltip, rowProps.note = nil, nil
+
+  if props.note then
+    rowProps.id, rowProps.padding, rowProps.background, rowProps.hoverBackground, rowProps.border = nil, nil, nil, nil, nil
+  end
+
   rowProps.gap = rowProps.gap or 6
   rowProps.align = rowProps.align or "center"
 
@@ -2523,8 +2530,11 @@ function elements.property(label, props, children)
     rowProps.stretch = true
   end
 
-  local node = element("row", rowProps, {})
-  local start, middle, finish, grows = {}, {}, {}, false
+  local gap = rowProps.gap
+  local left = element("row", { width = 0, grow = 2, gap = gap, align = "center" }, {})
+  local right = element("row", { width = 0, grow = 3, gap = gap, align = "center" }, {})
+  local node = element("row", rowProps, { left, right })
+  local middle, finish, grows = {}, {}, false
   local count = #(children or {})
 
   for place = 1, count do
@@ -2532,38 +2542,45 @@ function elements.property(label, props, children)
 
     if child then
       child.place = place
-      local into = child.slot == "start" and start or child.slot == "end" and finish or middle
 
-      if into == middle and child.grow == nil and child.width == nil and ((child.type == "field" and not child.isNumber) or child.type == "dropdown" or child.isPath) then
-        child.grow = 1
+      if child.slot == "start" then
+        left.children[#left.children + 1] = child
+      else
+        local into = child.slot == "end" and finish or middle
+
+        if into == middle and child.grow == nil and child.width == nil
+          and (child.type == "field" or child.type == "dropdown" or child.type == "slider" or child.isPath) then
+          child.grow = 1
+        end
+
+        grows = grows or (into == middle and child.grow ~= nil and child.grow ~= 0 and child.grow ~= false)
+        into[#into + 1] = child
       end
-
-      grows = grows or (into == middle and child.grow ~= nil and child.grow ~= 0 and child.grow ~= false)
-      into[#into + 1] = child
     end
   end
 
-  local text = elements.text(type(label) == "table" and label or tostring(label or ""), { tooltip = props.tooltip, maxLines = 1 })
-  text.place, text.propertyLabel = count + 1, true
+  local text = elements.text(type(label) == "table" and label or tostring(label or ""), { tooltip = props.tooltip, maxLines = 1, width = 0, grow = 1 })
+  text.place = count + 1
+  left.children[#left.children + 1] = text
 
-  for _, child in ipairs(start) do
-    node.children[#node.children + 1] = child
-  end
-
-  node.children[#node.children + 1] = text
-
+  -- with nothing that grows, the controls stand at the part's right
   if not grows then
     local space = elements.space()
     space.place = count + 2
-    node.children[#node.children + 1] = space
+    right.children[#right.children + 1] = space
   end
 
   for _, child in ipairs(middle) do
-    node.children[#node.children + 1] = child
+    right.children[#right.children + 1] = child
   end
 
   for _, child in ipairs(finish) do
-    node.children[#node.children + 1] = child
+    right.children[#right.children + 1] = child
+  end
+
+  if props.note then
+    return element("column", { id = props.id, padding = props.padding, background = props.background, hoverBackground = props.hoverBackground,
+      border = props.border, gap = 2, stretch = true, grow = props.grow }, { node, elements.text(props.note, { style = styles.note, wrap = true }) })
   end
 
   return node
@@ -2758,26 +2775,6 @@ local function measureChildren(node, state, room)
     inner = width - 2 * paddingOf(node) - (node.type == "scroll" and size.scrollbarWidth + 4 or 0)
   end
 
-  -- the labels of a column's properties are as wide as the widest of them, at most half the column (DESIGN 5)
-  if not horizontal(node) then
-    local widest, labels = 0, nil
-
-    for _, child in ipairs(node.children) do
-      for _, part in ipairs(child.children or {}) do
-        if part.propertyLabel then
-          labels = labels or {}
-          labels[#labels + 1] = part
-          part.width = nil
-          widest = math.max(widest, (measure(part, state, nil)))
-        end
-      end
-    end
-
-    for _, label in ipairs(labels or {}) do
-      label.width = inner and math.min(widest, inner / 2) or widest
-    end
-  end
-
   for _, child in ipairs(node.children) do
     local childWidth, childHeight = measure(child, state, inner)
 
@@ -2916,10 +2913,11 @@ function measure(node, state, room)
   local width, height
 
   if node.type == "text" and node.spans then
-    layout.spanLines = layoutSpans(node, textSize, node.wrap and (node.width or room) or nil)
+    -- spans that wrap break at the room that their text is given, as a plain text's do, a width of 0 that grows being the room
+    layout.spanLines = layoutSpans(node, textSize, node.wrap and innerWidthOf(node, room) or nil)
 
     if node.maxLines then
-      layout.spanLines = inside.cutLines(layout.spanLines, node.maxLines, font, textSize, node.wrap and (node.width or room) or nil)
+      layout.spanLines = inside.cutLines(layout.spanLines, node.maxLines, font, textSize, node.wrap and innerWidthOf(node, room) or nil)
     end
 
     width, height = 0, #layout.spanLines * line
@@ -3898,7 +3896,22 @@ function paint(node, surface, state)
       shown, color = tostring(node.placeholder), "textDim"
     end
 
-    draw.text(surface, font, ellipsize(font, shown, textSize, room), box.x + size.paddingX, textY, textSize, color)
+    -- with folders, the chosen path's folders are dimmed before its name, so the eye finds the name, and two of one name still differ;
+    -- a path too long cuts its folders first (DESIGN 5)
+    local separator = node.value ~= nil and type(node.folders) == "string" and node.folders ~= "" and node.folders or nil
+    local last = separator and select(2, shown:find(".*" .. separator:gsub("%p", "%%%0")))
+
+    if last and last < #shown then
+      local name = shown:sub(last + 1)
+      local nameWidth = measureText(font, name, textSize)
+      local folders = room > nameWidth and ellipsize(font, shown:sub(1, last), textSize, room - nameWidth) or ""
+      local foldersWidth = folders ~= "" and measureText(font, folders, textSize) or 0
+      draw.text(surface, font, folders, box.x + size.paddingX, textY, textSize, "textDim")
+      draw.text(surface, font, ellipsize(font, name, textSize, room - foldersWidth), box.x + size.paddingX + foldersWidth, textY, textSize, color)
+    else
+      draw.text(surface, font, ellipsize(font, shown, textSize, room), box.x + size.paddingX, textY, textSize, color)
+    end
+
     arrow(surface, box.x + box.width - size.paddingX - line / 4, box.y + box.height / 2, line / 4, "textDim")
   elseif node.type == "selector" and node.look == "tabs" then
     paintTabs(node, surface, state)
@@ -7698,7 +7711,7 @@ local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step digits smooth valid alpha secret disabled placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
-  .. "slot icon fold unit "
+  .. "slot icon fold unit note "
   .. "side shape grid minZoom maxZoom onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
 end
@@ -8352,7 +8365,7 @@ ecs.service.register({
   icon = {
     sig = "value<ui.Element>(string name, value<ui.Props?> props)",
     doc = "A small picture, a line of text high, of a registered icon in its color, the text's colour if missing\n"
-        .. "@param name The icon's name: one of ui's, eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader, fileSettings, info, done, warning and error, or one that a plugin registered with registerIcon\n"
+        .. "@param name The icon's name: one of ui's, eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader, fileSettings, info, done, warning, error and reset, or one that a plugin registered with registerIcon\n"
         .. "@param props The icon's properties (ui.Props), such as color, tooltip, and label, a short text written small inside it, such as a file's ending on a page\n"
         .. "@return The icon element",
     fn = elements.icon,

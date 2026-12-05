@@ -258,25 +258,20 @@ local function valueBelowUser(setting)
 end
 
 function Settings:settingRow(setting)
-  -- a setting that the user changed shows its name in the accent, and a button that takes the change away
+  -- a setting that the user changed shows its name in the accent, and a button after its control that takes the change away
   local changed = setting.layer == "user"
-  local reset = changed and ui.button("Reset", {
+  local reset = changed and ui.button({ ui.icon("reset") }, {
     id = "reset:" .. setting.name,
-    tooltip = "Back to " .. show(valueBelowUser(setting)),
+    slot = "end",
+    tooltip = "Reset: back to " .. show(valueBelowUser(setting)),
     onClick = function()
       self:set(setting, nil)
     end,
-  }) or ui.space({ width = 0, grow = 0 })
+  }) or false
 
-  return ui.row({ id = "row:" .. setting.name, padding = 6, gap = 12 }, {
-    -- both columns start from no width and share the row, so every row's control has the same place
-    ui.column({ width = 0, grow = 3, gap = 2 }, {
-      ui.text(setting.name, { color = changed and "accent" or nil }),
-      -- the description wraps within its column, so it never runs under the control
-      ui.text(setting.description, { style = STYLES.note, wrap = true }),
-    }),
-    ui.row({ width = 0, grow = 2, gap = 6 }, { self:control(setting), reset }),
-  })
+  -- a property row, as every panel's, with the setting's description under it: the names of a section line up, and so do the controls
+  return ui.property({ { text = setting.name, color = changed and "accent" or nil } }, { id = "row:" .. setting.name, padding = 6, note = setting.description },
+    { self:control(setting), reset })
 end
 
 -- changes the chosen setting one step, in the user's settings file
