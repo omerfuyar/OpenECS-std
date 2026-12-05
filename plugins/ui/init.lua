@@ -4180,9 +4180,10 @@ end
 
 -- opens a dropdown's choices below it, in a popup of ui's elements (ui.popup): a list of rows, which a click or Return chooses one of, as
 -- a list's item. Typing searches: the popup shows what is typed in its first row, and below it only the choices that hold it, whatever
--- their case; Backspace takes a character off. With `folders`, a separator such as ".", the choices are paths: the popup shows one folder
--- at a time, its folders first, which a click, Return or Right opens in place, and a first row that goes back to the folder above, as Left
--- and Backspace do; a search looks in every folder, and shows the whole paths
+-- their case; Backspace takes a character off. With `folders`, a separator such as ".", the choices are paths: a panel's dropdown opens
+-- the core's menu by folder instead, and a popup's shows one folder at a time, its folders first, which a click, Return or Right opens in
+-- place, and a first row that goes back to the folder above, as Left and Backspace do; a search looks in every folder, and shows the whole
+-- paths
 local function openDropdown(panel, state, node)
   -- the popup outlives the element, which the panel's next show recycles, so it keeps a copy
   node = shallowCopy(node)
@@ -4202,6 +4203,67 @@ local function openDropdown(panel, state, node)
   local width = box.width
   local scale = state.scale
   local separator = type(node.folders) == "string" and node.folders ~= "" and node.folders or nil
+
+  -- with folders, in a panel, the choices are the core's menu below the dropdown, a submenu for each folder, its folders before its choices,
+  -- as every long list of the tool is, where typing searches every folder (DESIGN 5); a popup has no such menu, and shows a folder at a time
+  if separator and not state.popup then
+    local function level()
+      return { folders = {}, byName = {}, leaves = {} }
+    end
+
+    local root = level()
+
+    for _, choice in ipairs(all) do
+      local text, at, start = tostring(choice), root, 1
+
+      while true do
+        local found = text:find(separator, start, true)
+
+        if not found then
+          break
+        end
+
+        local name = text:sub(start, found - 1)
+
+        if not at.byName[name] then
+          at.byName[name] = level()
+          at.folders[#at.folders + 1] = name
+        end
+
+        at, start = at.byName[name], found + #separator
+      end
+
+      at.leaves[#at.leaves + 1] = {
+        label = text:sub(start),
+        checked = choice == node.value or nil,
+        onClick = function()
+          if choice ~= node.value then
+            call(node.onChange, choice)
+          end
+
+          panel:redraw()
+        end,
+      }
+    end
+
+    local function entries(from)
+      local list = {}
+
+      for _, name in ipairs(from.folders) do
+        list[#list + 1] = { label = name, entries = entries(from.byName[name]) }
+      end
+
+      for _, leaf in ipairs(from.leaves) do
+        list[#list + 1] = leaf
+      end
+
+      return list
+    end
+
+    panel:openMenuAt(entries(root), box.x * scale, (box.y + box.height) * scale)
+    return
+  end
+
   local hover = 1
   local typed = ""
   local folder = ""

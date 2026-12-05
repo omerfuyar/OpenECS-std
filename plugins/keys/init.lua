@@ -11,6 +11,8 @@ local STYLES = ui.styles()
 local STATE_VERSION = 2
 
 local PREFIX = "prefix"
+-- what sets a plugin's folder apart from its scopes in the dropdown of Add a key
+local SCOPE_FOLDER = " › "
 local TOOL = "" -- the whole tool's scope, in tables keyed by scope; ecs.key takes nil for it
 
 local lists = {} -- every open list's state, by its panel handle
@@ -217,10 +219,12 @@ function Keys:scopeChoices()
     scopes[#scopes + 1] = name
   end
 
+  -- a panel type's scope and its plugin's are in a folder of the plugin's name, which the dropdown's menu opens as a submenu
   local texts = {}
 
   for i, scope in ipairs(scopes) do
-    texts[i] = scopeTitle(scope, self.titles)
+    local plugin = scope ~= TOOL and scope ~= PREFIX and scope:match("^[^.]+")
+    texts[i] = plugin and plugin .. SCOPE_FOLDER .. (scope == plugin and "Every panel" or self.titles[scope] or scope) or scopeTitle(scope, self.titles)
   end
 
   return scopes, texts
@@ -253,6 +257,7 @@ function Keys:addRow()
       }),
       ui.dropdown(self.newScope or 1, scopeTexts, {
         id = "new:scope",
+        folders = SCOPE_FOLDER,
         width = 0,
         grow = 2,
         onChange = function(selected)

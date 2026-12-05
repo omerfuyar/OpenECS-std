@@ -273,7 +273,7 @@
 ---@field keys? string|string[] The key combination that does what it does, or a selector's or tabs' list of them, one for each choice, which
 ---the choice's tooltip names; a missing or empty one names none.
 ---@field onChange? fun(choice: integer) Gets the number of the chosen one, from 1, when it is another.
----@field folders? string A dropdown's separator of folders, such as ".": its choices are paths, shown a folder at a time.
+---@field folders? string A dropdown's separator of folders, such as ".": its choices are paths: a panel's dropdown opens the core's menu, a submenu for each folder; one in a popup shows a folder at a time.
 ---@field placeholder? string The text a dropdown shows, dimmed, while nothing is chosen.
 
 ---A field; it needs an id, which keeps what is typed.

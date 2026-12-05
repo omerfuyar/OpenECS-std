@@ -170,7 +170,7 @@ struct UiProps
     const char *dialog;            // a path's file dialog: "openFile", "saveFile" or "openFolder"
     const char *pattern;           // the extensions a path's file dialog shows, such as "ttf;otf"
     const char *results;           // a search's list that shows what matches, which Up and Down choose in while the search has the keys
-    const char *folders;           // a dropdown's separator of folders, such as ".": its choices are paths, shown a folder at a time
+    const char *folders;           // a dropdown's separator of folders, such as ".": its choices are paths, in the core's menu by folder, or a folder at a time in a popup
     const char *side;              // a pin's side, which its wires leave it to: "out", to the right, or "in", to the left
     const char *shape;             // a pin's shape: "dot" or "triangle"
     f64 grid;                      // a board's grid step, which a drag puts moved blocks on and an arrow moves them by; 16 if 0, none for UI_ZERO
