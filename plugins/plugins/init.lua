@@ -9,8 +9,8 @@ local ui = require("ui")
 -- ui's own styles, which the first-party views share so they look alike
 local STYLES = ui.styles()
 
--- version of a list's saved state: the plugin that was chosen, and the sections closed
-local STATE_VERSION = 2
+-- version of a list's saved state: the plugin that was chosen; ui keeps the closed sections beside it
+local STATE_VERSION = 3
 
 local lists = {} -- every open list's state, by its panel handle
 
@@ -86,42 +86,41 @@ end
 local Plugins = {}
 Plugins.__index = Plugins
 
--- whether an origin's section shows open: while the list searches, every section with a plugin that matches does
-function Plugins:isOpen(origin)
-  return self.query ~= "" or not self.closed[origin]
-end
-
--- the plugins that match the list's search, by name, description, state or the plugins they need and that need them; the list's items are
--- the plugins of the open sections, in the sections' order, which Up and Down choose
+-- the plugins that match the list's search, by name, description, state or the plugins they need and that need them; the chosen one stays
+-- chosen while it shows, or the first is chosen, in the sections' order
 function Plugins:refresh()
-  local chosen = self.items[self.selected]
-  self.plugins, self.items = {}, {}
+  self.plugins = {}
+  local shown = false
 
   for _, entry in ipairs(readPlugins()) do
     local texts = { entry.name, entry.description or "", entry.version or "", stateText(entry), table.concat(entry.depends or {}, " "), table.concat(entry.neededBy, " ") }
 
     if ui.matches(self.query, table.concat(texts, "\n")) then
       self.plugins[#self.plugins + 1] = entry
+      shown = shown or entry.name == self.chosen
     end
   end
 
-  for _, section in ipairs(ORIGINS) do
-    for _, entry in ipairs(self.plugins) do
-      if entry.origin == section.origin and self:isOpen(section.origin) then
-        self.items[#self.items + 1] = entry
+  if not shown then
+    self.chosen = nil
+
+    for _, section in ipairs(ORIGINS) do
+      for _, entry in ipairs(self.plugins) do
+        self.chosen = self.chosen or (entry.origin == section.origin and entry.name or nil)
       end
     end
   end
 
-  self.selected = math.min(math.max(self.selected, 1), math.max(#self.items, 1))
+  self.panel:redraw()
+end
 
-  for i, entry in ipairs(self.items) do
-    if chosen and entry.name == chosen.name then
-      self.selected = i
+-- the chosen plugin, or nil when none matches the search
+function Plugins:chosenEntry()
+  for _, entry in ipairs(self.plugins) do
+    if entry.name == self.chosen then
+      return entry
     end
   end
-
-  self.panel:redraw()
 end
 
 -- a plugin's buttons, at the right of its row: Enable or Disable, and Reload; the core makes the change when the current pass of the main
@@ -205,83 +204,77 @@ local function row(entry)
   return ui.column({ style = STYLES.item, gap = 6 }, children)
 end
 
--- the list's elements: the title, the search, then a section for each origin that has plugins, which a click on its heading opens and closes
+-- the list's elements: the search, then a section for each origin that has plugins, with a list of its own; ui keeps which sections are
+-- closed, and a search shows them all open (DESIGN 5)
 function Plugins:view()
-  local sections = {}
+  local sections, first = {}, nil
+  local searching = self.query ~= "" or nil
 
   for _, section in ipairs(ORIGINS) do
-    local rows = {}
+    local entries, rows, chosen = {}, {}, nil
 
     for _, entry in ipairs(self.plugins) do
       if entry.origin == section.origin then
+        entries[#entries + 1] = entry
         rows[#rows + 1] = row(entry)
+        chosen = entry.name == self.chosen and #rows or chosen
       end
     end
 
     if #rows > 0 then
-      sections[#sections + 1] = ui.section(section.title, {
-        id = "origin:" .. section.origin,
-        open = self:isOpen(section.origin),
-        onChange = function(open)
-          self.closed[section.origin] = not open or nil
-          self:refresh()
-        end,
-      }, rows)
+      local id = "list:" .. section.origin
+      first = first or id
+      sections[#sections + 1] = ui.section(section.title, { id = "origin:" .. section.origin, open = searching }, {
+        ui.list({
+          id = id,
+          selected = chosen,
+          onSelect = function(index)
+            self.chosen = entries[index].name
+            self.panel:redraw()
+          end,
+        }, rows),
+      })
     end
   end
 
   if #sections == 0 then
     local empty = self.query ~= "" and "No plugin matches the search." or "No other plugin is in the plugin folders."
-    sections[1] = ui.text(empty, { color = "textDim", selectable = false })
+    sections[1] = ui.text(empty, { color = "textDim" })
   end
 
   return ui.column({ style = STYLES.view }, {
-    ui.text("Plugins", { style = STYLES.title }),
     ui.search(self.query, {
       placeholder = "Search plugins",
-      results = "list",
+      results = first,
       onChange = function(query)
         self.query = query
         self:refresh()
       end,
       -- Return enables or disables the chosen plugin, as its first button does; a click on a row only chooses it
       onSubmit = function()
-        toggle(self.items[self.selected])
+        toggle(self:chosenEntry())
       end,
     }),
-    ui.list({
-      id = "list",
-      selected = self.selected,
-      onSelect = function(index)
-        self.selected = index
-        self.panel:redraw()
-      end,
-    }, sections),
+    ui.scroll({ id = "list", grow = 1, gap = 8 }, sections),
   })
 end
 
 function Plugins.create(panel, saved, version)
-  local list = setmetatable({ panel = panel, plugins = {}, items = {}, selected = 1, closed = {}, query = "" }, Plugins)
+  local list = setmetatable({ panel = panel, plugins = {}, query = "" }, Plugins)
   lists[panel] = list
 
+  -- the plugin chosen last time is chosen again
   if version == STATE_VERSION and saved then
-    for _, origin in ipairs(saved.closed or {}) do
-      list.closed[origin] = true
-    end
+    list.chosen = saved.selected
   end
 
   list:refresh()
 
-  -- the list has the keys from the start, so Up, Down and Return work at once
-  ui.edit(panel, "list")
+  -- the chosen plugin's list has the keys from the start, so Up, Down and Return work at once
+  local chosen = list:chosenEntry()
 
-  -- the plugin chosen last time is chosen again
-  if version == STATE_VERSION and saved and saved.selected then
-    for i, entry in ipairs(list.items) do
-      if entry.name == saved.selected then
-        list.selected = i
-      end
-    end
+  if chosen then
+    ui.edit(panel, "list:" .. chosen.origin)
   end
 
   return list
@@ -292,14 +285,7 @@ function Plugins:destroy()
 end
 
 function Plugins:saveState()
-  local chosen, closed = self.items[self.selected], {}
-
-  for origin in pairs(self.closed) do
-    closed[#closed + 1] = origin
-  end
-
-  table.sort(closed)
-  return { selected = chosen and chosen.name or nil, closed = closed }
+  return { selected = self.chosen }
 end
 
 function Plugins:event(event)
@@ -349,6 +335,5 @@ ecs.service.register({
   open = { sig = "void()", doc = "Open Plugins", fn = services.open },
 })
 
--- its key after the prefix, and its entry in the title bar's menu Tools
+-- its key after the prefix; the list is in the menu Panel, as every panel type is
 ecs.key.bind("prefix", ";", "plugins.open")
-ecs.app.addMenuEntry("plugins.open")

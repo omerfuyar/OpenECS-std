@@ -9,8 +9,8 @@ local ui = require("ui")
 -- ui's own styles, which the first-party views share so they look alike
 local STYLES = ui.styles()
 
--- version of a list's saved state: the panel type that was chosen, and the plugins whose sections are closed
-local STATE_VERSION = 1
+-- version of a list's saved state: the panel type that was chosen; ui keeps the closed sections beside it
+local STATE_VERSION = 2
 
 local lists = {} -- every open list's state, by its panel handle
 local target -- the panel that had the focus when the list was opened; a chosen type opens in its group
@@ -32,39 +32,33 @@ end
 local Panels = {}
 Panels.__index = Panels
 
--- whether a plugin's section shows open: while the list searches, every section with a type that matches does
-function Panels:isOpen(plugin)
-  return self.query ~= "" or not self.closed[plugin]
-end
-
--- reads the types again, those that match the search by title, name, plugin or description; the list's items are the types of the open
--- sections, which Up and Down choose
+-- reads the types again, those that match the search by title, name, plugin or description; the chosen one stays chosen while it shows,
+-- or the first is chosen
 function Panels:refresh()
-  local chosen = self.items[self.selected]
   self.types = {}
-  self.items = {}
+  local shown = false
 
   for _, entry in ipairs(readTypes()) do
     if ui.matches(self.query, table.concat({ entry.title or "", entry.name, entry.plugin or "", entry.description or "" }, "\n")) then
       self.types[#self.types + 1] = entry
+      shown = shown or entry.name == self.chosen
     end
   end
 
-  for _, entry in ipairs(self.types) do
-    if self:isOpen(entry.plugin) then
-      self.items[#self.items + 1] = entry
-    end
-  end
-
-  self.selected = math.min(math.max(self.selected, 1), math.max(#self.items, 1))
-
-  for i, entry in ipairs(self.items) do
-    if chosen and entry.name == chosen.name then
-      self.selected = i
-    end
+  if not shown then
+    self.chosen = self.types[1] and self.types[1].name
   end
 
   self.panel:redraw()
+end
+
+-- the chosen type, or nil when none matches the search
+function Panels:chosenType()
+  for _, entry in ipairs(self.types) do
+    if entry.name == self.chosen then
+      return entry
+    end
+  end
 end
 
 -- opens a panel of a type in the group of the panel that had the focus, or where the core places new panels if that panel is gone
@@ -84,97 +78,87 @@ local function open(entry)
   end
 end
 
--- the list's elements: the title, then for each plugin a section of its name, which a click opens and closes, with its description and a row
--- for each of its panel types, which a click, or Return on the chosen one, opens
+-- the list's elements: the search, then for each plugin a section of its name, with its description and a list of its panel types, which a
+-- click, or Return on the chosen one, opens; ui keeps which sections are closed, and a search shows them all open (DESIGN 5)
 function Panels:view()
-  local sections, rows = {}, nil
-
-  -- a section takes its children when it is made, so each plugin's is made once its rows are
-  local function addSection(plugin)
-    sections[#sections + 1] = ui.section(plugin, {
-      id = "plugin:" .. plugin,
-      open = self:isOpen(plugin),
-      onChange = function(open)
-        self.closed[plugin] = not open or nil
-        self:refresh()
-      end,
-    }, rows)
-  end
+  local sections, group = {}, {}
+  local searching = self.query ~= "" or nil
 
   for i, entry in ipairs(self.types) do
-    if i == 1 or entry.plugin ~= self.types[i - 1].plugin then
-      rows = {}
+    group[#group + 1] = entry
+
+    -- a section takes its children when it is made, so each plugin's is made once its types are known
+    if i == #self.types or entry.plugin ~= self.types[i + 1].plugin then
+      local types, rows, chosen = group, {}, nil
+
+      for index, each in ipairs(types) do
+        rows[index] = ui.row({ style = STYLES.item }, {
+          ui.text(each.title),
+          ui.text(each.name, { style = STYLES.note }),
+        })
+        chosen = each.name == self.chosen and index or chosen
+      end
+
+      local children = {}
 
       if entry.description ~= "" then
-        rows[1] = ui.text(entry.description, { style = STYLES.note, wrap = true, selectable = false })
+        children[1] = ui.text(entry.description, { style = STYLES.note, wrap = true })
       end
-    end
 
-    rows[#rows + 1] = ui.row({ style = STYLES.item }, {
-      ui.text(entry.title),
-      ui.text(entry.name, { style = STYLES.note }),
-    })
-
-    if i == #self.types or entry.plugin ~= self.types[i + 1].plugin then
-      addSection(entry.plugin)
+      children[#children + 1] = ui.list({
+        id = "list:" .. entry.plugin,
+        selected = chosen,
+        onSelect = function(index)
+          self.chosen = types[index].name
+          self.panel:redraw()
+        end,
+        onClick = function(index)
+          open(types[index])
+        end,
+      }, rows)
+      sections[#sections + 1] = ui.section(entry.plugin, { id = "plugin:" .. entry.plugin, open = searching }, children)
+      group = {}
     end
   end
 
   if #sections == 0 then
     local empty = self.query ~= "" and "No panel type matches the search." or "The tool's plugins have no panel types."
-    sections[1] = ui.text(empty, { color = "textDim", selectable = false })
+    sections[1] = ui.text(empty, { color = "textDim" })
   end
 
   return ui.column({ style = STYLES.view }, {
-    ui.text("Open a panel", { style = STYLES.title }),
     ui.search(self.query, {
       placeholder = "Search panels",
-      results = "list",
+      results = self.types[1] and "list:" .. self.types[1].plugin or nil,
       onChange = function(query)
         self.query = query
         self:refresh()
       end,
-      -- Return opens the type the self chose, so a search and Return open a panel
+      -- Return opens the chosen type, so a search and Return open a panel
       onSubmit = function()
-        open(self.items[self.selected])
+        open(self:chosenType())
       end,
     }),
-    ui.list({
-      id = "list",
-      selected = self.selected,
-      onSelect = function(index)
-        self.selected = index
-        self.panel:redraw()
-      end,
-      onClick = function(index)
-        open(self.items[index])
-      end,
-    }, sections),
+    ui.scroll({ id = "list", grow = 1, gap = 8 }, sections),
   })
 end
 
 function Panels.create(panel, saved, version)
-  local list = setmetatable({ panel = panel, types = {}, items = {}, selected = 1, closed = {}, query = "" }, Panels)
+  local list = setmetatable({ panel = panel, types = {}, query = "" }, Panels)
   lists[panel] = list
 
+  -- the type chosen last time is chosen again
   if version == STATE_VERSION and saved then
-    for _, plugin in ipairs(saved.closed or {}) do
-      list.closed[plugin] = true
-    end
+    list.chosen = saved.selected
   end
 
   list:refresh()
 
-  -- the list has the keys from the start, so Up, Down and Return work at once
-  ui.edit(panel, "list")
+  -- the chosen type's list has the keys from the start, so Up, Down and Return work at once
+  local chosen = list:chosenType()
 
-  -- the type chosen last time is chosen again
-  if version == STATE_VERSION and saved and saved.selected then
-    for i, entry in ipairs(list.items) do
-      if entry.name == saved.selected then
-        list.selected = i
-      end
-    end
+  if chosen then
+    ui.edit(panel, "list:" .. chosen.plugin)
   end
 
   return list
@@ -185,14 +169,7 @@ function Panels:destroy()
 end
 
 function Panels:saveState()
-  local chosen, closed = self.items[self.selected], {}
-
-  for plugin in pairs(self.closed) do
-    closed[#closed + 1] = plugin
-  end
-
-  table.sort(closed)
-  return { selected = chosen and chosen.name or nil, closed = closed }
+  return { selected = self.chosen }
 end
 
 function Panels:event(event)
@@ -205,6 +182,8 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "list",
   title = "Panels",
+  -- the menu Panel opens the list as its key does, so a type chosen in it opens beside the panel that had the focus
+  open = "panels.open",
   stateVersion = STATE_VERSION,
   create = Panels.create,
   destroy = Panels.destroy,
@@ -268,7 +247,6 @@ ecs.service.register({
   open = { sig = "void()", doc = "Open Panels", fn = services.open },
 })
 
--- its key after the prefix, and its entry in the title bar's menu Tools
+-- its key after the prefix; the list is in the menu Panel too, as every panel type is
 ecs.key.bind("prefix", ".", "panels.open")
-ecs.app.addMenuEntry("panels.open")
 

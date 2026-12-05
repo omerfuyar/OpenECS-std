@@ -132,7 +132,11 @@ struct UiProps
     const char *const *tooltips;   // a selector's or tabs' tooltips, one for each choice, which shows over that choice; nullptr or "" for tooltip
     const char *const *choiceKeys; // a selector's or tabs' keys, one for each choice, which the choice's tooltip names, in place of keys; nullptr or "" for none
     UiFlag selectable;             // UI_FALSE for a list's child that is not an item, such as a heading
-    const char *title;             // a group's title
+    const char *title;             // a block's title
+    const char *slot;              // where it stands in its parent: "heading" at a section's heading's right, "start" before a property's label, "end" after its control
+    const char *icon;              // a section's icon before its title, as ui's icon names it
+    UiFlag fold;                   // UI_FALSE: a section whose heading does not fold, always open
+    const char *unit;              // a number's unit, such as "px", dimmed at its right while it is not typed in
     UiFlag wrap;                   // text that breaks into lines at its width, or a row whose children go on more lines when they do not fit
     const char *wrapMark;          // what a text that wraps shows, dimmed, at the start of each line after a break, such as "↪ "; its lines start after it
     i32 maxLines;                  // the most lines a text shows: it wraps, and its last shown line ends with an ellipsis when more follow
@@ -166,7 +170,7 @@ struct UiProps
     const char *dialog;            // a path's file dialog: "openFile", "saveFile" or "openFolder"
     const char *pattern;           // the extensions a path's file dialog shows, such as "ttf;otf"
     const char *results;           // a search's list that shows what matches, which Up and Down choose in while the search has the keys
-    const char *folders;           // a dropdown's separator of folders, such as ".": its choices are paths, shown a folder at a time
+    const char *folders;           // a dropdown's separator of folders, such as ".": its choices are paths, in the core's menu by folder, or a folder at a time in a popup
     const char *side;              // a pin's side, which its wires leave it to: "out", to the right, or "in", to the left
     const char *shape;             // a pin's shape: "dot" or "triangle"
     f64 grid;                      // a board's grid step, which a drag puts moved blocks on and an arrow moves them by; 16 if 0, none for UI_ZERO
@@ -188,6 +192,7 @@ typedef struct UiStyles
     UiProps heading; // a heading among items, in the accent
     UiProps note;    // a note, dimmed and small
     UiProps bar;     // a row of tools along a panel's top, a header of its own controls
+    UiProps section; // a section's box: room inside it and between its parts, on the theme's hover colour
 } UiStyles;
 
 /// @brief How many texts, such as colours, ui's own styles hold, and how long each may be; the Ui keeps copies of them.
@@ -427,6 +432,9 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetString(table, "shape", props->shape);
     Ui_SetString(table, "wrapMark", props->wrapMark);
     Ui_SetString(table, "gutter", props->gutter);
+    Ui_SetString(table, "slot", props->slot);
+    Ui_SetString(table, "icon", props->icon);
+    Ui_SetString(table, "unit", props->unit);
 
     const struct
     {
@@ -457,7 +465,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"secret", props->secret}, {"disabled", props->disabled}, {"ascending", props->ascending}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"secret", props->secret}, {"disabled", props->disabled}, {"ascending", props->ascending}, {"fold", props->fold}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
@@ -617,7 +625,7 @@ static inline SHUWUR SHUResult Ui_Init(Ui *retUi, ECSPlugin plugin)
     {
         const char *name;
         UiProps *props;
-    } own[] = {{"view", &retUi->styles.view}, {"item", &retUi->styles.item}, {"title", &retUi->styles.title}, {"heading", &retUi->styles.heading}, {"note", &retUi->styles.note}, {"bar", &retUi->styles.bar}};
+    } own[] = {{"view", &retUi->styles.view}, {"item", &retUi->styles.item}, {"title", &retUi->styles.title}, {"heading", &retUi->styles.heading}, {"note", &retUi->styles.note}, {"bar", &retUi->styles.bar}, {"section", &retUi->styles.section}};
     usz texts = 0;
 
     for (usz i = 0; i < UI__COUNT(own); i++)
@@ -1195,12 +1203,36 @@ static inline void Ui_OpenList(i32 *selected, const UiProps *props)
 /// @return Whether a click changed open, which UI_CHANGED says too.
 static inline bool Ui_OpenSection(bool *open, const char *title, const UiProps *props)
 {
+    ECSValue *description = nullptr;
+
+    // without a place for open, ui keeps whether the section is open, in the panel's saved state
+    if (open == nullptr)
+    {
+        description = Ui_Open("section", props);
+        Ui_SetLabel(description, "value", title, props->spans);
+        return false;
+    }
+
     bool was = *open;
     *open = ECSValue_GetBool(ECSValue_GetTableField(Ui_Take(props->id, "onChange"), "value"), *open);
-    ECSValue *description = Ui_Open("section", props);
+    description = Ui_Open("section", props);
     Ui_SetLabel(description, "value", title, props->spans);
     Ui_SetBool(description, "open", *open);
     return Ui__Note(Ui_current->changed, props->id, *open != was);
+}
+
+/// @brief A property: a label and the control that its block holds, at the row's right edge.
+static inline void Ui_OpenProperty(const char *label, const UiProps *props)
+{
+    Ui_SetLabel(Ui_Open("property", props), "value", label, props->spans);
+}
+
+/// @brief A notice of a kind, "info", "done", "warning" or "error": its icon, its text in its colour, and the elements of its block at its right.
+static inline void Ui_OpenNotice(const char *kind, const char *text, const UiProps *props)
+{
+    ECSValue *description = Ui_Open("notice", props);
+    Ui_SetString(description, "kind", kind);
+    Ui_SetLabel(description, "value", text, props->spans);
 }
 
 /// @brief A colour, "#RRGGBB" or "#RRGGBBAA", in a buffer of a capacity, which the picker that a click opens changes; 10 bytes hold any.
@@ -1556,7 +1588,8 @@ static inline const char *Ui_OpenedBlock(const char *id)
 #define UI_COLUMN(...) for (int UI__LATCH = (Ui_Open("column", &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 #define UI_ROW(...) for (int UI__LATCH = (Ui_Open("row", &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 #define UI_SCROLL(...) for (int UI__LATCH = (Ui_Open("scroll", &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
-#define UI_GROUP(...) for (int UI__LATCH = (Ui_Open("group", &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
+#define UI_PROPERTY(label, ...) for (int UI__LATCH = (Ui_OpenProperty((label), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
+#define UI_NOTICE(kind, text, ...) for (int UI__LATCH = (Ui_OpenNotice((kind), (text), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 
 /// @brief A list whose children are its items: selected points to the chosen item's number, from 1, which a press changes. UI_ACTIVATED gives a clicked item.
 #define UI_SECTION(open, title, ...) for (int UI__LATCH = (Ui_OpenSection((open), (title), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
@@ -1684,7 +1717,17 @@ static inline SHUResult Ui__PanelCreate(ECSPanel panel, const ECSValue *savedSta
     }
 
     *made = (Ui__Panel){.panel = panel, .type = type};
-    SHUResult result = type->desc.type.Create != nullptr ? type->desc.type.Create(panel, savedState, version, &made->state) : SHUResult_Ok;
+    // the saved state holds ui's part, which sections are closed, beside the type's own, once a section is closed, as Lua's ui.panelType saves it
+    const ECSValue *own = savedState;
+    const ECSValue *kept = savedState != nullptr ? ECSValue_GetTableField(savedState, "ui") : nullptr;
+
+    if (kept != nullptr && ECSValue_GetType(kept) == ECSValueType_Table)
+    {
+        type->ui->functions.setFolds(panel, ECSValue_GetTableField(kept, "folds"));
+        own = ECSValue_GetTableField(savedState, "own");
+    }
+
+    SHUResult result = type->desc.type.Create != nullptr ? type->desc.type.Create(panel, own, version, &made->state) : SHUResult_Ok;
 
     if (result != SHUResult_Ok)
     {
@@ -1733,7 +1776,30 @@ static inline void Ui__PanelEvent(void *data, const ECSPanelEvent *event)
 static inline SHUResult Ui__PanelSaveState(void *data, ECSValue *retSavedState)
 {
     Ui__Panel *made = data;
-    return made->type->desc.type.SaveState(made->state, retSavedState);
+    SHUResult (*saveOwn)(void *state, ECSValue *retSavedState) = made->type->desc.type.SaveState;
+    const ECSValue *folds = made->type->ui->functions.folds(made->panel);
+
+    if (folds == nullptr || ECSValue_GetTableFieldCount(folds) == 0)
+    {
+        return saveOwn != nullptr ? saveOwn(made->state, retSavedState) : SHUResult_Ok;
+    }
+
+    ECSValue *kept = nullptr;
+    ECSValue *copy = nullptr;
+    ECSValue *own = nullptr;
+    ECSValue_SetTable(retSavedState);
+    SHU_ReturnResult(ECSValue_SetTableField(retSavedState, "ui", &kept));
+    ECSValue_SetTable(kept);
+    SHU_ReturnResult(ECSValue_SetTableField(kept, "folds", &copy));
+    SHU_ReturnResult(ECSValue_Copy(copy, folds));
+
+    if (saveOwn == nullptr)
+    {
+        return SHUResult_Ok;
+    }
+
+    SHU_ReturnResult(ECSValue_SetTableField(retSavedState, "own", &own));
+    return saveOwn(made->state, own);
 }
 
 static inline SHUResult Ui__PanelSave(void *data)
@@ -1773,7 +1839,7 @@ static inline const ECSPanelTypeDesc *Ui_PanelType(Ui *ui, const UiPanelTypeDesc
     type->completed.Destroy = Ui__PanelDestroy;
     type->completed.Draw = Ui__PanelDraw;
     type->completed.Event = Ui__PanelEvent;
-    type->completed.SaveState = desc->type.SaveState != nullptr ? Ui__PanelSaveState : nullptr;
+    type->completed.SaveState = Ui__PanelSaveState;
     type->completed.Save = desc->type.Save != nullptr ? Ui__PanelSave : nullptr;
     return &type->completed;
 }

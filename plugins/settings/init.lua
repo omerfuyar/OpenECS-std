@@ -7,8 +7,8 @@ local ui = require("ui")
 -- ui's own styles, which the first-party views share so they look alike
 local STYLES = ui.styles()
 
--- version of a window's saved state: the setting that was chosen, and the owners whose sections are closed
-local STATE_VERSION = 1
+-- version of a window's saved state: the setting that was chosen; ui keeps the closed sections beside it
+local STATE_VERSION = 2
 
 local windows = {} -- every open window's state, by its panel handle
 
@@ -118,38 +118,32 @@ function Settings:matches(setting)
   return ui.matches(self.query, table.concat({ setting.name, setting.description or "", setting.owner or "", show(setting.value) }, "\n"))
 end
 
--- whether an owner's section shows open: while the window searches, every section with a setting that matches does
-function Settings:isOpen(owner)
-  return self.query ~= "" or not self.closed[owner]
-end
-
--- reads the settings again; the window's items are the settings that match the search in the open sections, which Up and Down choose
+-- reads the settings again: those that match the search; the chosen one stays chosen while it shows, or the first is chosen
 function Settings:refresh()
-  local chosen = self.items[self.selected]
   self.settings = {}
-  self.items = {}
+  local shown = false
 
   for _, setting in ipairs(readSettings()) do
     if self:matches(setting) then
       self.settings[#self.settings + 1] = setting
+      shown = shown or setting.name == self.chosen
     end
   end
 
-  for _, setting in ipairs(self.settings) do
-    if self:isOpen(setting.owner) then
-      self.items[#self.items + 1] = setting
-    end
-  end
-
-  self.selected = math.min(math.max(self.selected, 1), math.max(#self.items, 1))
-
-  for i, setting in ipairs(self.items) do
-    if chosen and setting.name == chosen.name then
-      self.selected = i
-    end
+  if not shown then
+    self.chosen = self.settings[1] and self.settings[1].name
   end
 
   self.panel:redraw()
+end
+
+-- the chosen setting, or nil when none matches the search
+function Settings:chosenSetting()
+  for _, setting in ipairs(self.settings) do
+    if setting.name == self.chosen then
+      return setting
+    end
+  end
 end
 
 function Settings:set(setting, value)
@@ -287,7 +281,7 @@ end
 
 -- changes the chosen setting one step, in the user's settings file
 function Settings:change(direction)
-  local setting = self.items[self.selected]
+  local setting = self:chosenSetting()
   local value = setting and step(setting, direction)
 
   if value ~= nil then
@@ -297,7 +291,7 @@ end
 
 -- toggles or cycles the chosen setting, or starts typing its value
 function Settings:edit()
-  local setting = self.items[self.selected]
+  local setting = self:chosenSetting()
 
   if not setting then
     return
@@ -308,26 +302,38 @@ function Settings:edit()
   end
 end
 
--- the window's elements: the title, then the settings, each owner's in a section of its name, which a click opens and closes
+-- the window's elements: the search, then each owner's settings in a section of its name, with a list of its own; ui keeps which sections
+-- are closed, and a search shows them all open (DESIGN 5)
 function Settings:view()
-  local sections, rows = {}, {}
+  local sections, group = {}, {}
+  local searching = self.query ~= "" or nil
 
   for i, setting in ipairs(self.settings) do
-    rows[#rows + 1] = self:settingRow(setting)
+    group[#group + 1] = setting
 
-    -- a section takes its children when it is made, so each owner's is made once its rows are
+    -- a section takes its children when it is made, so each owner's is made once its settings are known
     if i == #self.settings or setting.owner ~= self.settings[i + 1].owner then
-      local owner = setting.owner
+      local owner, settings, rows, chosen = setting.owner, group, {}, nil
 
-      sections[#sections + 1] = ui.section(owner == "ecs" and "Core" or owner, {
-        id = "owner:" .. owner,
-        open = self:isOpen(owner),
-        onChange = function(open)
-          self.closed[owner] = not open or nil
-          self:refresh()
-        end,
-      }, rows)
-      rows = {}
+      for index, each in ipairs(settings) do
+        rows[index] = self:settingRow(each)
+        chosen = each.name == self.chosen and index or chosen
+      end
+
+      -- a press on a row chooses its setting, and the row's control gets the press too; Up and Down choose a setting, and go on to the
+      -- next section's list at the end of one
+      sections[#sections + 1] = ui.section(owner == "ecs" and "Core" or owner, { id = "owner:" .. owner, open = searching }, {
+        ui.list({
+          id = "list:" .. owner,
+          gap = 4,
+          selected = chosen,
+          onSelect = function(index)
+            self.chosen = settings[index].name
+            self.panel:redraw()
+          end,
+        }, rows),
+      })
+      group = {}
     end
   end
 
@@ -335,21 +341,25 @@ function Settings:view()
     sections[1] = ui.text("No setting matches the search.", { style = STYLES.note })
   end
 
-  -- a press on a row chooses its setting, and the row's control gets the press too; Up and Down choose a setting
-  local list = ui.list({
-    id = "list",
-    gap = 4,
-    selected = self.selected,
-    onSelect = function(index)
-      self.selected = index
-      self.panel:redraw()
-    end,
-  }, sections)
-
   -- a setting that settings.show named is scrolled to once the list has a layout: the first draw of a new window lays it out, and the next scrolls
-  if self.revealing then
-    if ui.rect(self.panel, "list") then
-      ui.revealItem(self.panel, "list", self.selected)
+  local chosen = self:chosenSetting()
+
+  if self.revealing and chosen then
+    local list = "list:" .. chosen.owner
+
+    if ui.rect(self.panel, list) then
+      for index, setting in ipairs(self.settings) do
+        if setting.name == chosen.name then
+          local first = index
+
+          while first > 1 and self.settings[first - 1].owner == chosen.owner do
+            first -= 1
+          end
+
+          ui.revealItem(self.panel, list, index - first + 1)
+        end
+      end
+
       self.revealing = nil
     else
       self.panel:redraw()
@@ -357,42 +367,37 @@ function Settings:view()
   end
 
   return ui.column({ style = STYLES.view }, {
-    ui.text("Settings", { style = STYLES.title }),
     ui.search(self.query, {
       placeholder = "Search settings",
-      results = "list",
+      results = self.settings[1] and "list:" .. self.settings[1].owner or nil,
       onChange = function(query)
         self.query = query
         self:refresh()
       end,
     }),
-    list,
+    ui.scroll({ id = "list", grow = 1, gap = 8 }, sections),
   })
 end
 
+-- gives the chosen setting's list the keys, so Up, Down and Return work at once
+function Settings:giveKeys()
+  local chosen = self:chosenSetting()
+
+  if chosen then
+    ui.edit(self.panel, "list:" .. chosen.owner)
+  end
+end
+
 function Settings.create(panel, saved, version)
-  local window = setmetatable({ panel = panel, settings = {}, items = {}, selected = 1, invalid = {}, closed = {}, query = "" }, Settings)
+  local window = setmetatable({ panel = panel, settings = {}, invalid = {}, query = "" }, Settings)
   windows[panel] = window
 
   if version == STATE_VERSION and saved then
-    for _, owner in ipairs(saved.closed or {}) do
-      window.closed[owner] = true
-    end
+    window.chosen = saved.selected
   end
 
   window:refresh()
-
-  -- the list has the keys from the start, so Up, Down and Return work at once
-  ui.edit(panel, "list")
-
-  if version == STATE_VERSION and saved and saved.selected then
-    for i, setting in ipairs(window.items) do
-      if setting.name == saved.selected then
-        window.selected = i
-      end
-    end
-  end
-
+  window:giveKeys()
   return window
 end
 
@@ -401,18 +406,12 @@ function Settings:destroy()
 end
 
 function Settings:saveState()
-  local chosen, closed = self.items[self.selected], {}
+  local chosen = self:chosenSetting()
 
-  for owner in pairs(self.closed) do
-    closed[#closed + 1] = owner
-  end
-
-  table.sort(closed)
-
-  -- whether the chosen setting's row shows whole in the list, which a test reads
+  -- whether the chosen setting's row shows whole in the window, which a test reads
   local row, list = chosen and ui.rect(self.panel, "row:" .. chosen.name), ui.rect(self.panel, "list")
   local inView = row ~= nil and list ~= nil and row.y >= list.y and row.y + row.height <= list.y + list.height
-  return { selected = chosen and chosen.name or nil, closed = closed, inView = inView }
+  return { selected = self.chosen, inView = inView }
 end
 
 
@@ -422,7 +421,7 @@ function Settings:event(event)
   end
 
   -- Return edits the chosen setting, when no element of the window takes it
-  if event.type == "keyDown" and (event.key == "Return" or event.key == "Keypad Enter") and #self.items > 0 then
+  if event.type == "keyDown" and (event.key == "Return" or event.key == "Keypad Enter") and self:chosenSetting() then
     self:edit()
   end
 end
@@ -479,17 +478,13 @@ function services.show(name)
   end
 
   window.query = ""
-  window.closed[ecs.setting.explain(name).owner] = nil
+  local folds = ui.folds(window.panel)
+  folds["owner:" .. ecs.setting.explain(name).owner] = nil
+  ui.setFolds(window.panel, folds)
+  window.chosen = name
   window:refresh()
-
-  for i, setting in ipairs(window.items) do
-    if setting.name == name then
-      window.selected = i
-    end
-  end
-
   window.revealing = true
-  ui.edit(window.panel, "list")
+  window:giveKeys()
   window.panel:redraw()
 end
 
@@ -498,7 +493,7 @@ local function forWindow(act)
   return function(panel)
     local window = windows[panel]
 
-    if window and #window.items > 0 and not ui.focus(panel) then
+    if window and window:chosenSetting() and not ui.focus(panel) then
       act(window)
     end
   end
@@ -534,9 +529,8 @@ ecs.service.register({
   },
 })
 
--- its key after the prefix, and its entry in the title bar's menu Tools
+-- its key after the prefix; the window is in the menu Panel, as every panel type is
 ecs.key.bind("prefix", ",", "settings.open")
-ecs.app.addMenuEntry("settings.open")
 
 -- default keys for the window; presets and the user's settings can change them
 for service, key in pairs({ previous = "Left", next = "Right" }) do
