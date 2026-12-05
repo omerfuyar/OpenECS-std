@@ -3827,6 +3827,44 @@ local function find(node, x, y, test)
   return test(node) and node or nil
 end
 
+-- Tells the core where the controls near the panel's top edge are, within ecs.gripZone, so its grip shows only beside them and a press on
+-- one works it (OpenECS's ECSPanel_SetControls; DESIGN 5). A board's blocks are its own, under its view, and are left out; the list goes to the
+-- core only when it changes.
+function inside.reportControls(panel, state, root, scale, isControl)
+  local band = ecs.setting.get("ecs.gripZone") or 24
+  local rects = {}
+
+  local function walk(node)
+    local box = node.layout
+
+    if not box or box.y >= band or box.y + box.height <= 0 then
+      return
+    end
+
+    if isControl(node) then
+      rects[#rects + 1] = { x = box.x * scale, y = box.y * scale, width = box.width * scale, height = box.height * scale }
+    elseif node.type ~= "board" then
+      for _, child in ipairs(node.children or {}) do
+        walk(child)
+      end
+    end
+  end
+
+  walk(root)
+  local last = state.controls or {}
+  local same = #last == #rects
+
+  for i = 1, same and #rects or 0 do
+    local a, b = rects[i], last[i]
+    same = same and a.x == b.x and a.y == b.y and a.width == b.width and a.height == b.height
+  end
+
+  if not same then
+    state.controls = rects
+    panel:setControls(rects)
+  end
+end
+
 -- the elements that take the pointer: buttons, fields and the like, and containers with onClick
 local function interactive(node)
   -- a disabled element takes nothing, so the pointer and the keys pass it by (DESIGN 5)
@@ -6829,6 +6867,11 @@ function services.show(panel, surface, root)
         panel:redraw()
       end
     end
+  end
+
+  -- a popup has no grip, so only a panel tells the core where its controls are
+  if not state.popup then
+    inside.reportControls(panel, state, root, surface.scale, interactive)
   end
 
   -- the element under the pointer and the pressed element are found again in the new layout
