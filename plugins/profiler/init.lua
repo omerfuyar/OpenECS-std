@@ -379,6 +379,5 @@ ecs.service.register({
   open = { sig = "void()", doc = "Open Profiler", fn = open },
 })
 
--- its key after the prefix, and its entry in the title bar's menu Tools
+-- its key after the prefix; its panel is in the menu Panel, as every panel type is
 ecs.key.bind("prefix", "F", "profiler.open")
-ecs.app.addMenuEntry("profiler.open")

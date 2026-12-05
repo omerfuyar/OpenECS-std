@@ -7,8 +7,8 @@ local ui = require("ui")
 
 local STYLES = ui.styles()
 
--- version of a list's saved state: the scopes whose sections are closed
-local STATE_VERSION = 1
+-- version of a list's saved state: none of its own; ui keeps the closed sections
+local STATE_VERSION = 2
 
 local PREFIX = "prefix"
 local TOOL = "" -- the whole tool's scope, in tables keyed by scope; ecs.key takes nil for it
@@ -238,7 +238,7 @@ function Keys:addRow()
   local scopes, scopeTexts = self:scopeChoices()
   local chosen = self.newFunction and names[self.newFunction]
 
-  return ui.group({ title = "Add a key", gap = 6 }, {
+  return ui.section("Add a key", { id = "add", fold = false }, {
     ui.row({ gap = 6 }, {
       ui.dropdown(self.newFunction or 0, names, {
         id = "new:function",
@@ -276,7 +276,8 @@ function Keys:addRow()
   })
 end
 
--- the list's elements: the title, the search, the row that adds a key, then a section for each scope, which a click opens and closes
+-- the list's elements: the search, the row that adds a key, then a section for each scope; ui keeps which sections are closed, and a
+-- search shows them all open (DESIGN 5)
 function Keys:view()
   local sections, rows = {}, {}
 
@@ -288,11 +289,7 @@ function Keys:view()
 
       sections[#sections + 1] = ui.section(scopeTitle(scope, self.titles), {
         id = "scope:" .. scope,
-        open = self.query ~= "" or not self.closed[scope],
-        onChange = function(open)
-          self.closed[scope] = not open or nil
-          self.panel:redraw()
-        end,
+        open = self.query ~= "" or nil,
       }, rows)
       rows = {}
     end
@@ -303,7 +300,6 @@ function Keys:view()
   end
 
   return ui.column({ style = STYLES.view }, {
-    ui.text("Keys", { style = STYLES.title }),
     ui.search(self.query, {
       placeholder = "Search keys",
       onChange = function(query)
@@ -312,37 +308,19 @@ function Keys:view()
       end,
     }),
     self:addRow(),
-    ui.scroll({ id = "bindings", gap = 4, grow = 1 }, sections),
+    ui.scroll({ id = "bindings", gap = 8, grow = 1 }, sections),
   })
 end
 
 function Keys.create(panel, saved, version)
-  local list = setmetatable({ panel = panel, bindings = {}, all = {}, functions = {}, titles = {}, closed = {}, query = "" }, Keys)
+  local list = setmetatable({ panel = panel, bindings = {}, all = {}, functions = {}, titles = {}, query = "" }, Keys)
   lists[panel] = list
-
-  if version == STATE_VERSION and saved then
-    for _, scope in ipairs(saved.closed or {}) do
-      list.closed[scope] = true
-    end
-  end
-
   list:refresh()
   return list
 end
 
 function Keys:destroy()
   lists[self.panel] = nil
-end
-
-function Keys:saveState()
-  local closed = {}
-
-  for scope in pairs(self.closed) do
-    closed[#closed + 1] = scope
-  end
-
-  table.sort(closed)
-  return { closed = closed }
 end
 
 function Keys:event(event)
@@ -358,7 +336,6 @@ ecs.panel.registerType(ui.panelType({
   stateVersion = STATE_VERSION,
   create = Keys.create,
   destroy = Keys.destroy,
-  saveState = Keys.saveState,
   view = Keys.view,
   event = Keys.event,
 }))
@@ -399,9 +376,8 @@ ecs.service.register({
   open = { sig = "void()", doc = "Open Keys", fn = open },
 })
 
--- its key after the prefix, and its entry in the title bar's menu Tools
+-- its key after the prefix; its panel is in the menu Panel, as every panel type is
 ecs.key.bind("prefix", "K", "keys.open")
-ecs.app.addMenuEntry("keys.open")
 
 -- the list of the keys after the prefix: while the core waits for one, a popup at the bottom right of the focused panel's OS window lists them with what they do now,
 -- in sections, from the core's event ecs.prefix (OpenECS DESIGN 7.5)

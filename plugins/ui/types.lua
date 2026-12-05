@@ -54,7 +54,7 @@
 ---@field stretch? boolean Whether it takes the parent's whole cross size.
 ---@field padding? number Room inside a container's edges.
 ---@field gap? number Room between a container's children.
----@field align? "start"|"center"|"end" Where a container puts children that do not stretch; on a field or a number, "end" puts its text at its right while it is not typed in.
+---@field align? "start"|"center"|"end" Where a container puts children that do not stretch; on a field or a number, "end" puts its text at its right while it is not typed in, as a number does if missing.
 ---@field background? ecs.Color A colour, such as "#202226" or a theme colour, such as "tabRow".
 ---@field hoverBackground? ecs.Color The background while the pointer is over it.
 ---@field border? ecs.Color The colour of a line around it.
@@ -69,6 +69,8 @@
 ---@field onDrop? fun(dataType: string, value: any, x: number, y: number) Data dropped on it, which the panel accepts, gives its type, its value and the place, in layout units, or in its board's units in a board's block.
 ---@field onDragOver? fun(dataType: string, value: any, x: number, y: number): boolean? Whether data dragged over it may land there, asked at each move and at the drop: false refuses it, nothing or true takes it.
 ---@field selectable? boolean false keeps a list's child, such as a heading, from being an item.
+---@field slot? "heading"|"start"|"end" Where it stands in its parent: "heading" at a section's heading's right; "start" before a property's
+---label, and "end" after its control.
 
 ---A column or a row: with onClick, it is clicked like a button.
 ---@class ui.ContainerProps: ui.Props
@@ -93,13 +95,13 @@
 ---@field onDrop? fun(item: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) Data dropped on an item gives it, and whether it landed on its upper or lower half, or the place that onDragOver gave; nil and nil beside the items.
 ---@field onDragOver? fun(item: integer?, where: "before"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil Whether data dragged there may land, asked at each move and at the drop with what onDrop would get: false refuses it, nothing or true takes it, and over an item another where gives it that place, which the mark shows and onDrop gets.
 
----@class ui.GroupProps: ui.Props
----@field title? string
-
----A section: a heading with an arrow over its children. The plugin keeps whether it is open.
+---A section: a box that folds, its heading an arrow, an icon and a title over its children. Without open, ui keeps whether it is open in
+---the panel's saved state.
 ---@class ui.SectionProps: ui.Props
----@field open? boolean Whether its children show; true if missing.
----@field onChange? fun(open: boolean) A click on the heading gives the new state.
+---@field open? boolean Whether its children show, which the panel keeps; ui keeps it if missing.
+---@field onChange? fun(open: boolean) A click on the heading gives the new state, when the panel keeps it.
+---@field icon? string An icon before the title, as ui.icon names it, in the accent.
+---@field fold? boolean false: a box whose heading does not fold, always open.
 
 ---A colour element; a click opens a picker.
 ---@class ui.ColorProps: ui.Props
@@ -290,7 +292,8 @@
 ---@field step? number
 ---@field onChange? fun(value: number, dragging: boolean) Gets the number at each edit that gives another one, with dragging true while a drag sideways gives it.
 ---@field onSubmit? fun(value: number) Gets the number when Return is pressed, and the one that a drag sideways ends on; Escape during a drag gives the number it started from.
----@field digits? integer At most this many digits after the point while it is not typed in, without zeros at the end: 120.0004 shows 120 with 3; typing shows the whole number.
+---@field digits? integer At most this many digits after the point while it is not typed in, without zeros at the end: 120.0004 shows 120 with 3, as if missing; typing shows the whole number.
+---@field unit? string A unit, such as "px", dimmed at the field's right while it is not typed in.
 
 ---@class ui.KeyProps: ui.Props
 ---@field id string

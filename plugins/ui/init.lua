@@ -28,6 +28,7 @@ local SIZES = {
   { "paddingY",       3,  "Room above and below the text of buttons, fields and lists" },
   { "checkSize",      14, "Size of a toggle's box, and of a slider's knob" },
   { "fieldWidth",     120, "Width of a field or slider that is not stretched" },
+  { "numberWidth",    64, "Width of a number field that is not stretched" },
   { "scrollbarWidth", 8,  "Width of a scroll bar" },
   { "radius",         3,  "Radius of the corners of buttons, fields, check boxes and popups; 0 makes them square" },
   { "thumbMin",       24, "Shortest length of a scroll bar's thumb" },
@@ -72,12 +73,13 @@ end
 
 -- ui's own styles, which its views and the first-party views use so they look alike; ui.styles gives copies of them
 local styles = {
-  view = { padding = 16, gap = 10, background = "panel" },
+  view = { padding = 8, gap = 8, background = "panel" },
   item = { padding = 8, gap = 12 },
   title = { size = 18 },
   heading = { color = "accent" },
   note = { size = 12, color = "textDim" },
   bar = { padding = 4, gap = 4, background = "tabRow", stretch = true },
+  section = { padding = 8, gap = 6, background = "hover", stretch = true },
 }
 
 -- how long, in seconds, the pointer rests on an element before its tooltip shows, and how long it stays at most, as the pointer may
@@ -97,7 +99,7 @@ local function panelState(panel)
   local state = panels[panel]
 
   if not state then
-    state = { scroll = {}, scale = 1, taken = {}, lists = {}, revealed = {} }
+    state = { scroll = {}, scale = 1, taken = {}, lists = {}, revealed = {}, folds = {} }
     panels[panel] = state
   end
 
@@ -1569,6 +1571,7 @@ local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step digits smooth valid open up alpha secret disabled placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
+  .. "slot icon fold unit "
   .. "anchor x y side shape wires grid minZoom maxZoom onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag "
   .. "onMove"):gmatch("%S+") do
   PROPS[name] = true
@@ -1701,25 +1704,11 @@ function elements.scroll(props, children)
   return node
 end
 
--- a scroll element whose children are items to choose; children with selectable = false, such as headings, are not items;
--- a section's heading is not an item, and the children of an open section are items of the list, so Up and Down go through every section.
+-- a scroll element whose children are items to choose; children with selectable = false, such as headings, are not items. A window of
+-- sections gives each section a list of its own, and Up and Down go on from one list to the next (DESIGN 5).
 -- A long list gives count, its number of items, and only the items that ui.range names, from first: the others take their room without being built
 function elements.list(props, children)
-  local flat = {}
-
-  for place = 1, #(children or {}) do
-    local child = children[place]
-
-    if child and child.section then
-      for _, sectionChild in ipairs(child.children) do
-        flat[#flat + 1] = sectionChild
-      end
-    else
-      flat[#flat + 1] = child
-    end
-  end
-
-  local node = elements.scroll(props, flat)
+  local node = elements.scroll(props, children)
   -- a list's onClick gets a clicked item, not a click on the list, so the list itself is not clicked as a container with onClick is
   node.onItemClick, node.onClick = node.onClick, nil
   node.items = {}
@@ -1736,6 +1725,11 @@ function elements.list(props, children)
     node.selected = node.selected[1]
   elseif node.selected then
     chosen[node.selected] = true
+  end
+
+  -- 0, as C gives it, chooses none, as nil does, so Up and Down go on from another list's chosen item
+  if node.selected and node.selected < 1 then
+    node.selected = nil
   end
 
   local built = 0
@@ -2019,37 +2013,107 @@ function elements.table(columns, rows, props)
   return elements.column({ width = props.width, height = props.height, grow = props.grow, stretch = props.stretch, border = props.border }, { header, list })
 end
 
--- a heading with an arrow, which a click opens and closes, over its children while it is open; the plugin keeps open, true if missing,
--- and onChange(open) gets the new state, as a toggle's onChange does; in a list, the heading is not an item, and the children are the list's items
+-- a section: a box that folds, in the theme's hover colour (DESIGN 5). Its heading is an arrow, an icon and its title, and the children with
+-- slot = "heading" at its right, such as a lock or a menu's button; the other children show under it while it is open. With open, the panel
+-- keeps whether it is open, and onChange(open) gets the new state, as a toggle's does; without, ui keeps it by the section's id in the panel's
+-- saved state, open at first. fold = false makes a box with a heading that does not fold
 function elements.section(title, props, children)
   props = props or {}
-  local open = props.open ~= false
-  local onChange = props.onChange
   local columnProps = shallowCopy(props)
-  columnProps.open, columnProps.onChange = nil, nil
+  columnProps.open, columnProps.onChange, columnProps.icon, columnProps.fold = nil, nil, nil, nil
   local node = element("column", columnProps, {})
-  node.section = true
+  local boxed = node.background == nil and node.border == nil
 
-  node.children[1] = elements.row({ id = node.id and node.id .. ":heading" or nil, gap = 4, selectable = false, stretch = true, onClick = function()
-    if onChange then
-      onChange(not open)
+  for name, value in pairs(styles.section) do
+    if node[name] == nil then
+      node[name] = value
     end
-  end }, {
-    element("disclosure", { open = open }),
-    elements.text(type(title) == "table" and title or tostring(title or ""), { style = styles.heading }),
-  })
-  node.children[1].place = 1
+  end
 
-  for place = 1, open and #(children or {}) or 0 do
+  node.section = { open = props.open, onChange = props.onChange, fold = props.fold ~= false, boxed = boxed }
+  local heading, body = {}, {}
+
+  for place = 1, #(children or {}) do
     local child = children[place]
 
     if child then
       child.place = place + 1
-      node.children[#node.children + 1] = child
+      local into = child.slot == "heading" and heading or body
+      into[#into + 1] = child
     end
   end
 
+  local parts = { node.section.fold and element("disclosure", { open = props.open ~= false }) or false }
+
+  if props.icon then
+    parts[#parts + 1] = elements.icon(props.icon, { color = "accent" })
+  end
+
+  parts[#parts + 1] = elements.text(type(title) == "table" and title or tostring(title or ""), { style = styles.heading, grow = 1 })
+
+  for _, child in ipairs(heading) do
+    parts[#parts + 1] = child
+  end
+
+  node.children[1] = elements.row({ id = node.id and node.id .. ":heading" or nil, gap = 4, align = "center", selectable = false, stretch = true }, parts)
+  node.children[1].place = 1
+
+  for _, child in ipairs(body) do
+    node.children[#node.children + 1] = child
+  end
+
   return node
+end
+
+-- opens or closes each section before a show: one whose panel keeps it is as its open says, and one that ui keeps is as the panel's saved
+-- state says, open at first; a closed section shows only its heading, and a click on the heading turns it. A section of ui's look inside
+-- another is framed, not filled, as the one around it has the same colour (DESIGN 5)
+-- folds the sections, and marks a scroll element inside another, such as a list in a section of a scrolled window, which shows its whole
+-- content, as the outer one scrolls it (DESIGN 5)
+function inside.foldSections(node, state, panel, inSection, inScroll)
+  local section = node.section
+
+  if node.type == "scroll" then
+    node.nested = inScroll
+  end
+
+  if section and inSection and section.boxed then
+    node.background, node.border = nil, "frame"
+  end
+
+  if section then
+    local kept = section.open == nil
+    local open = not section.fold or (kept and state.folds[node.id] ~= false) or (not kept and section.open ~= false)
+    local heading = node.children[1]
+    heading.children[1] = heading.children[1] and heading.children[1].type == "disclosure" and element("disclosure", { open = open }) or heading.children[1]
+
+    if section.fold then
+      heading.onClick = function()
+        if kept then
+          -- a closed section is kept as false, and an open one, as at first, is not kept
+          if open then
+            state.folds[node.id] = false
+          else
+            state.folds[node.id] = nil
+          end
+
+          panel:redraw()
+        elseif section.onChange then
+          section.onChange(not open)
+        end
+      end
+    end
+
+    if not open then
+      for i = #node.children, 2, -1 do
+        node.children[i] = nil
+      end
+    end
+  end
+
+  for _, child in ipairs(node.children or {}) do
+    inside.foldSections(child, state, panel, inSection or section ~= nil, inScroll or node.type == "scroll")
+  end
 end
 
 -- a colour, "#RRGGBB" or "#RRGGBBAA": a swatch, which a click opens in a picker; onChange(color) gets the colour that a press
@@ -2057,24 +2121,6 @@ end
 function elements.color(value, props)
   local node = element("color", props)
   node.value = tostring(value or "#000000")
-  return node
-end
-
--- a column with a frame and a title
-function elements.group(props, children)
-  local node = element("column", props, {})
-  node.padding = node.padding or styles.item.padding
-  node.gap = node.gap or styles.item.padding / 2
-  node.border = node.border or "frame"
-
-  if node.title then
-    node.children[1] = elements.text(node.title, { style = styles.note })
-  end
-
-  for _, child in ipairs(children or {}) do
-    node.children[#node.children + 1] = child
-  end
-
   return node
 end
 
@@ -2321,6 +2367,9 @@ function elements.number(value, props)
   local node = elements.field("", props)
   local onChange, onSubmit = node.onChange, node.onSubmit
   node.isNumber = true
+  -- a number stands at the field's right, with at most 3 digits after the point, unless the panel says otherwise (DESIGN 5)
+  node.align = node.align or "end"
+  node.digits = node.digits or 3
   ecs.check(node.digits == nil or (type(node.digits) == "number" and node.digits >= 0 and node.digits <= 14 and node.digits % 1 == 0),
     "A number's digits are a whole number from 0 to 14.")
   node.value = snapNumber(node, tonumber(value) or 0)
@@ -2360,7 +2409,7 @@ function elements.path(text, props)
 
   -- the row takes the place the path has in its parent, and the field the rest of its props
   for name, value in pairs(props) do
-    if name == "width" or name == "grow" or name == "stretch" then
+    if name == "width" or name == "grow" or name == "stretch" or name == "slot" then
       rowProps[name] = value
     elseif name ~= "dialog" and name ~= "pattern" and name ~= "location" then
       fieldProps[name] = value
@@ -2385,7 +2434,9 @@ function elements.path(text, props)
     end
   end })
 
-  return elements.row(rowProps, { elements.field(text, fieldProps), browse })
+  local node = elements.row(rowProps, { elements.field(text, fieldProps), browse })
+  node.isPath = true
+  return node
 end
 
 -- a field that narrows what a view shows, with a button that clears it while it holds a text; onChange gets the query at each edit, and
@@ -2454,6 +2505,108 @@ function elements.icon(name, props)
   ecs.check(inside.icons[name] ~= nil, ("'%s' is not an icon: %s."):format(tostring(name), inside.iconNames()))
   local node = element("icon", props)
   node.name = name
+  return node
+end
+
+-- a property: a label and its control on one row (DESIGN 5). The children are the control and what goes with it, at the row's right edge,
+-- where a field, a path or a dropdown grows from the label to the edge; a child with slot = "start", such as a lock, stands before the
+-- label, and one with slot = "end", such as a reset, after the others. The labels of the properties of one column are as wide as the
+-- widest of them, at most half the column, and a longer one is cut; the tooltip is the label's, such as what the property means
+function elements.property(label, props, children)
+  props = props or {}
+  local rowProps = shallowCopy(props)
+  rowProps.tooltip = nil
+  rowProps.gap = rowProps.gap or 6
+  rowProps.align = rowProps.align or "center"
+
+  if rowProps.stretch == nil then
+    rowProps.stretch = true
+  end
+
+  local node = element("row", rowProps, {})
+  local start, middle, finish, grows = {}, {}, {}, false
+  local count = #(children or {})
+
+  for place = 1, count do
+    local child = children[place]
+
+    if child then
+      child.place = place
+      local into = child.slot == "start" and start or child.slot == "end" and finish or middle
+
+      if into == middle and child.grow == nil and child.width == nil and ((child.type == "field" and not child.isNumber) or child.type == "dropdown" or child.isPath) then
+        child.grow = 1
+      end
+
+      grows = grows or (into == middle and child.grow ~= nil and child.grow ~= 0 and child.grow ~= false)
+      into[#into + 1] = child
+    end
+  end
+
+  local text = elements.text(type(label) == "table" and label or tostring(label or ""), { tooltip = props.tooltip, maxLines = 1 })
+  text.place, text.propertyLabel = count + 1, true
+
+  for _, child in ipairs(start) do
+    node.children[#node.children + 1] = child
+  end
+
+  node.children[#node.children + 1] = text
+
+  if not grows then
+    local space = elements.space()
+    space.place = count + 2
+    node.children[#node.children + 1] = space
+  end
+
+  for _, child in ipairs(middle) do
+    node.children[#node.children + 1] = child
+  end
+
+  for _, child in ipairs(finish) do
+    node.children[#node.children + 1] = child
+  end
+
+  return node
+end
+
+-- a notice's kinds: the icon it shows, and the colour of its icon and its text
+inside.NOTICES = {
+  info = { icon = "info", color = "textDim", text = "text" },
+  done = { icon = "done", color = "accent", text = "text" },
+  warning = { icon = "warning", color = "warning", text = "warning" },
+  error = { icon = "error", color = "error", text = "error" },
+}
+
+-- a notice: a line of a kind, info, done, warning or error, with the kind's icon and colour, and its children, such as buttons that act on
+-- it, at its right (DESIGN 5)
+function elements.notice(kind, text, props, children)
+  local look = inside.NOTICES[kind]
+  ecs.check(look ~= nil, ("'%s' is not a notice's kind: info, done, warning or error."):format(tostring(kind)))
+  props = props or {}
+  local rowProps = shallowCopy(props)
+  rowProps.gap = rowProps.gap or 6
+  rowProps.align = rowProps.align or "start"
+
+  if rowProps.stretch == nil then
+    rowProps.stretch = true
+  end
+
+  local count = #(children or {})
+  local node = element("row", rowProps, {})
+  local icon = elements.icon(look.icon, { color = look.color })
+  local words = elements.text(type(text) == "table" and text or tostring(text or ""), { color = look.text, wrap = true, grow = 1 })
+  icon.place, words.place = count + 1, count + 2
+  node.children[1], node.children[2] = icon, words
+
+  for place = 1, count do
+    local child = children[place]
+
+    if child then
+      child.place = place
+      node.children[#node.children + 1] = child
+    end
+  end
+
   return node
 end
 
@@ -2603,6 +2756,26 @@ local function measureChildren(node, state, room)
 
   if not horizontal(node) and width then
     inner = width - 2 * paddingOf(node) - (node.type == "scroll" and size.scrollbarWidth + 4 or 0)
+  end
+
+  -- the labels of a column's properties are as wide as the widest of them, at most half the column (DESIGN 5)
+  if not horizontal(node) then
+    local widest, labels = 0, nil
+
+    for _, child in ipairs(node.children) do
+      for _, part in ipairs(child.children or {}) do
+        if part.propertyLabel then
+          labels = labels or {}
+          labels[#labels + 1] = part
+          part.width = nil
+          widest = math.max(widest, (measure(part, state, nil)))
+        end
+      end
+    end
+
+    for _, label in ipairs(labels or {}) do
+      label.width = inner and math.min(widest, inner / 2) or widest
+    end
   end
 
   for _, child in ipairs(node.children) do
@@ -2818,7 +2991,7 @@ function measure(node, state, room)
   elseif node.type == "curve" then
     width, height = size.fieldWidth, inside.CURVE.height
   elseif TAKES_TYPING[node.type] then
-    width, height = size.fieldWidth, boxed
+    width, height = node.isNumber and size.numberWidth or size.fieldWidth, boxed
   elseif node.type == "image" then
     -- an image of draw, or the image of a file's path
     layout.picture = node.picture or loadImageCached(node.path, state.scale)
@@ -2885,10 +3058,10 @@ function measure(node, state, room)
       width, height = along + 2 * padding, across + 2 * padding
     end
 
-    -- a scroll element shows a part of its content, so it needs little room
+    -- a scroll element shows a part of its content, so it needs little room; one inside another shows it whole
     if node.type == "scroll" then
       layout.contentHeight = height
-      height = 0
+      height = node.nested and height or 0
     end
   end
 
@@ -3263,9 +3436,17 @@ function inside.typed()
     if shown == "" and node.placeholder then
       draw.text(surface, font, ellipsize(font, tostring(node.placeholder), textSize, room), box.x + size.paddingX, textY, textSize, "textDim")
     else
+      -- a number's unit, dimmed, at the field's right end, and the number before it
+      local unitWidth = 0
+
+      if node.unit then
+        unitWidth = measureText(font, node.unit, textSize) + size.paddingX / 2
+        draw.text(surface, font, node.unit, box.x + box.width - size.paddingX - unitWidth + size.paddingX / 2, textY, textSize, "textDim")
+      end
+
       -- with align "end", the text that is not typed in stands at the field's right
-      local text = ellipsize(font, inside.shown(node, shown), textSize, room)
-      local x = node.align == "end" and box.x + box.width - size.paddingX - measureText(font, text, textSize) or box.x + size.paddingX
+      local text = ellipsize(font, inside.shown(node, shown), textSize, room - unitWidth)
+      local x = node.align == "end" and box.x + box.width - size.paddingX - unitWidth - measureText(font, text, textSize) or box.x + size.paddingX
       draw.text(surface, font, text, x, textY, textSize, node.color or "text")
     end
   end
@@ -4720,7 +4901,8 @@ local function editField(panel, state, node, event)
     local results = findById(state.root, node.results)
 
     if results then
-      moveSelection(state, results, key == "Up" and -1 or 1)
+      -- the search keeps the keys, and walks its results' list and the lists after it, from the one whose item is chosen
+      moveSelection(state, results, key == "Up" and -1 or 1, true)
     end
   elseif key == "Escape" and node.isSearch and state.typed ~= "" then
     state.typed, state.cursorPosition, state.anchor = "", 1, nil
@@ -4793,6 +4975,16 @@ end
 function revealItem(state, list, index)
   if list.items[index] then
     scrollIntoView(state, list, list.items[index])
+
+    -- a list in a section shows all its items, and the scroll element around it scrolls them into view
+    local around = list.layout and not overflows(list) and findAround(state.root, list.id, function(node)
+      return node.type == "scroll" and node ~= list
+    end, nil)
+
+    if around then
+      scrollIntoView(state, around, list.items[index])
+    end
+
     return
   end
 
@@ -4880,8 +5072,62 @@ local function nudgeSlider(node, forward)
   end
 end
 
--- chooses the item of a list a number of items away from the chosen one, and scrolls it into view
-function moveSelection(state, list, step)
+-- chooses the item of a list a number of items away from the chosen one, and scrolls it into view; a search that keeps the keys gives
+-- searching, and starts from the list of the panel whose item is chosen, its results' list or one after it
+function moveSelection(state, list, step, searching)
+  local lists, at = {}, nil
+
+  local function collect(node)
+    if isList(node) then
+      lists[#lists + 1] = node
+      return
+    end
+
+    for _, child in ipairs(node.children or {}) do
+      collect(child)
+    end
+  end
+
+  collect(state.root)
+
+  for i, other in ipairs(lists) do
+    at = other == list and i or at
+  end
+
+  if searching and not list.selected then
+    for i = at or 1, #lists do
+      if lists[i].selected then
+        list, at = lists[i], i
+        break
+      end
+    end
+  end
+
+  -- Down on the last item, or Up on the first, gives the keys to the next list of the panel, or the one before, that has items, and
+  -- chooses its first item, or its last, so a window of sections, each with a list, is walked as one list (DESIGN 5)
+  if list.selected and (list.selected + step < 1 or list.selected + step > list.count) then
+    local index = at and at + step
+
+    while index and lists[index] and lists[index].count == 0 do
+      index += step
+    end
+
+    local other = index and lists[index]
+
+    if other then
+      local item = step > 0 and 1 or other.count
+
+      if not searching then
+        state.keyTarget, state.showRing = other.id, true
+      end
+
+      call(other.onSelect, item)
+      revealItem(state, other, item)
+    end
+
+    return
+  end
+
   if list.count == 0 then
     return
   end
@@ -6829,6 +7075,7 @@ function services.show(panel, surface, root)
   state.ids = state.ids or {}
   clearTable(state.ids)
   assignIds(root, state.ids)
+  inside.foldSections(root, state, panel)
   state.anchored = state.anchored or {}
   clearTable(state.anchored)
   measure(root, state, width)
@@ -7012,6 +7259,16 @@ function services.inspected(panel)
 end
 
 -- forgets a panel's state; call it from the panel's destroy
+-- the sections of a panel that ui keeps closed, by id, which a panel that does not use ui.panelType saves and gives back itself (DESIGN 5)
+function services.folds(panel)
+  return panelState(panel).folds
+end
+
+function services.setFolds(panel, folds)
+  panelState(panel).folds = type(folds) == "table" and folds or {}
+  panel:redraw()
+end
+
 function services.forget(panel)
   -- the core closes a closing panel's tooltip, so its timer only stops
   if panels[panel] and panels[panel].tooltipTimer then
@@ -7103,7 +7360,13 @@ function services.panelType(desc)
     completed.surface = "gpu"
   end
 
+  -- the panel's saved state holds ui's part, which sections are closed, beside the type's own, once a section is closed (DESIGN 5)
   function completed.create(panel, saved, version)
+    if type(saved) == "table" and type(saved.ui) == "table" then
+      panelState(panel).folds = type(saved.ui.folds) == "table" and saved.ui.folds or {}
+      saved = saved.own
+    end
+
     return { panel = panel, own = create and create(panel, saved, version) }
   end
 
@@ -7125,8 +7388,15 @@ function services.panelType(desc)
     end
   end
 
-  completed.saveState = saveState and function(made)
-    return saveState(made.own)
+  function completed.saveState(made)
+    local own = saveState and saveState(made.own)
+    local folds = panelState(made.panel).folds
+
+    if next(folds) == nil then
+      return own
+    end
+
+    return { ui = { folds = folds }, own = own }
   end
 
   completed.save = save and function(made)
@@ -7356,9 +7626,9 @@ local ASKED = {
 
 -- what each type's element function takes besides its props: its children, a value, choices, columns and rows, or nodes; the others take a value
 local TAKES = {
-  column = "children", row = "children", scroll = "children", list = "children", group = "children",
+  column = "children", row = "children", scroll = "children", list = "children",
   selector = "choices", tabs = "choices", dropdown = "choices",
-  table = "table", tree = "tree", section = "section", separator = "none", space = "none", board = "board", block = "block",
+  table = "table", tree = "tree", section = "section", property = "property", notice = "notice", separator = "none", space = "none", board = "board", block = "block",
 }
 
 -- the props a description may have: those of ui.Props and of each element's, without the callbacks, and what asks for one
@@ -7366,6 +7636,7 @@ local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step digits smooth valid alpha secret disabled placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
+  .. "slot icon fold unit "
   .. "side shape grid minZoom maxZoom onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
 end
@@ -7476,6 +7747,18 @@ local function build(panel, description)
 
     props.open = description.open
     return make(description.value, props, children)
+  elseif takes == "property" or takes == "notice" then
+    local children = {}
+
+    for i, child in ipairs(description.children or {}) do
+      children[i] = build(panel, child)
+    end
+
+    if takes == "notice" then
+      return make(description.kind, description.value, props, children)
+    end
+
+    return make(description.value, props, children)
   elseif takes == "none" then
     return make(props)
   elseif takes == "board" or takes == "block" then
@@ -7545,6 +7828,20 @@ ecs.service.register({
       callers[#callers + 1] = call
       return #callers
     end,
+  },
+  folds = {
+    sig = "value(handle<ecs.panel> panel)",
+    doc = "The sections that ui keeps closed in a panel, by id, which a panel's saved state holds; ui.panelType saves them itself\n"
+        .. "@param panel The panel\n"
+        .. "@return A table of the closed sections' ids, each false",
+    fn = services.folds,
+  },
+  setFolds = {
+    sig = "void(handle<ecs.panel> panel, value folds)",
+    doc = "Give a panel back the sections that ui keeps closed, as folds gave them, such as from its saved state\n"
+        .. "@param panel The panel\n"
+        .. "@param folds The table that folds gave",
+    fn = services.setFolds,
   },
   forget = {
     sig = "void(handle<ecs.panel> panel)",
@@ -7755,22 +8052,33 @@ ecs.service.register({
         .. "@return The list",
     fn = elements.list,
   },
-  group = {
-    sig = "value<ui.Element>(value<ui.GroupProps?> props, value<ui.Child[]?> children)",
-    doc = "Elements below each other in a frame, under a title\n"
-        .. "@param props The group's properties (ui.GroupProps), with its title; padding, gap and border have defaults\n"
-        .. "@param children The elements, from the top, below the title; none if nil\n"
-        .. "@return The group",
-    fn = elements.group,
-  },
   section = {
     sig = "value<ui.Element>(value<ui.Text> title, value<ui.SectionProps?> props, value<ui.Child[]?> children)",
-    doc = "A heading with an arrow over elements, which a click on the heading shows and hides; in a list, its elements are the list's items\n"
+    doc = "A box that folds: a heading with an arrow, an icon and a title over elements, which a click on the heading shows and hides\n"
         .. "@param title The heading: a text, or spans, as a text takes\n"
-        .. "@param props The section's properties (ui.SectionProps); the plugin keeps open, and onChange gets the new state\n"
-        .. "@param children The elements, from the top, below the heading while it is open; none if nil\n"
+        .. "@param props The section's properties (ui.SectionProps); with open, the panel keeps it and onChange gets the new state, else ui keeps it in the panel's saved state\n"
+        .. "@param children The elements, from the top, below the heading while it is open, and those with slot = \"heading\" at the heading's right; none if nil\n"
         .. "@return The section",
     fn = elements.section,
+  },
+  property = {
+    sig = "value<ui.Element>(value<ui.Text> label, value<ui.Props?> props, value<ui.Child[]?> children)",
+    doc = "A label and its control on one row, the control at the row's right edge; the labels of a column's properties share the widest one's width\n"
+        .. "@param label The label: a text, or spans, as a text takes\n"
+        .. "@param props The row's properties (ui.Props); its tooltip is the label's\n"
+        .. "@param children The control and what goes with it; slot = \"start\" stands before the label, and slot = \"end\" after the others\n"
+        .. "@return The property",
+    fn = elements.property,
+  },
+  notice = {
+    sig = "value<ui.Element>(string kind, value<ui.Text> text, value<ui.Props?> props, value<ui.Child[]?> children)",
+    doc = "A line of a kind, with the kind's icon and colour, and elements that act on it at its right\n"
+        .. "@param kind \"info\", \"done\", \"warning\" or \"error\"\n"
+        .. "@param text The text, or spans, as a text takes\n"
+        .. "@param props The row's properties (ui.Props)\n"
+        .. "@param children The elements at its right, such as buttons; none if nil\n"
+        .. "@return The notice",
+    fn = elements.notice,
   },
   color = {
     sig = "value<ui.Element>(string color, value<ui.ColorProps?> props)",
@@ -7982,7 +8290,7 @@ ecs.service.register({
   icon = {
     sig = "value<ui.Element>(string name, value<ui.Props?> props)",
     doc = "A small picture, a line of text high, of a registered icon in its color, the text's colour if missing\n"
-        .. "@param name The icon's name: one of ui's, eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader and fileSettings, or one that a plugin registered with registerIcon\n"
+        .. "@param name The icon's name: one of ui's, eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader, fileSettings, info, done, warning and error, or one that a plugin registered with registerIcon\n"
         .. "@param props The icon's properties (ui.Props), such as color, tooltip, and label, a short text written small inside it, such as a file's ending on a page\n"
         .. "@return The icon element",
     fn = elements.icon,
