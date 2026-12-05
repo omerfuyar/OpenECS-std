@@ -275,6 +275,28 @@ function Files:dropFiles(paths, dir)
   end
 end
 
+-- Data dropped on a folder of the panel's, dir: a list of files as dropFiles takes it, and another type through the tool's handler of
+-- that type, which gets the value and the folder (DESIGN 29).
+function Files:drop(dataType, value, dir)
+  if dataType == "file-list" then
+    self:dropFiles(value, dir)
+  elseif handlers.drops and handlers.drops[dataType] and folder ~= "" then
+    self:say(handlers.drops[dataType](value, dir))
+  end
+end
+
+-- The types of data that a files panel takes: lists of files, and those that the tool's handlers name, in the order of their names.
+local function dropTypes()
+  local types = { "file-list" }
+  for dataType in pairs(handlers.drops or {}) do
+    if dataType ~= "file-list" then
+      types[#types + 1] = dataType
+    end
+  end
+  table.sort(types)
+  return types
+end
+
 -- The folder that a drop on a tile goes into: a folder's own, or the file's folder.
 local function dropFolder(id)
   if isFolder(id) then
@@ -455,8 +477,8 @@ function Files:tree()
     onDragOver = function(id)
       return id ~= nil and "into" or true
     end,
-    onDrop = function(id, _, _, value)
-      self:dropFiles(value, id and dirOf(id) or "")
+    onDrop = function(id, _, dataType, value)
+      self:drop(dataType, value, id and dirOf(id) or "")
     end,
     onMenu = function(id)
       menu(self, id ~= "" and id or nil, id and dirOf(id) or "")
@@ -471,8 +493,8 @@ function Files:grid()
   -- a file dropped on a folder of the path moves there, so a file leaves the shown folder without the tree
   local crumbs = { ui.button(folder:match("([^/\\]+)[/\\]$") or "/", { id = "crumb:", tooltip = "Show this folder", onClick = function()
     self:showFolder("")
-  end, onDrop = function(_, value)
-    self:dropFiles(value, "")
+  end, onDrop = function(dataType, value)
+    self:drop(dataType, value, "")
   end }) }
   local walked = ""
   for part in dir:gmatch("([^/]+)/") do
@@ -481,8 +503,8 @@ function Files:grid()
     crumbs[#crumbs + 1] = ui.text("›", { style = STYLES.note })
     crumbs[#crumbs + 1] = ui.button(part, { id = "crumb:" .. at, tooltip = "Show this folder", onClick = function()
       self:showFolder(at)
-    end, onDrop = function(_, value)
-      self:dropFiles(value, at)
+    end, onDrop = function(dataType, value)
+      self:drop(dataType, value, at)
     end })
   end
   local tiles = {}
@@ -511,8 +533,8 @@ function Files:grid()
         self:choose(id)
         menu(self, id, dropFolder(id))
       end,
-      onDrop = function(_, value)
-        self:dropFiles(value, entry.children and id .. "/" or dir)
+      onDrop = function(dataType, value)
+        self:drop(dataType, value, entry.children and id .. "/" or dir)
       end,
     }, {
       picture,
@@ -523,8 +545,8 @@ function Files:grid()
     ui.row({ gap = 4, align = "center", wrap = true }, crumbs),
     ui.scroll({ id = "grid", grow = 1, onMenu = function()
       menu(self, nil, dir)
-    end, onDrop = function(_, value)
-      self:dropFiles(value, dir)
+    end, onDrop = function(dataType, value)
+      self:drop(dataType, value, dir)
     end }, {
       #tiles > 0 and ui.row({ gap = 4, wrap = true }, tiles)
         or ui.text(self.search and "No file's name holds the text." or "The folder is empty.", { style = STYLES.note }),
@@ -610,8 +632,8 @@ function Files.create(panel, saved, version)
     state.treeChosen = type(saved.treeChosen) == "string" and saved.treeChosen or nil
   end
   panels[panel] = state
-  -- files from another application, and those that a files panel drags, come as a list of paths
-  panel:acceptDrops({ "file-list" })
+  -- files from another application, and those that a files panel drags, come as a list of paths; the tool's handlers add their types
+  panel:acceptDrops(dropTypes())
   return state
 end
 
@@ -762,8 +784,11 @@ ecs.service.register({
   folder = { sig = "string()", doc = "The shown folder\n@return The folder's path, ending with a slash, or an empty text", fn = function()
     return folder
   end },
-  setHandlers = { sig = "void(value<files.Handlers> handlers)", doc = "Say how files open, which files New makes, and what a rename does\n@param handlers The handlers (files.Handlers)", fn = function(given)
+  setHandlers = { sig = "void(value<files.Handlers> handlers)", doc = "Say how files open, which files New makes, what a rename does and what other data a drop takes\n@param handlers The handlers (files.Handlers)", fn = function(given)
     handlers = given or {}
+    for panel in pairs(panels) do
+      panel:acceptDrops(dropTypes())
+    end
   end },
   selected = { sig = "string(handle<ecs.panel> panel)", doc = "The chosen file or folder in a files panel's grid\n@param panel The files panel\n@return Its path in the folder, or an empty text", fn = function(panel)
     return panels[panel] and panels[panel].selected or ""
