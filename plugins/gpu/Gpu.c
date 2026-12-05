@@ -90,10 +90,13 @@ typedef struct GpuPipeline
 static struct
 {
     ECSPlugin plugin;
-    SDL_GPUDevice *device;  // OpenECS's GPU device, or nullptr without a GPU renderer
-    SDL_Renderer *renderer; // an offscreen GPU renderer on the device, or nullptr without a GPU renderer
-    GpuFrame **frames;      // stb_ds array of the surfaces being drawn into now, such as a panel's while one of its popups draws
-    bool rendered;          // the renderer has commands that are not sent yet, such as shapes or a texture's pixels
+    SDL_GPUDevice *device;         // OpenECS's GPU device, or nullptr without a GPU renderer
+    SDL_Renderer *renderer;        // an offscreen GPU renderer on the device, or nullptr without a GPU renderer
+    GpuFrame **frames;             // stb_ds array of the surfaces being drawn into now, such as a panel's while one of its popups draws
+    bool rendered;                 // the renderer has commands that are not sent yet, such as shapes or a texture's pixels
+    SDL_GPUFence *uploaded;        // signalled once the last upload between frames is done, or nullptr
+    SDL_GPUTransferBuffer *pixels; // the one transfer buffer that textures' updates go through, or nullptr before the first
+    Uint32 pixelsSize;             // its size in bytes
     SDL_GPUSampler *sampler;
     struct
     {
@@ -177,6 +180,16 @@ static void GpuFree(void *data)
         SDL_ReleaseGPUSampler(GPU.device, GPU.sampler);
     }
 
+    if (GPU.uploaded != nullptr)
+    {
+        SDL_ReleaseGPUFence(GPU.device, GPU.uploaded);
+    }
+
+    if (GPU.pixels != nullptr)
+    {
+        SDL_ReleaseGPUTransferBuffer(GPU.device, GPU.pixels);
+    }
+
     if (GPU.renderer != nullptr)
     {
         SDL_DestroyRenderer(GPU.renderer);
@@ -240,6 +253,22 @@ static void GpuSendRendered(void)
     }
 
     GPU.rendered = false;
+}
+
+/// @brief Lets the device free the uploads that are done. SDL's Vulkan device frees the transfer buffers of finished work only when work that
+/// presents to a window is sent, or when a fence is waited for; uploads while no window presents, such as a video's frames while the window is
+/// not drawn, would keep every buffer. So each upload is marked with a fence, and the next one waits for the mark before it, which is done by then.
+static void GpuFreeUploads(void)
+{
+    if (GPU.uploaded != nullptr)
+    {
+        (void)SDL_WaitForGPUFences(GPU.device, true, &GPU.uploaded, 1);
+        SDL_ReleaseGPUFence(GPU.device, GPU.uploaded);
+        GPU.uploaded = nullptr;
+    }
+
+    SDL_GPUCommandBuffer *mark = SDL_AcquireGPUCommandBuffer(GPU.device);
+    GPU.uploaded = mark == nullptr ? nullptr : SDL_SubmitGPUCommandBufferAndAcquireFence(mark);
 }
 
 /// @brief Draws shapes into a frame's texture from now on, after what its pipelines drew, with a colour, and blends by its alpha.
@@ -776,6 +805,65 @@ static void *GpuNewTexture(i32 width, i32 height, SHUSlice pixels, const char **
     return texture;
 }
 
+/// @brief Copies a texture's pixels to the GPU through the one transfer buffer, with a copy pass of their own. SDL's renderer would make a transfer
+/// buffer for each update, whose memory its Vulkan device gives back only when a window presents, so a texture updated while the window draws
+/// nothing, such as a video's or another process's frames, would keep every copy. The buffer cycles: while the GPU still reads a copy, SDL
+/// gives the next one other memory of the buffer, which comes back once the copy is done.
+/// @return false if the texture is not the GPU's, so the renderer updates it, or if the GPU refused; the reason is in retError.
+static bool GpuUploadPixels(SDL_Texture *texture, SHUSlice pixels, bool *retUploaded, const char **retError)
+{
+    *retUploaded = false;
+    SDL_GPUTexture *target = SDL_GetPointerProperty(SDL_GetTextureProperties(texture), SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, nullptr);
+
+    if (target == nullptr || GPU.device == nullptr)
+    {
+        return true;
+    }
+
+    if (GPU.pixels == nullptr || GPU.pixelsSize < (Uint32)pixels.size)
+    {
+        if (GPU.pixels != nullptr)
+        {
+            SDL_ReleaseGPUTransferBuffer(GPU.device, GPU.pixels);
+        }
+
+        const SDL_GPUTransferBufferCreateInfo info = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = (Uint32)pixels.size};
+        GPU.pixels = SDL_CreateGPUTransferBuffer(GPU.device, &info);
+        GPU.pixelsSize = GPU.pixels == nullptr ? 0 : (Uint32)pixels.size;
+    }
+
+    void *mapped = GPU.pixels == nullptr ? nullptr : SDL_MapGPUTransferBuffer(GPU.device, GPU.pixels, true);
+
+    if (mapped == nullptr)
+    {
+        ECS_Fail(GPU.plugin, retError, "Cannot update a %dx%d texture: %s", texture->w, texture->h, SDL_GetError());
+        return false;
+    }
+
+    SDL_memcpy(mapped, pixels.data, pixels.size);
+    SDL_UnmapGPUTransferBuffer(GPU.device, GPU.pixels);
+
+    // what the renderer drew before goes to the GPU first, so the copy comes after any earlier use of the texture
+    GpuSendRendered();
+    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(GPU.device);
+
+    if (commands == nullptr)
+    {
+        ECS_Fail(GPU.plugin, retError, "Cannot update a %dx%d texture: %s", texture->w, texture->h, SDL_GetError());
+        return false;
+    }
+
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+    const SDL_GPUTextureTransferInfo source = {.transfer_buffer = GPU.pixels, .pixels_per_row = (Uint32)texture->w, .rows_per_layer = (Uint32)texture->h};
+    const SDL_GPUTextureRegion destination = {.texture = target, .w = (Uint32)texture->w, .h = (Uint32)texture->h, .d = 1};
+    SDL_UploadToGPUTexture(copy, &source, &destination, false);
+    SDL_EndGPUCopyPass(copy);
+    SDL_SubmitGPUCommandBuffer(commands);
+    GpuFreeUploads();
+    *retUploaded = true;
+    return true;
+}
+
 static bool GpuUpdateTexture(void *textureHandle, SHUSlice pixels, const char **retError)
 {
     SDL_Texture *texture = textureHandle;
@@ -784,6 +872,18 @@ static bool GpuUpdateTexture(void *textureHandle, SHUSlice pixels, const char **
     if (!ECS_Check(GPU.plugin, pixels.size == (usz)texture->w * (usz)texture->h * 4, "A %dx%d texture takes %d bytes of pixels.", texture->w, texture->h, texture->w * texture->h * 4))
     {
         return false;
+    }
+
+    bool uploaded = false;
+
+    if (!GpuUploadPixels(texture, pixels, &uploaded, retError))
+    {
+        return false;
+    }
+
+    if (uploaded)
+    {
+        return true;
     }
 
     GPU.rendered = true;
@@ -1177,6 +1277,7 @@ static bool GpuUpload(SDL_GPUBuffer *buffer, SHUSlice bytes, const char **retErr
 
     // the device keeps the transfer buffer until the copy is done
     SDL_ReleaseGPUTransferBuffer(GPU.device, transfer);
+    GpuFreeUploads();
     return true;
 }
 

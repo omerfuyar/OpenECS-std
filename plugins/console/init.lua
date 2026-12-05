@@ -415,6 +415,11 @@ function Console:draw(surface)
     ui.anchorMoved(self.panel, "entries", filtered.places[reading])
   end
   local first, last = ui.range(self.panel, "entries", #shown)
+  -- oldest first, a console whose newest entry, its last, was in view keeps it in view as entries come, as a terminal does, also one that
+  -- was too short to scroll; one scrolled away from it stays where it is. Newest first, the entry being read stays in place (above)
+  local following = self.sort == "oldest" and self.atEnd ~= false and #shown > (self.endCount or 0)
+  self.atEnd = following or #shown == 0 or last >= #shown
+  self.endCount = #shown
   for index = first, last do
     items[#items + 1] = entryBox(shown[index], shown[index] == self.chosen)
   end
@@ -489,6 +494,8 @@ function Console:draw(surface)
   if self.follow and #shown > 0 then
     self.follow = false
     ui.revealItem(self.panel, "entries", self.sort == "oldest" and #shown or 1)
+  elseif following then
+    ui.revealItem(self.panel, "entries", #shown)
   end
 end
 

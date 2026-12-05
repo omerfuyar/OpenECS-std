@@ -364,12 +364,16 @@ function List:view()
     end
   end
 
-  local first, last = ui.range(self.panel, "records", #kept.records + 1)
+  -- the newest record is at the top, where the eye starts, and the state before every change at the bottom: row 1 is the last record, and
+  -- the record of row r is count + 1 - r, 0 for the state before every change
+  local count = #kept.records
+  local first, last = ui.range(self.panel, "records", count + 1)
   local rows = {}
   self.rows, self.first = {}, first
 
   for row = first, last do
-    local record = kept.records[row - 1]
+    local number = count + 1 - row
+    local record = kept.records[number]
     local spans = { record and record.label or "Before every change" }
 
     -- a record's tags follow its label, dimmed
@@ -378,7 +382,7 @@ function List:view()
     end
 
     -- the records after the last one done are undone, and Redo or a click brings them back
-    rows[#rows + 1] = ui.text(spans, { color = row - 1 > kept.position and "textDim" or nil })
+    rows[#rows + 1] = ui.text(spans, { id = "record:" .. number, color = number > kept.position and "textDim" or nil })
     self.rows[#self.rows + 1] = spans[1] .. (spans[2] and spans[2].text or "")
   end
 
@@ -391,10 +395,10 @@ function List:view()
       end,
     }),
     ui.list({
-      id = "records", grow = 1, selected = kept.position + 1, count = #kept.records + 1, first = first,
+      id = "records", grow = 1, selected = count + 1 - kept.position, count = count + 1, first = first,
       tooltip = "A click undoes or redoes until that record is the last one done",
       onSelect = function(item)
-        services.goTo(kept.handle, item - 1)
+        services.goTo(kept.handle, count + 1 - item)
       end,
     }, rows),
   })
@@ -404,7 +408,7 @@ function List:saveState()
   -- not read back; a test reads what shows: the history, the texts of the rows built, from the row first, and where the list of records is,
   -- in layout units
   local kept = self:shown()
-  return { shown = kept and kept.name or nil, rows = self.rows, first = self.first, records = ui.rect(self.panel, "records") }
+  return { shown = kept and kept.name or nil, rows = self.rows, first = self.first, records = ui.rect(self.panel, "records"), before = ui.rect(self.panel, "record:0") }
 end
 
 ecs.panel.registerType(ui.panelType({

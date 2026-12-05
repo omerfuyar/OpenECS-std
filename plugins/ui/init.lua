@@ -2351,7 +2351,8 @@ function elements.number(value, props)
 end
 
 -- a field for the path of a file, with a button that opens the system's file dialog; dialog is "openFile", "saveFile" or "openFolder", and pattern
--- the extensions the dialog shows, such as "ttf;otf"; the chosen path goes to onChange and onSubmit, as if it were typed and Return pressed
+-- the extensions the dialog shows, such as "ttf;otf"; location is where the dialog starts, a folder or a file, else at the field's path; the
+-- chosen path goes to onChange and onSubmit, as if it were typed and Return pressed
 function elements.path(text, props)
   props = props or {}
   ecs.check(props.id, "A path needs an id, which keeps what is typed.")
@@ -2361,14 +2362,14 @@ function elements.path(text, props)
   for name, value in pairs(props) do
     if name == "width" or name == "grow" or name == "stretch" then
       rowProps[name] = value
-    elseif name ~= "dialog" and name ~= "pattern" then
+    elseif name ~= "dialog" and name ~= "pattern" and name ~= "location" then
       fieldProps[name] = value
     end
   end
 
   local browse = elements.button("…", { id = props.id .. ":browse", tooltip = "Choose with the file dialog", onClick = function()
     local filters = props.pattern and { { name = props.pattern, pattern = props.pattern } } or nil
-    local location = text ~= nil and text ~= "" and text or nil
+    local location = props.location or (text ~= nil and text ~= "" and text) or nil
     local ok, message = ecs.dialog.show({ type = props.dialog or "openFile", filters = filters, location = location }, function(files)
       if files and files[1] and files[1] ~= text and props.onChange then
         props.onChange(files[1])
@@ -3339,11 +3340,11 @@ local function paintGraph(node, surface)
   end
 end
 
--- icons: grids of characters registered by name, ui's own and other plugins' alike (DESIGN 5). Each is drawn as an image as large as the
--- pixels it takes, of how much of each pixel the grid's cells cover, in the colour asked, and kept for the next draw. The main chunk is at
+-- icons: grids of characters registered by name, ui's own and other plugins' alike (DESIGN 5). Each is drawn as an image of one colour, a
+-- whole number of pixels a cell, on whole pixels, so its edges stay sharp, and kept for the next draw. The main chunk is at
 -- Lua's 200 locals, so the registry is a field of inside and draw.icon is a function of ui's draw
 do
-  -- each icon by its name: side, the cells across and down, and cells, how much of each cell is covered, from 0 to 1, row after row
+  -- each icon by its name: side, the cells across and down, and cells, 1 for a covered cell and 0 for an empty one, row after row
   inside.icons = {}
 
   -- the images made, by the icon's name, its side in pixels and its colour; they are dropped together when there are too many, or when an
@@ -3351,16 +3352,16 @@ do
   local made, madeCount = {}, 0
   local MADE = 512
 
-  -- reads a grid: a row a line, '#' a covered cell, '+' a half covered one and '.' an empty one; spaces and tabs are left out, so the rows
-  -- can be indented; gives nil and why when it is not a square of 4 to 64 cells a side
+  -- reads a grid: a row a line, '#' a covered cell and '.' an empty one; spaces and tabs are left out, so the rows can be indented; gives
+  -- nil and why when it is not a square of 4 to 64 cells a side
   local function readIcon(rows)
     local cells, side, count = {}, nil, 0
 
     for line in rows:gsub("[ \t\r]", ""):gmatch("[^\n]+") do
       count = count + 1
 
-      if line:find("[^#+.]") then
-        return nil, ("row %d has a character other than #, + and ."):format(count)
+      if line:find("[^#.]") then
+        return nil, ("row %d has a character other than # and ."):format(count)
       end
 
       side = side or #line
@@ -3371,7 +3372,7 @@ do
 
       for i = 1, side do
         local cell = line:byte(i)
-        cells[#cells + 1] = cell == 35 and 1 or cell == 43 and 0.5 or 0
+        cells[#cells + 1] = cell == 35 and 1 or 0
       end
     end
 
@@ -3405,8 +3406,8 @@ do
     return table.concat(names, ", ")
   end
 
-  -- the pixels of an icon of pixels a side, in a colour of #RRGGBB and its alpha: each pixel takes the cells under it, by how much of it
-  -- each covers, so the icon scales smoothly to any size
+  -- the pixels of an icon of pixels a side, in a colour of #RRGGBB and its alpha: each pixel takes the cell under its middle, so it is
+  -- covered or empty, and a side that is a whole number of cells' pixels gives every cell the same square
   local function iconImage(icon, pixels, red, green, blue, alpha)
     local side, cells = icon.side, icon.cells
     local bytes = ffi.new("uint8_t[?]", pixels * pixels * 4)
@@ -3416,35 +3417,40 @@ do
       local top, bottom = py * step, (py + 1) * step
 
       for px = 0, pixels - 1 do
-        local left, right = px * step, (px + 1) * step
-        local covered = 0
-
-        for cy = math.floor(top), math.min(side - 1, math.ceil(bottom) - 1) do
-          local down = math.min(bottom, cy + 1) - math.max(top, cy)
-
-          for cx = math.floor(left), math.min(side - 1, math.ceil(right) - 1) do
-            covered = covered + cells[cy * side + cx + 1] * down * (math.min(right, cx + 1) - math.max(left, cx))
-          end
-        end
+        local cx, cy = math.min(side - 1, math.floor((px + 0.5) * step)), math.min(side - 1, math.floor((top + bottom) / 2))
+        local covered = cells[cy * side + cx + 1]
 
         -- ARGB in the native byte order, which is little-endian on every platform OpenECS builds for
         local at = (py * pixels + px) * 4
         bytes[at], bytes[at + 1], bytes[at + 2] = blue, green, red
-        bytes[at + 3] = math.floor(alpha * covered / (step * step) + 0.5)
+        bytes[at + 3] = covered * alpha
       end
     end
 
     return drawn.newImage(pixels, pixels, ffi.string(bytes, pixels * pixels * 4))
   end
 
-  -- an icon by its name, in a square of side s whose top left is at x, y; a name that is not registered draws nothing
+  -- an icon by its name, in a square of side s whose top left is at x, y; a name that is not registered draws nothing. It takes the most
+  -- pixels that are a whole number of them a cell and fit, centred on whole pixels, so every cell is a sharp square; a square smaller than
+  -- the grid takes a pixel for each cell that its middle falls on
   function draw.icon(surface, name, x, y, s, color)
     local icon = inside.icons[name]
     local zoom = board.view and board.view.zoom or 1
-    local pixels = math.floor(s * zoom * (surface.scale or 1) + 0.5)
+    local scale = (surface.scale or 1) * zoom
+    local room = math.floor(s * scale + 0.5)
 
-    if not icon or pixels < 1 then
+    if not icon or room < 1 then
       return
+    end
+
+    local pixels = room >= icon.side and icon.side * math.floor(room / icon.side) or room
+    local shown = pixels / scale
+    x, y = x + (s - shown) / 2, y + (s - shown) / 2
+
+    -- on whole pixels of the surface, where no board's view moves it
+    if zoom == 1 then
+      local unit = surface.scale or 1
+      x, y = math.floor(x * unit + 0.5) / unit, math.floor(y * unit + 0.5) / unit
     end
 
     -- a theme colour's name is looked up, as draw looks it up, and a disabled element's is faded
@@ -3473,7 +3479,7 @@ do
     end
 
     if picture then
-      draw.image(surface, picture, x, y, s, s)
+      draw.image(surface, picture, x, y, shown, shown)
     end
   end
 end
@@ -7985,7 +7991,7 @@ ecs.service.register({
     sig = "void(string name, string rows)",
     doc = "Register an icon, which icon elements and spans name, or replace the one of its name, as a plugin that reloads does; name a plugin's own icons after it, such as sketch.brush\n"
         .. "@param name The icon's name\n"
-        .. "@param rows Its grid, a row a line: # a covered cell, + a half covered one and . an empty one, a square of 4 to 64 cells a side, 16 as ui's own; spaces and tabs are left out. ui draws it in one colour, smoothly at any size",
+        .. "@param rows Its grid, a row a line: # a covered cell and . an empty one, a square of 4 to 64 cells a side, 16 as ui's own; spaces and tabs are left out. ui draws it in one colour, sharp, a whole number of pixels a cell",
     fn = inside.registerIcon,
   },
   space = {
