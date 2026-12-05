@@ -4367,9 +4367,9 @@ local function openDropdown(panel, state, node)
     end
   end
 
-  -- the rows above the choices: one for what is typed, while something is
+  -- the rows above the choices: one for what is typed, while something is, and one that says that nothing matches it, while nothing does
   local function top()
-    return typed ~= "" and 1 or 0
+    return typed ~= "" and (#rows == 0 and 2 or 1) or 0
   end
 
   local function height()
@@ -4487,6 +4487,10 @@ local function openDropdown(panel, state, node)
         typed ~= "" and elements.row({ id = "typed", padding = size.paddingY }, {
           elements.space({ width = size.paddingX - size.paddingY, grow = 0 }),
           elements.text(typed, { color = "textDim", size = node.size, font = node.font, grow = 1 }),
+        }),
+        typed ~= "" and #rows == 0 and elements.row({ id = "none", padding = size.paddingY }, {
+          elements.space({ width = size.paddingX - size.paddingY, grow = 0 }),
+          elements.text("Nothing matches", { color = "textDim", size = node.size, font = node.font, grow = 1 }),
         }),
         list,
       })

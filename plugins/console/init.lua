@@ -19,7 +19,8 @@ local LIMIT = 2000
 local LEVELS = { "error", "warn", "info", "debug" }
 local NAMES = { "Error", "Warning", "Info", "Debug" }
 local RANKS = { error = 1, warn = 2, info = 3, debug = 4 }
-local COLORS = { debug = "textDim", warn = "warning", error = "error" }
+-- an entry's frame and text by its level: debug in the text's colour, info in the theme's info blue
+local COLORS = { info = "info", warn = "warning", error = "error" }
 -- the orders that the Sort dropdown offers; the list keeps the edge where new entries come, so they show while it is there
 local SORTS = { "newest", "oldest", "level", "source" }
 local SORT_NAMES = { "Newest first", "Oldest first", "Level", "Source" }
@@ -433,22 +434,29 @@ function Console:draw(surface)
     self.search = text ~= "" and text or nil
   end })
   header[#header + 1] = ui.space()
-  -- the Show dropdown shows the entries from a level up, and how many each choice shows
-  local choices, total = {}, 0
+  -- the Show dropdown shows the entries from a level up, and how many each choice shows; a level without entries is left out, as a tool built
+  -- without debug lines has none, but the one shown stays
+  local choices, levels, chosen, total = {}, {}, 0, 0
   for i, level in ipairs(LEVELS) do
     total += counts[level] or 0
-    choices[i] = ("%s (%d)"):format(NAMES[i], total)
+    if (counts[level] or 0) > 0 or level == self.show then
+      choices[#choices + 1] = ("%s (%d)"):format(NAMES[i], total)
+      levels[#levels + 1] = level
+      chosen = level == self.show and #levels or chosen
+    end
   end
+  self.offered = levels
   header[#header + 1] = ui.text("Show", { style = STYLES.note })
-  header[#header + 1] = ui.dropdown(RANKS[self.show], choices, {
-    id = "show", width = 200, tooltip = "Show the entries of this level and the levels above it: Error shows errors, Warning warnings and errors, Info info too, and Debug every entry", onChange = function(choice)
-      self.show = LEVELS[choice]
+  -- each dropdown is as wide as its longest choice
+  header[#header + 1] = ui.dropdown(chosen, choices, {
+    id = "show", tooltip = "Show the entries of this level and the levels above it: Error shows errors, Warning warnings and errors, Info info too, and Debug every entry; a level without entries is left out", onChange = function(choice)
+      self.show = levels[choice]
     end,
   })
   -- the Sort dropdown orders the entries; a change shows the edge where new ones come
   header[#header + 1] = ui.text("Sort", { style = STYLES.note })
   header[#header + 1] = ui.dropdown(SORT_RANKS[self.sort], SORT_NAMES, {
-    id = "sort", width = 130, tooltip = "The order of the entries: the newest first, the oldest first, the errors first, or by where they come from, each the newest first", onChange = function(choice)
+    id = "sort", tooltip = "The order of the entries: the newest first, the oldest first, the errors first, or by where they come from, each the newest first", onChange = function(choice)
       self.sort, self.follow = SORTS[choice], true
     end,
   })
@@ -519,7 +527,7 @@ function Console:saveState()
     -- the first shown entry's count of repeats, for a test of its look
     count = count or (filtered.shown[i].count > 1 and ui.rect(self.panel, "count" .. filtered.shown[i].serial)) or nil
   end
-  return { show = self.show, sort = self.sort, hiddenSources = self.hiddenSources, shown = self.shown, built = self.built, chosen = self.chosen and self.chosen.text or nil,
+  return { show = self.show, offered = self.offered, sort = self.sort, hiddenSources = self.hiddenSources, shown = self.shown, built = self.built, chosen = self.chosen and self.chosen.text or nil,
     sources = filtered.bySource, order = order, rects = { show = ui.rect(self.panel, "show"), sort = ui.rect(self.panel, "sort"), clear = ui.rect(self.panel, "clear"), count = count } }
 end
 
