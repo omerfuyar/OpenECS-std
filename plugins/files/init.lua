@@ -748,9 +748,11 @@ local function show(path)
   if folder == "" or not fs.info(folder .. path) then
     return
   end
+  local dir = path:match("^(.*/)[^/]*$") or ""
   for panel, state in pairs(panels) do
-    if not state.locked and panel.place.windowWidth > 0 then
-      state:showFolder(path:match("^(.*/)[^/]*$") or "")
+    -- a panel that shows the file already stays as it is, so a tool that reveals the file at each choice redraws nothing
+    if not state.locked and panel.place.windowWidth > 0 and not (state.selected == path and state.dir == dir) then
+      state:showFolder(dir)
       state.selected = path
       if state.search and not ui.matches(state.search, path:match("[^/]*$")) then
         state.search = nil

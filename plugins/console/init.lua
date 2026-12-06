@@ -25,8 +25,9 @@ local COLORS = { info = "info", warn = "warning", error = "error" }
 local SORTS = { "newest", "oldest", "level", "source" }
 local SORT_NAMES = { "Newest first", "Oldest first", "Level", "Source" }
 local SORT_RANKS = { newest = 1, oldest = 2, level = 3, source = 4 }
--- the colour of a console's badge, by the worst level of the entries it counts; info's and debug's is the text colour
-local BADGE_COLORS = { warn = "warning", error = "error" }
+-- the colour of a console's badge, by the worst level of the entries it counts, as an entry's frame: info's is the theme's info blue,
+-- and debug's the text colour
+local BADGE_COLORS = { info = "info", warn = "warning", error = "error" }
 -- how much larger than the text an entry's count is, so an entry added many times stands out
 local COUNT_SIZE = 1.25
 

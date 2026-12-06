@@ -1722,7 +1722,7 @@ function elements.list(props, children)
       chosen[index] = true
     end
 
-    node.selected = node.selected[1]
+    node.selected, node.chosenCount = node.selected[1], #node.selected
   elseif node.selected then
     chosen[node.selected] = true
   end
@@ -2117,10 +2117,10 @@ function inside.foldSections(node, state, panel, inSection, inScroll)
 end
 
 -- a colour, "#RRGGBB" or "#RRGGBBAA": a swatch, which a click opens in a picker; onChange(color) gets the colour that a press
--- in the picker ends on, with its alpha only when alpha = true
+-- in the picker ends on, with its alpha only when alpha = true. An empty text shows an empty swatch, as values that differ show
 function elements.color(value, props)
   local node = element("color", props)
-  node.value = tostring(value or "#000000")
+  node.value = tostring(value or "")
   return node
 end
 
@@ -3812,6 +3812,17 @@ local function cornerOf(node, state)
   return (state.root and node.layout.width >= state.root.layout.width) and 0 or size.radius
 end
 
+-- a colour's text read as red, green, blue and alpha from 0 to 255, or nil for a text that is not "#RRGGBB" or "#RRGGBBAA"
+local function readColor(text)
+  local hex = type(text) == "string" and (text:match("^#(%x%x%x%x%x%x%x%x)$") or text:match("^#(%x%x%x%x%x%x)$"))
+
+  if not hex then
+    return nil
+  end
+
+  return tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16), #hex == 8 and tonumber(hex:sub(7, 8), 16) or 255
+end
+
 -- draws an element and its children; it reads the interaction state, and changes none of it
 function paint(node, surface, state)
   if node.disabled then
@@ -3882,9 +3893,11 @@ function paint(node, surface, state)
     draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, pressed and "accent" or hover and "buttonHover" or "button")
     local inset = size.paddingY
     local width, height = box.width - 2 * inset, box.height - 2 * inset
-    draw.fill(surface, box.x + inset, box.y + inset, width / 2, height, "#FFFFFF")
-    draw.fill(surface, box.x + inset + width / 2, box.y + inset, width / 2, height, "#000000")
-    draw.fill(surface, box.x + inset, box.y + inset, width, height, node.value)
+    if readColor(node.value) then
+      draw.fill(surface, box.x + inset, box.y + inset, width / 2, height, "#FFFFFF")
+      draw.fill(surface, box.x + inset + width / 2, box.y + inset, width / 2, height, "#000000")
+      draw.fill(surface, box.x + inset, box.y + inset, width, height, node.value)
+    end
     draw.outline(surface, box.x + inset, box.y + inset, width, height, 1, "textDim")
   elseif node.type == "dropdown" then
     draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, pressed and "accent" or hover and "buttonHover" or "button")
@@ -4519,17 +4532,6 @@ local function openDropdown(panel, state, node)
   end
 
   showHover()
-end
-
--- a colour's text read as red, green, blue and alpha from 0 to 255, or nil for a text that is not "#RRGGBB" or "#RRGGBBAA"
-local function readColor(text)
-  local hex = type(text) == "string" and (text:match("^#(%x%x%x%x%x%x%x%x)$") or text:match("^#(%x%x%x%x%x%x)$"))
-
-  if not hex then
-    return nil
-  end
-
-  return tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16), #hex == 8 and tonumber(hex:sub(7, 8), 16) or 255
 end
 
 -- a colour typed in the picker as "#RRGGBB", with alpha "#RRGGBBAA", or "#RGB", with or without "#", as readColor reads it, or nil
@@ -6044,12 +6046,15 @@ local function handlePointerDown(panel, state, event, x, y)
   end)
 
   local how = event.shift and "range" or event.ctrl and "toggle" or nil
+  -- a plain press on one of several chosen items that drag keeps them chosen, so a drag carries them all, as a board's blocks; its release
+  -- without a drag chooses it alone (DESIGN 5)
+  local among = item and not how and item.list.onDrag and item.chosen and (item.list.chosenCount or 1) > 1
 
-  if item and not keeps and (how or item.itemIndex ~= item.list.selected) then
+  if item and not keeps and not among and (how or item.itemIndex ~= item.list.selected or (item.list.chosenCount or 1) > 1) then
     selectItem(item.list, item.itemIndex, how)
   end
 
-  state.itemDrag = item and not keeps and item.list.onDrag and { list = item.list.id, index = item.itemIndex, x = x, y = y } or nil
+  state.itemDrag = item and not keeps and item.list.onDrag and { list = item.list.id, index = item.itemIndex, x = x, y = y, alone = among or nil } or nil
 
   -- another element with onDrag, such as a board's pin, drags as an item does
   local source = not state.itemDrag and find(root, x, y, function(candidate)
@@ -6122,8 +6127,16 @@ local function handlePointerUp(panel, state, x, y)
   if curve and curveDrag.moved then
     inside.curveGive(curve, curveDrag.points, false, true)
   end
+  -- a press on one of several chosen items that did not drag chooses it alone
+  local unmoved = state.itemDrag
   state.pressed, state.dragging, state.sliding, state.selecting, state.numberDrag, state.itemDrag = nil, nil, nil, nil, nil, nil
   local node = find(state.root, x, y, interactive)
+  local pressedList = unmoved and unmoved.alone and findById(state.root, unmoved.list)
+
+  if pressedList then
+    selectItem(pressedList, unmoved.index, nil)
+    panel:redraw()
+  end
 
   -- a drag gives its last number to onSubmit; a press that did not drag types in the number, with the cursor where it was pressed
   local dragged = drag and findById(state.root, drag.id)
@@ -8162,7 +8175,7 @@ ecs.service.register({
   color = {
     sig = "value<ui.Element>(string color, value<ui.ColorProps?> props)",
     doc = "A colour, as a swatch, which a click opens in a picker\n"
-        .. "@param color The colour, \"#RRGGBB\" or \"#RRGGBBAA\"\n"
+        .. "@param color The colour, \"#RRGGBB\" or \"#RRGGBBAA\"; an empty text shows an empty swatch\n"
         .. "@param props The element's properties (ui.ColorProps); onChange gets the colour a press in the picker ends on\n"
         .. "@return The colour element",
     fn = elements.color,
