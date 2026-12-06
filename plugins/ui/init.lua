@@ -3562,11 +3562,32 @@ do
     return { side = side, cells = cells }
   end
 
+  -- an SVG icon: its text, and the side of its square, from its width or else its viewBox, which image's decode scales from (DESIGN 5)
+  local function readSvgIcon(text)
+    local tag = text:match("<svg[^>]*>")
+    local x, y, w, h = (tag or ""):match('viewBox="%s*([%d.%-]+)[%s,]+([%d.%-]+)[%s,]+([%d.]+)[%s,]+([%d.]+)%s*"')
+    if not tag or not w then
+      return nil, "an SVG icon needs a viewBox"
+    end
+
+    if tonumber(w) ~= tonumber(h) or tonumber(w) <= 0 then
+      return nil, ("its viewBox is %s by %s, not a square"):format(w, h)
+    end
+
+    local width = tonumber(tag:match('%swidth="([%d.]+)"') or w)
+    return { svg = text, side = width, x = tonumber(x), y = tonumber(y) }
+  end
+
   -- registers an icon, or replaces the one of its name, as a plugin that reloads does
   function inside.registerIcon(name, rows)
     ecs.check(type(name) == "string" and name ~= "", "An icon needs a name.")
     ecs.check(type(rows) == "string", ("The icon '%s' needs its rows as a text."):format(name))
-    local icon, message = readIcon(rows)
+    local icon, message
+    if rows:match("^%s*<svg") then
+      icon, message = readSvgIcon(rows)
+    else
+      icon, message = readIcon(rows)
+    end
     ecs.check(icon ~= nil, ("The icon '%s' cannot be read: %s."):format(name, message))
     inside.icons[name] = icon
     clearTable(made)
@@ -3583,6 +3604,18 @@ do
 
     table.sort(names)
     return table.concat(names, ", ")
+  end
+
+  -- the pixels of an SVG icon of pixels a side, in a colour of #RRGGBB and its alpha: currentColor is the colour, and the alpha a group's
+  -- opacity around it all, which image's decode draws smooth at the scale that makes it pixels a side
+  local function svgImage(icon, pixels, hex, alpha)
+    local text = icon.svg:gsub("currentColor", hex)
+
+    if alpha < 255 then
+      text = text:gsub("(<svg[^>]*>)", ('%%1<g opacity="%.3f">'):format(alpha / 255), 1):gsub("</svg>%s*$", "</g></svg>")
+    end
+
+    return image.decode(text, pixels / icon.side)
   end
 
   -- the pixels of an icon of pixels a side, in a colour of #RRGGBB and its alpha: each pixel takes the cell under its middle, so it is
@@ -3609,9 +3642,9 @@ do
     return drawn.newImage(pixels, pixels, ffi.string(bytes, pixels * pixels * 4))
   end
 
-  -- an icon by its name, in a square of side s whose top left is at x, y; a name that is not registered draws nothing. It takes the most
-  -- pixels that are a whole number of them a cell and fit, centred on whole pixels, so every cell is a sharp square; a square smaller than
-  -- the grid takes a pixel for each cell that its middle falls on
+  -- an icon by its name, in a square of side s whose top left is at x, y; a name that is not registered draws nothing. An SVG icon fills
+  -- the square's whole pixels, at any scale. A grid takes the most pixels that are a whole number of them a cell and fit, centred on whole
+  -- pixels, so every cell is a sharp square; a square smaller than the grid takes a pixel for each cell that its middle falls on
   function draw.icon(surface, name, x, y, s, color)
     local icon = inside.icons[name]
     local zoom = board.view and board.view.zoom or 1
@@ -3622,7 +3655,7 @@ do
       return
     end
 
-    local pixels = room >= icon.side and icon.side * math.floor(room / icon.side) or room
+    local pixels = (icon.svg or room < icon.side) and room or icon.side * math.floor(room / icon.side)
     local shown = pixels / scale
     x, y = x + (s - shown) / 2, y + (s - shown) / 2
 
@@ -3653,7 +3686,11 @@ do
       end
 
       local alpha = #hex >= 9 and tonumber(hex:sub(8, 9), 16) or 255
-      picture = iconImage(icon, pixels, tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16), tonumber(hex:sub(6, 7), 16), alpha)
+      if icon.svg then
+        picture = svgImage(icon, pixels, hex:sub(1, 7), alpha)
+      else
+        picture = iconImage(icon, pixels, tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16), tonumber(hex:sub(6, 7), 16), alpha)
+      end
       made[key], madeCount = picture or false, madeCount + 1
     end
 
@@ -8391,7 +8428,7 @@ ecs.service.register({
     sig = "void(string name, string rows)",
     doc = "Register an icon, which icon elements and spans name, or replace the one of its name, as a plugin that reloads does; name a plugin's own icons after it, such as sketch.brush\n"
         .. "@param name The icon's name\n"
-        .. "@param rows Its grid, a row a line: # a covered cell and . an empty one, a square of 4 to 64 cells a side, 16 as ui's own; spaces and tabs are left out. ui draws it in one colour, sharp, a whole number of pixels a cell",
+        .. "@param rows Its picture: an SVG text, as ui's own are, square, in currentColor, which ui draws smooth at any size in the element's colour; or a grid, a row a line, # a covered cell and . an empty one, a square of 4 to 64 cells a side, spaces and tabs left out, which ui draws sharp, a whole number of pixels a cell",
     fn = inside.registerIcon,
   },
   space = {
