@@ -2,6 +2,8 @@
 // removes files and folders with all in them, moves them to the system's trash, and finds the user's folders, with SDL's filesystem functions.
 // It watches folders, and the folders inside them, for changes with inotify on Linux and ReadDirectoryChangesW on Windows, which SDL does not offer, and elsewhere by
 // reading the folders again and again.
+// It keeps the kinds of file that plugins register: loaders say which files they read, and tools how such files open and are made, so a
+// files panel or a viewer asks fs what a file is.
 
 #include "OpenECS.h"
 
@@ -85,6 +87,44 @@ typedef struct FsWatch
 #endif
 } FsWatch;
 
+/// @brief The fields of a kind of file that a plugin gives in a text, the kind's own plugin or one that extends it, each by one plugin only.
+typedef enum FsField
+{
+    FsField_Label = 0,
+    FsField_Icon,
+    FsField_Color,
+    FsField_View,
+    FsField_Count,
+} FsField;
+
+/// @brief The names of the fields, in the order of FsField.
+static const char *const FS_FIELDS[FsField_Count] = {"label", "icon", "color", "view"};
+
+/// @brief The function that opens a file of a kind: void(string path). It is a kept callback (OpenECS DESIGN 10.4).
+typedef void (*FsOpenFunction)(const char *path);
+
+/// @brief The function that makes a new file of a kind: bool(string path, out string error). It is a kept callback (OpenECS DESIGN 10.4).
+typedef bool (*FsMakeFunction)(const char *path, const char **retError);
+
+/// @brief What one plugin gives a kind of file: the kind's own fields, or another plugin's extension of them.
+typedef struct FsGiven
+{
+    char *owner;                 // the plugin that gave them, which takes them away when it stops
+    char *kind;                  // the kind's name
+    char *fields[FsField_Count]; // each text, or nullptr when this plugin does not give it
+    FsOpenFunction Open;         // or nullptr
+    FsMakeFunction Make;         // or nullptr
+} FsGiven;
+
+/// @brief A kind of file, which a plugin registered: the files that it holds, and its own fields (DESIGN 10).
+typedef struct FsKind
+{
+    FsGiven given;     // its own fields; its owner is the first part of its name
+    char *folder;      // the folder that it holds files of: empty, or a path ending with /
+    char **extensions; // stb_ds array of the endings it holds, in lower case and without the dot; empty for a kind of folders
+    bool folders;      // it holds the folders directly inside its folder, not files
+} FsKind;
+
 static struct
 {
     ECSPlugin plugin;
@@ -92,6 +132,10 @@ static struct
     FsWatch **watches; // stb_ds array
     ECSTimer timer;    // reads the changes while a folder is watched
     bool telling;      // the changes are being told, so stopped watches wait to be freed
+
+    FsKind **kinds;                 // stb_ds array: the registered kinds of file
+    FsGiven **extensions;           // stb_ds array: what plugins give other plugins' kinds, also before the kind is registered
+    ECSSubscription pluginsChanged; // takes away what a plugin that stopped gave
 } FILESYSTEM = {.inotify = -1};
 
 /// @brief The separator that a folder's path needs at its end: none if it has one, or /.
@@ -2000,7 +2044,713 @@ static void FsUnwatch(void *watch)
 
 #pragma endregion Watches
 
-/// @brief Stops every watch; the Destroy function of the plugin.
+#pragma region Kinds
+
+/// @brief The fields of a kind's table, as registerKind takes it.
+static const char *const FS_KIND_FIELDS[] = {"name", "label", "extensions", "folder", "folders", "icon", "color", "view"};
+
+/// @brief The views of a kind: how a viewer shows its files.
+static const char *const FS_VIEWS[] = {"image", "sound", "text"};
+
+/// @brief Frees what a plugin gave a kind, and releases its callbacks, which fs no longer calls.
+static void FsFreeGiven(FsGiven *given)
+{
+    SDL_free(given->owner);
+    SDL_free(given->kind);
+
+    for (usz i = 0; i < FsField_Count; i++)
+    {
+        SDL_free(given->fields[i]);
+    }
+
+    ECSService_ReleaseCallback((ECSFunction)given->Open);
+    ECSService_ReleaseCallback((ECSFunction)given->Make);
+    SDL_zero(*given);
+}
+
+static void FsFreeKind(FsKind *kind)
+{
+    FsFreeGiven(&kind->given);
+    SDL_free(kind->folder);
+
+    for (usz i = 0; i < arrlenu(kind->extensions); i++)
+    {
+        SDL_free(kind->extensions[i]);
+    }
+
+    arrfree(kind->extensions);
+    SDL_free(kind);
+}
+
+static void FsFreeExtension(FsGiven *extension)
+{
+    FsFreeGiven(extension);
+    SDL_free(extension);
+}
+
+/// @brief Whether a text is one of a list of texts.
+static bool FsIsOneOf(const char *text, const char *const *texts, usz count)
+{
+    for (usz i = 0; i < count; i++)
+    {
+        if (SDL_strcmp(text, texts[i]) == 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/// @brief Checks that a table has only the named fields that a kind or an extension may have, and no list.
+static bool FsCheckNames(const ECSValue *table, const char *const *names, usz count, const char *what)
+{
+    if (!ECS_Check(FILESYSTEM.plugin, ECSValue_GetListCount(table) == 0, "%s is a table of named fields, without a list.", what))
+    {
+        return false;
+    }
+
+    for (usz i = 0; i < ECSValue_GetTableFieldCount(table); i++)
+    {
+        const char *name = nullptr;
+        (void)ECSValue_GetTableFieldAt(table, i, &name);
+
+        if (!ECS_Check(FILESYSTEM.plugin, FsIsOneOf(name, names, count), "%s has no field '%s'.", what, name))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/// @brief Reads the fields that a plugin gives a kind, label, icon, color and view, each a text or nil, into what it gives.
+/// @return false after a misuse; true otherwise, also when memory runs out, which leaves a field nullptr and sets retMemory false.
+static bool FsReadFields(const ECSValue *table, FsGiven *given, bool *retMemory)
+{
+    for (usz i = 0; i < FsField_Count; i++)
+    {
+        const ECSValue *field = ECSValue_GetTableField(table, FS_FIELDS[i]);
+        ECSValueType type = ECSValue_GetType(field);
+        const char *text = ECSValue_GetString(field, "");
+
+        if (!ECS_Check(FILESYSTEM.plugin, type == ECSValueType_Nil || (type == ECSValueType_String && text[0] != '\0'), "A kind's %s is a text that is not empty.", FS_FIELDS[i]))
+        {
+            return false;
+        }
+
+        if (type == ECSValueType_Nil)
+        {
+            continue;
+        }
+
+        if (i == FsField_View && !ECS_Check(FILESYSTEM.plugin, FsIsOneOf(text, FS_VIEWS, SDL_arraysize(FS_VIEWS)), "A kind's view is image, sound or text, not '%s'.", text))
+        {
+            return false;
+        }
+
+        given->fields[i] = SDL_strdup(text);
+        *retMemory = *retMemory && given->fields[i] != nullptr;
+    }
+
+    return true;
+}
+
+/// @brief The field that two plugins both give a kind, which only one may, or nullptr when they give none twice. A plugin's own gifts never clash.
+static const char *FsClash(const FsGiven *first, const FsGiven *second)
+{
+    if (SDL_strcmp(first->kind, second->kind) != 0 || SDL_strcmp(first->owner, second->owner) == 0)
+    {
+        return nullptr;
+    }
+
+    for (usz i = 0; i < FsField_Count; i++)
+    {
+        if (first->fields[i] != nullptr && second->fields[i] != nullptr)
+        {
+            return FS_FIELDS[i];
+        }
+    }
+
+    if (first->Open != nullptr && second->Open != nullptr)
+    {
+        return "open";
+    }
+
+    return first->Make != nullptr && second->Make != nullptr ? "make" : nullptr;
+}
+
+/// @brief Checks that what a plugin gives a kind gives no field that another plugin gives it already, in the kind itself or in an extension.
+static bool FsCheckClashes(const FsGiven *given)
+{
+    for (usz i = 0; i < arrlenu(FILESYSTEM.kinds); i++)
+    {
+        const char *clash = FsClash(given, &FILESYSTEM.kinds[i]->given);
+
+        if (!ECS_Check(FILESYSTEM.plugin, clash == nullptr, "The kind '%s' has its %s from %s already, so %s cannot give it.", given->kind, clash, FILESYSTEM.kinds[i]->given.owner, given->owner))
+        {
+            return false;
+        }
+    }
+
+    for (usz i = 0; i < arrlenu(FILESYSTEM.extensions); i++)
+    {
+        const char *clash = FsClash(given, FILESYSTEM.extensions[i]);
+
+        if (!ECS_Check(FILESYSTEM.plugin, clash == nullptr, "The kind '%s' has its %s from %s already, so %s cannot give it.", given->kind, clash, FILESYSTEM.extensions[i]->owner, given->owner))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/// @brief Whether a kind holds files with an ending, in any case, which is not text that ends there: its length is given.
+static bool FsHoldsEnding(const FsKind *kind, const char *ending, usz length)
+{
+    for (usz i = 0; ending != nullptr && i < arrlenu(kind->extensions); i++)
+    {
+        if (SDL_strlen(kind->extensions[i]) == length && SDL_strncasecmp(kind->extensions[i], ending, length) == 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/// @brief Reads a kind's folder and whether it holds folders.
+static bool FsReadKindFolder(const ECSValue *desc, FsKind *kind, bool *retMemory)
+{
+    const ECSValue *folder = ECSValue_GetTableField(desc, "folder");
+    const ECSValue *folders = ECSValue_GetTableField(desc, "folders");
+    const char *text = ECSValue_GetString(folder, "");
+    usz length = SDL_strlen(text);
+    bool valid = ECSValue_GetType(folder) == ECSValueType_Nil ||
+                 (ECSValue_GetType(folder) == ECSValueType_String && (length == 0 || (text[length - 1] == '/' && text[0] != '/' && SDL_strchr(text, '\\') == nullptr)));
+
+    if (!ECS_Check(FILESYSTEM.plugin, valid, "A kind's folder is a path in the folder that ends with /, such as nodes/, or empty: '%s' is not.", text) ||
+        !ECS_Check(FILESYSTEM.plugin, ECSValue_GetType(folders) == ECSValueType_Nil || ECSValue_GetType(folders) == ECSValueType_Bool, "A kind's folders is true or false."))
+    {
+        return false;
+    }
+
+    kind->folder = SDL_strdup(text);
+    kind->folders = ECSValue_GetBool(folders, false);
+    *retMemory = *retMemory && kind->folder != nullptr;
+    return true;
+}
+
+/// @brief Reads a kind's extensions: a list of endings in lower case, without the dot; at least one for a kind of files, none for a kind of folders.
+static bool FsReadKindExtensions(const ECSValue *desc, FsKind *kind, bool *retMemory)
+{
+    const ECSValue *extensions = ECSValue_GetTableField(desc, "extensions");
+    ECSValueType type = ECSValue_GetType(extensions);
+    usz count = ECSValue_GetListCount(extensions);
+
+    if (!ECS_Check(FILESYSTEM.plugin, type == ECSValueType_Nil || type == ECSValueType_Table, "A kind's extensions are a list of texts.") ||
+        !ECS_Check(FILESYSTEM.plugin, kind->folders ? count == 0 : count > 0, kind->folders ? "A kind of folders has no extensions." : "A kind of files names its extensions, such as { \"png\" }."))
+    {
+        return false;
+    }
+
+    for (usz i = 0; i < count; i++)
+    {
+        const ECSValue *item = ECSValue_GetListItem(extensions, i);
+        const char *ending = ECSValue_GetString(item, "");
+        bool valid = ECSValue_GetType(item) == ECSValueType_String && ending[0] != '\0';
+
+        for (const char *letter = ending; valid && *letter != '\0'; letter++)
+        {
+            valid = *letter != '.' && *letter != '/' && *letter != '\\' && SDL_tolower((unsigned char)*letter) == (unsigned char)*letter;
+        }
+
+        if (!ECS_Check(FILESYSTEM.plugin, valid, "A kind's extension is an ending in lower case without the dot, such as png: '%s' is not.", ending))
+        {
+            return false;
+        }
+
+        char *copy = SDL_strdup(ending);
+        *retMemory = *retMemory && copy != nullptr;
+
+        if (copy != nullptr)
+        {
+            arrput(kind->extensions, copy);
+        }
+    }
+
+    return true;
+}
+
+/// @brief Reads a kind's table into a kind. Its owner is the first part of its name, as OpenECS names what a plugin declares after the plugin.
+static bool FsReadKind(const ECSValue *desc, FsKind *kind, bool *retMemory)
+{
+    if (!ECS_Check(FILESYSTEM.plugin, ECSValue_GetType(desc) == ECSValueType_Table, "A kind is a table of its fields.") ||
+        !FsCheckNames(desc, FS_KIND_FIELDS, SDL_arraysize(FS_KIND_FIELDS), "A kind"))
+    {
+        return false;
+    }
+
+    const char *name = ECSValue_GetString(ECSValue_GetTableField(desc, "name"), "");
+    const char *dot = SDL_strchr(name, '.');
+    usz ownerLength = dot != nullptr ? (usz)(dot - name) : SDL_strlen(name);
+
+    if (!ECS_Check(FILESYSTEM.plugin, ownerLength > 0 && (dot == nullptr || dot[1] != '\0'), "A kind's name is its plugin's name, or that, a dot and more, such as image or notes.dried: '%s' is not.", name))
+    {
+        return false;
+    }
+
+    kind->given.owner = SDL_strndup(name, ownerLength);
+    kind->given.kind = SDL_strdup(name);
+    *retMemory = kind->given.owner != nullptr && kind->given.kind != nullptr;
+
+    if (!FsReadFields(desc, &kind->given, retMemory) || !FsReadKindFolder(desc, kind, retMemory) || !FsReadKindExtensions(desc, kind, retMemory))
+    {
+        return false;
+    }
+
+    return ECS_Check(FILESYSTEM.plugin, ECSValue_GetType(ECSValue_GetTableField(desc, "label")) == ECSValueType_String, "The kind '%s' needs a label, such as \"Image\".", name);
+}
+
+/// @brief Checks that a kind holds no file that another kind holds, in the same folder, and gives no field that an extension of it gives already.
+static bool FsCheckKind(const FsKind *kind)
+{
+    for (usz i = 0; i < arrlenu(FILESYSTEM.kinds); i++)
+    {
+        const FsKind *other = FILESYSTEM.kinds[i];
+
+        // the same name is the same plugin's, which registers it again, as when it reloads
+        if (SDL_strcmp(other->given.kind, kind->given.kind) == 0 || other->folders != kind->folders || SDL_strcmp(other->folder, kind->folder) != 0)
+        {
+            continue;
+        }
+
+        if (!ECS_Check(FILESYSTEM.plugin, !kind->folders, "The kinds '%s' and '%s' both hold the folders in '%s'.", other->given.kind, kind->given.kind, kind->folder))
+        {
+            return false;
+        }
+
+        for (usz j = 0; j < arrlenu(kind->extensions); j++)
+        {
+            const char *ending = kind->extensions[j];
+
+            if (!ECS_Check(FILESYSTEM.plugin, !FsHoldsEnding(other, ending, SDL_strlen(ending)), "The kinds '%s' and '%s' both hold the files ending in .%s in '%s'.", other->given.kind,
+                           kind->given.kind, ending, kind->folder))
+            {
+                return false;
+            }
+        }
+    }
+
+    return FsCheckClashes(&kind->given);
+}
+
+/// @brief The registered kind of a name, or -1.
+static ptrdiff_t FsFindKind(const char *name)
+{
+    for (usz i = 0; i < arrlenu(FILESYSTEM.kinds); i++)
+    {
+        if (SDL_strcmp(FILESYSTEM.kinds[i]->given.kind, name) == 0)
+        {
+            return (ptrdiff_t)i;
+        }
+    }
+
+    return -1;
+}
+
+static void FsRegisterKind(const ECSValue *desc, FsOpenFunction Open, FsMakeFunction Make)
+{
+    FsKind *kind = SDL_calloc(1, sizeof(FsKind));
+
+    if (kind == nullptr)
+    {
+        ECS_LogError(FILESYSTEM.plugin, "Out of memory: a kind of file is not registered.");
+        ECSService_ReleaseCallback((ECSFunction)Open);
+        ECSService_ReleaseCallback((ECSFunction)Make);
+        return;
+    }
+
+    kind->given.Open = Open;
+    kind->given.Make = Make;
+    bool memory = true;
+
+    bool valid = FsReadKind(desc, kind, &memory);
+
+    if (valid && !memory)
+    {
+        ECS_LogError(FILESYSTEM.plugin, "Out of memory: a kind of file is not registered.");
+    }
+
+    if (!valid || !memory || !FsCheckKind(kind))
+    {
+        FsFreeKind(kind);
+        return;
+    }
+
+    ptrdiff_t found = FsFindKind(kind->given.kind);
+
+    if (found >= 0)
+    {
+        FsFreeKind(FILESYSTEM.kinds[found]);
+        FILESYSTEM.kinds[found] = kind;
+    }
+    else
+    {
+        arrput(FILESYSTEM.kinds, kind);
+    }
+}
+
+static void FsExtendKind(const char *plugin, const char *name, const ECSValue *fields, FsOpenFunction Open, FsMakeFunction Make)
+{
+    FsGiven *extension = SDL_calloc(1, sizeof(FsGiven));
+
+    if (extension == nullptr)
+    {
+        ECS_LogError(FILESYSTEM.plugin, "Out of memory: the kind '%s' is not extended.", name);
+        ECSService_ReleaseCallback((ECSFunction)Open);
+        ECSService_ReleaseCallback((ECSFunction)Make);
+        return;
+    }
+
+    extension->Open = Open;
+    extension->Make = Make;
+    extension->owner = SDL_strdup(plugin);
+    extension->kind = SDL_strdup(name);
+    bool memory = extension->owner != nullptr && extension->kind != nullptr;
+    ECSValueType type = ECSValue_GetType(fields);
+    bool valid = ECS_Check(FILESYSTEM.plugin, plugin[0] != '\0' && SDL_strchr(plugin, '.') == nullptr, "An extension names the plugin that gives it, such as notes, not '%s'.", plugin) &&
+                 ECS_Check(FILESYSTEM.plugin, name[0] != '\0', "An extension names the kind that it extends.") &&
+                 ECS_Check(FILESYSTEM.plugin, type == ECSValueType_Nil || type == ECSValueType_Table, "An extension's fields are a table.") &&
+                 (type == ECSValueType_Nil || FsCheckNames(fields, FS_FIELDS, FsField_Count, "An extension, which gives label, icon, color and view but never extensions, a folder or a name,")) &&
+                 FsReadFields(fields, extension, &memory);
+
+    if (!valid || !memory || !FsCheckClashes(extension))
+    {
+        if (valid && !memory)
+        {
+            ECS_LogError(FILESYSTEM.plugin, "Out of memory: the kind '%s' is not extended.", name);
+        }
+
+        FsFreeExtension(extension);
+        return;
+    }
+
+    // a plugin that extends a kind again, as when it reloads, replaces what it gave
+    for (usz i = 0; i < arrlenu(FILESYSTEM.extensions); i++)
+    {
+        if (SDL_strcmp(FILESYSTEM.extensions[i]->owner, plugin) == 0 && SDL_strcmp(FILESYSTEM.extensions[i]->kind, name) == 0)
+        {
+            FsFreeExtension(FILESYSTEM.extensions[i]);
+            FILESYSTEM.extensions[i] = extension;
+            return;
+        }
+    }
+
+    arrput(FILESYSTEM.extensions, extension);
+}
+
+/// @brief Whether a part of a path, of a length, holds a slash.
+static bool FsHasSlash(const char *part, usz length)
+{
+    for (usz i = 0; i < length; i++)
+    {
+        if (part[i] == '/')
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/// @brief The kind of a path: a path ending with / is a folder. The kind whose folder holds it and is the longest wins; files match by their ending.
+static FsKind *FsMatch(const char *path)
+{
+    usz length = SDL_strlen(path);
+    bool folder = length > 0 && path[length - 1] == '/';
+    usz end = folder ? length - 1 : length;
+    usz start = end;
+
+    while (start > 0 && path[start - 1] != '/')
+    {
+        start--;
+    }
+
+    // the ending is what follows the name's last dot
+    const char *ending = nullptr;
+    usz endingLength = 0;
+
+    for (usz i = end; ending == nullptr && i > start; i--)
+    {
+        if (path[i - 1] == '.')
+        {
+            ending = path + i;
+            endingLength = end - i;
+        }
+    }
+
+    FsKind *best = nullptr;
+    usz bestLength = 0;
+
+    for (usz i = 0; i < arrlenu(FILESYSTEM.kinds); i++)
+    {
+        FsKind *kind = FILESYSTEM.kinds[i];
+        usz folderLength = SDL_strlen(kind->folder);
+
+        if (kind->folders != folder || folderLength > end || SDL_strncmp(path, kind->folder, folderLength) != 0 || (best != nullptr && folderLength <= bestLength))
+        {
+            continue;
+        }
+
+        // a kind of folders holds those directly inside its folder; a kind of files those with one of its endings, as deep as they are
+        bool holds = kind->folders ? end > folderLength && !FsHasSlash(path + folderLength, end - folderLength) : FsHoldsEnding(kind, ending, endingLength);
+
+        if (holds)
+        {
+            best = kind;
+            bestLength = folderLength;
+        }
+    }
+
+    return best;
+}
+
+/// @brief A field of a kind: its own, or the one that an extension gives; nullptr if none gives it.
+static const char *FsFieldOf(const FsKind *kind, FsField field)
+{
+    if (kind->given.fields[field] != nullptr)
+    {
+        return kind->given.fields[field];
+    }
+
+    for (usz i = 0; i < arrlenu(FILESYSTEM.extensions); i++)
+    {
+        if (FILESYSTEM.extensions[i]->fields[field] != nullptr && SDL_strcmp(FILESYSTEM.extensions[i]->kind, kind->given.kind) == 0)
+        {
+            return FILESYSTEM.extensions[i]->fields[field];
+        }
+    }
+
+    return nullptr;
+}
+
+/// @brief The function that opens a kind's files, its own or an extension's, or nullptr.
+static FsOpenFunction FsOpenerOf(const FsKind *kind)
+{
+    for (usz i = 0; kind->given.Open == nullptr && i < arrlenu(FILESYSTEM.extensions); i++)
+    {
+        if (FILESYSTEM.extensions[i]->Open != nullptr && SDL_strcmp(FILESYSTEM.extensions[i]->kind, kind->given.kind) == 0)
+        {
+            return FILESYSTEM.extensions[i]->Open;
+        }
+    }
+
+    return kind->given.Open;
+}
+
+/// @brief The function that makes a kind's files, its own or an extension's, or nullptr.
+static FsMakeFunction FsMakerOf(const FsKind *kind)
+{
+    for (usz i = 0; kind->given.Make == nullptr && i < arrlenu(FILESYSTEM.extensions); i++)
+    {
+        if (FILESYSTEM.extensions[i]->Make != nullptr && SDL_strcmp(FILESYSTEM.extensions[i]->kind, kind->given.kind) == 0)
+        {
+            return FILESYSTEM.extensions[i]->Make;
+        }
+    }
+
+    return kind->given.Make;
+}
+
+static SHUResult FsSetText(ECSValue *table, const char *name, const char *text)
+{
+    ECSValue *field = nullptr;
+    SHU_ReturnResult(ECSValue_SetTableField(table, name, &field));
+    return ECSValue_SetString(field, text);
+}
+
+static SHUResult FsSetBool(ECSValue *table, const char *name, bool value)
+{
+    ECSValue *field = nullptr;
+    SHU_ReturnResult(ECSValue_SetTableField(table, name, &field));
+    ECSValue_SetBool(field, value);
+    return SHUResult_Ok;
+}
+
+/// @brief Makes a value a table of a kind, with the fields that its extensions give, and whether a plugin opens and makes its files.
+static SHUResult FsFillKind(const FsKind *kind, ECSValue *retKind)
+{
+    ECSValue_SetTable(retKind);
+    SHU_ReturnResult(FsSetText(retKind, "name", kind->given.kind));
+    SHU_ReturnResult(FsSetText(retKind, "folder", kind->folder));
+    SHU_ReturnResult(FsSetBool(retKind, "folders", kind->folders));
+    SHU_ReturnResult(FsSetBool(retKind, "opens", FsOpenerOf(kind) != nullptr));
+    SHU_ReturnResult(FsSetBool(retKind, "makes", FsMakerOf(kind) != nullptr));
+
+    for (usz i = 0; i < FsField_Count; i++)
+    {
+        const char *text = FsFieldOf(kind, (FsField)i);
+
+        if (text != nullptr)
+        {
+            SHU_ReturnResult(FsSetText(retKind, FS_FIELDS[i], text));
+        }
+    }
+
+    ECSValue *extensions = nullptr;
+    SHU_ReturnResult(ECSValue_SetTableField(retKind, "extensions", &extensions));
+    ECSValue_SetTable(extensions);
+
+    for (usz i = 0; i < arrlenu(kind->extensions); i++)
+    {
+        ECSValue *item = nullptr;
+        SHU_ReturnResult(ECSValue_AddListItem(extensions, &item));
+        SHU_ReturnResult(ECSValue_SetString(item, kind->extensions[i]));
+    }
+
+    return SHUResult_Ok;
+}
+
+static void FsKindOf(const char *path, ECSValue *retKind)
+{
+    const FsKind *kind = FsMatch(path);
+
+    if (kind == nullptr || FsFillKind(kind, retKind) != SHUResult_Ok)
+    {
+        ECSValue_SetNil(retKind);
+    }
+}
+
+static int SDLCALL FsCompareKinds(const void *first, const void *second)
+{
+    return SDL_strcmp((*(FsKind *const *)first)->given.kind, (*(FsKind *const *)second)->given.kind);
+}
+
+static void FsListKinds(ECSValue *retKinds)
+{
+    ECSValue_SetTable(retKinds);
+    usz count = arrlenu(FILESYSTEM.kinds);
+    FsKind **sorted = count > 0 ? SDL_malloc(count * sizeof(FsKind *)) : nullptr;
+
+    if (count > 0 && sorted == nullptr)
+    {
+        return;
+    }
+
+    if (count > 0)
+    {
+        SDL_memcpy(sorted, FILESYSTEM.kinds, count * sizeof(FsKind *));
+        SDL_qsort(sorted, count, sizeof(FsKind *), FsCompareKinds);
+    }
+
+    for (usz i = 0; i < count; i++)
+    {
+        ECSValue *item = nullptr;
+
+        if (ECSValue_AddListItem(retKinds, &item) || FsFillKind(sorted[i], item))
+        {
+            break;
+        }
+    }
+
+    SDL_free(sorted);
+}
+
+static bool FsOpenFile(const char *path, const char **retError)
+{
+    *retError = nullptr;
+    const FsKind *kind = FsMatch(path);
+    FsOpenFunction Open = kind != nullptr ? FsOpenerOf(kind) : nullptr;
+
+    if (Open == nullptr)
+    {
+        ECS_Fail(FILESYSTEM.plugin, retError, "no plugin opens '%s'", path);
+        return false;
+    }
+
+    Open(path);
+    return true;
+}
+
+static bool FsMakeFile(const char *name, const char *path, const char **retError)
+{
+    *retError = nullptr;
+    ptrdiff_t found = FsFindKind(name);
+    FsMakeFunction Make = found >= 0 ? FsMakerOf(FILESYSTEM.kinds[found]) : nullptr;
+
+    if (Make == nullptr)
+    {
+        ECS_Fail(FILESYSTEM.plugin, retError, found >= 0 ? "no plugin makes files of the kind '%s'" : "there is no kind '%s'", name);
+        return false;
+    }
+
+    const char *error = nullptr;
+
+    if (!Make(path, &error))
+    {
+        ECS_Fail(FILESYSTEM.plugin, retError, "%s", error != nullptr ? error : "the file was not made");
+        return false;
+    }
+
+    return true;
+}
+
+/// @brief Whether a plugin of a list of plugins, as ECSPlugins_List gives it, is enabled.
+static bool FsRuns(const ECSValue *plugins, const char *name)
+{
+    for (usz i = 0; i < ECSValue_GetListCount(plugins); i++)
+    {
+        const ECSValue *plugin = ECSValue_GetListItem(plugins, i);
+
+        if (SDL_strcmp(ECSValue_GetString(ECSValue_GetTableField(plugin, "name"), ""), name) == 0)
+        {
+            return ECSValue_GetBool(ECSValue_GetTableField(plugin, "enabled"), false);
+        }
+    }
+
+    return false;
+}
+
+/// @brief Takes away the kinds and extensions of the plugins that stopped, after plugins were enabled or disabled.
+static void FsPluginsChanged(void *data, const char *name, const ECSValue *value)
+{
+    (void)data;
+    (void)name;
+    (void)value;
+    ECSValue *plugins = nullptr;
+
+    if (ECSValue_Create(&plugins) || ECSPlugins_List(plugins))
+    {
+        ECSValue_Destroy(&plugins);
+        return;
+    }
+
+    for (usz i = arrlenu(FILESYSTEM.kinds); i > 0; i--)
+    {
+        if (!FsRuns(plugins, FILESYSTEM.kinds[i - 1]->given.owner))
+        {
+            FsFreeKind(FILESYSTEM.kinds[i - 1]);
+            arrdel(FILESYSTEM.kinds, i - 1);
+        }
+    }
+
+    for (usz i = arrlenu(FILESYSTEM.extensions); i > 0; i--)
+    {
+        if (!FsRuns(plugins, FILESYSTEM.extensions[i - 1]->owner))
+        {
+            FsFreeExtension(FILESYSTEM.extensions[i - 1]);
+            arrdel(FILESYSTEM.extensions, i - 1);
+        }
+    }
+
+    ECSValue_Destroy(&plugins);
+}
+
+#pragma endregion Kinds
+
+/// @brief Stops every watch and forgets the kinds of file; the Destroy function of the plugin.
 static void FsFree(void *data)
 {
     (void)data;
@@ -2018,6 +2768,20 @@ static void FsFree(void *data)
 #endif
 
     arrfree(FILESYSTEM.watches);
+    ECSEvent_Unsubscribe(&FILESYSTEM.pluginsChanged);
+
+    for (usz i = 0; i < arrlenu(FILESYSTEM.kinds); i++)
+    {
+        FsFreeKind(FILESYSTEM.kinds[i]);
+    }
+
+    for (usz i = 0; i < arrlenu(FILESYSTEM.extensions); i++)
+    {
+        FsFreeExtension(FILESYSTEM.extensions[i]);
+    }
+
+    arrfree(FILESYSTEM.kinds);
+    arrfree(FILESYSTEM.extensions);
     SDL_zero(FILESYSTEM);
     FILESYSTEM.inotify = -1;
 }
@@ -2041,6 +2805,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     SHUResult declared = ECSSetting_Declare(plugin, &trashFolder);
     SDL_free(trash);
     SHU_ReturnResult(declared);
+    SHU_ReturnResult(ECSEvent_Subscribe(plugin, &FILESYSTEM.pluginsChanged, "ecs.pluginsChanged", FsPluginsChanged, nullptr));
 
     const struct
     {
@@ -2115,6 +2880,37 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"unwatch", (ECSFunction)FsUnwatch, "void(handle<fs.watch> watch)",
          "Stop watching a folder now, instead of when no one uses its handle\n"
          "@param watch The watch, as watch gives it; its handle must not be used after"},
+        {"registerKind", (ECSFunction)FsRegisterKind, "void(value<fs.Kind> kind, keep fn<void(string path)> open, keep fn<bool(string path, out string error)> make)",
+         "Register a kind of file that a plugin reads or makes, so tools tell its files by their endings and folder; it goes when the plugin stops\n"
+         "@param kind Its name, the plugin's or that, a dot and more, such as image or notes.dried, its label, the extensions of its files, its folder, and its icon, color and view (fs.Kind)\n"
+         "@param open Opens a file of the kind, as at a double click, by its path as openFile gets it; nil for none\n"
+         "@param make Makes a new file of the kind at a path, as the files panel's New does, giving false and why when it cannot; nil for none"},
+        {"extendKind", (ECSFunction)FsExtendKind,
+         "void(string plugin, string name, value<fs.KindFields?> fields, keep fn<void(string path)> open, keep fn<bool(string path, out string error)> make)",
+         "Give another plugin's kind of file fields or functions that it lacks, such as how a tool opens images; it goes when the plugin that gives them stops\n"
+         "@param plugin The plugin that gives them, which may name a kind that is not registered yet\n"
+         "@param name The kind, such as image\n"
+         "@param fields Its label, icon, color and view, each given by one plugin only; never its extensions or folder (fs.KindFields)\n"
+         "@param open Opens a file of the kind, by its path as openFile gets it; nil for none\n"
+         "@param make Makes a new file of the kind at a path, giving false and why when it cannot; nil for none"},
+        {"kindOf", (ECSFunction)FsKindOf, "void(string path, out value<fs.KindInfo?> kind)",
+         "Tell the kind of a file or a folder, by its ending and the folder it is in\n"
+         "@param path Its path in the folder that a tool shows, such as nodes/player.lua; a folder's ends with /\n"
+         "@param kind Its kind, with the fields that extensions give, and whether a plugin opens and makes its files; nothing if no kind holds it"},
+        {"listKinds", (ECSFunction)FsListKinds, "void(out value<fs.KindInfo[]> kinds)",
+         "List the registered kinds of file, by name\n"
+         "@param kinds Each kind, as kindOf gives it"},
+        {"openFile", (ECSFunction)FsOpenFile, "bool(string path, out string error)",
+         "Open a file with the function that its kind's plugin, or one that extends it, gives\n"
+         "@param path Its path, as kindOf takes it, which the function gets\n"
+         "@param error Why it did not open, as when no plugin opens its kind; nothing if it did\n"
+         "@return True if a plugin opened it"},
+        {"makeFile", (ECSFunction)FsMakeFile, "bool(string kind, string path, out string error)",
+         "Make a new file of a kind with the function that its plugin, or one that extends it, gives\n"
+         "@param kind The kind's name\n"
+         "@param path Where the file goes, which the function gets and may change, such as by adding its ending\n"
+         "@param error Why it was not made; nothing if it was\n"
+         "@return True if it was made"},
         {"folder", (ECSFunction)FsFolder, "string(string name)",
          "Give a folder by name: executable, home, desktop, documents, downloads, music, pictures, videos, screenshots or templates\n"
          "@param name The folder's name: executable, the executable's folder, or one of the user's folders: home, desktop, documents, downloads, music, pictures, videos, screenshots or templates\n"

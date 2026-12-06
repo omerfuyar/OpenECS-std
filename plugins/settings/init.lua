@@ -446,14 +446,8 @@ local services = {}
 
 -- opens the settings window, or shows the one that is open
 function services.open()
-  local openWindow = next(windows)
-
-  if openWindow then
-    ecs.layout.focus(openWindow)
-    return
-  end
-
-  local panel, message = ecs.layout.open("settings.window")
+  -- the open one, in this workspace first, or a new one (OpenECS DESIGN 6.11)
+  local panel, message = ecs.layout.openOrFocus("settings.window")
 
   if not panel then
     ecs.log.warn(message or "Cannot open the settings window.")

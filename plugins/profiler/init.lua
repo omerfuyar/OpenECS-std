@@ -361,14 +361,8 @@ ecs.panel.registerType(ui.panelType({
 
 -- opens the profiler, or shows the one that is open, so a key can bring it up
 local function open()
-  local shown = next(views)
-
-  if shown then
-    ecs.layout.focus(shown)
-    return
-  end
-
-  local panel, message = ecs.layout.open("profiler.view")
+  -- the open one, in this workspace first, or a new one (OpenECS DESIGN 6.11)
+  local panel, message = ecs.layout.openOrFocus("profiler.view")
 
   if not panel then
     ecs.log.warn(message or "Cannot open the profiler.")
