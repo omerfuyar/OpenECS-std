@@ -294,6 +294,7 @@
 ---@field onSubmit? fun(value: number) Gets the number when Return is pressed, and the one that a drag sideways ends on; Escape during a drag gives the number it started from.
 ---@field digits? integer At most this many digits after the point while it is not typed in, without zeros at the end: 120.0004 shows 120 with 3, as if missing; typing shows the whole number.
 ---@field unit? string A unit, such as "px", dimmed at the field's right while it is not typed in.
+---@field note? string A property's note, such as a setting's description: a dimmed line under its row, which wraps.
 
 ---@class ui.KeyProps: ui.Props
 ---@field id string
