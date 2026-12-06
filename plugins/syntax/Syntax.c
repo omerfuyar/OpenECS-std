@@ -17,6 +17,8 @@ const TSLanguage *tree_sitter_json(void);
 typedef struct SyntaxLanguage
 {
     const char *name;
+    const char *label;         // its kind's label, for fs (DESIGN 27)
+    const char *icon;          // its kind's icon, one of ui's
     const char *extensions[4]; // ending with nullptr
     const TSLanguage *(*Grammar)(void);
     TSQuery *query;
@@ -32,9 +34,9 @@ typedef struct SyntaxKind
 } SyntaxKind;
 
 static SyntaxLanguage SYNTAX_LANGUAGES[] = {
-    {"c", {".c", ".h", nullptr}, tree_sitter_c, nullptr, false},
-    {"lua", {".lua", nullptr}, tree_sitter_lua, nullptr, false},
-    {"json", {".json", nullptr}, tree_sitter_json, nullptr, false},
+    {"c", "C source", "fileCode", {".c", ".h", nullptr}, tree_sitter_c, nullptr, false},
+    {"lua", "Lua source", "fileCode", {".lua", nullptr}, tree_sitter_lua, nullptr, false},
+    {"json", "JSON", "fileData", {".json", nullptr}, tree_sitter_json, nullptr, false},
 };
 
 static const SyntaxKind SYNTAX_KINDS[] = {
@@ -564,11 +566,68 @@ static void SyntaxFree(void *data)
     SDL_zero(SYNTAX);
 }
 
+/// @brief Registers a kind of file that the plugin reads with fs, so tools such as a files panel and a viewer know its files (OpenECS-std DESIGN 10).
+/// @param fields The kind's texts, each its field's name and its text, such as {"name", "image"}.
+/// @param extensions The endings of its files, in lower case and without the dot.
+static SHUResult SyntaxRegisterKind(ECSPlugin plugin, const char *const (*fields)[2], usz fieldCount, const char *const *extensions, usz extensionCount)
+{
+    void (*RegisterKind)(const ECSValue *kind, void (*open)(const char *path), bool (*make)(const char *path, const char **retError)) = nullptr;
+    SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&RegisterKind, "fs.registerKind",
+                                            "void(value<fs.Kind> kind, keep fn<void(string path)> open, keep fn<bool(string path, out string error)> make)"));
+    ECSValue *kind = nullptr;
+    SHU_ReturnResult(ECSValue_Create(&kind));
+    SHUResult result = SHUResult_Ok;
+
+    for (usz i = 0; !result && i < fieldCount; i++)
+    {
+        ECSValue *field = nullptr;
+        result = ECSValue_SetTableField(kind, fields[i][0], &field);
+        result = result ? result : ECSValue_SetString(field, fields[i][1]);
+    }
+
+    ECSValue *list = nullptr;
+    result = result ? result : ECSValue_SetTableField(kind, "extensions", &list);
+
+    for (usz i = 0; !result && i < extensionCount; i++)
+    {
+        ECSValue *item = nullptr;
+        result = ECSValue_AddListItem(list, &item);
+        result = result ? result : ECSValue_SetString(item, extensions[i]);
+    }
+
+    // a kind that is not valid is a misuse, which fails the plugin's Init
+    if (!result)
+    {
+        RegisterKind(kind, nullptr, nullptr);
+    }
+
+    ECSValue_Destroy(&kind);
+    return result;
+}
+
 #pragma endregion Source Only
 
 SHUResult ECSPlugin_Init(ECSPlugin plugin)
 {
     SYNTAX.plugin = plugin;
+
+    // a kind of file for each language, syntax.c and on, whose files a viewer shows as text
+    for (usz i = 0; i < SDL_arraysize(SYNTAX_LANGUAGES); i++)
+    {
+        const SyntaxLanguage *language = &SYNTAX_LANGUAGES[i];
+        char name[32];
+        const char *extensions[SDL_arraysize(language->extensions)];
+        usz count = 0;
+        (void)SDL_snprintf(name, sizeof(name), "syntax.%s", language->name);
+
+        for (; language->extensions[count] != nullptr; count++)
+        {
+            extensions[count] = language->extensions[count] + 1;
+        }
+
+        const char *const kind[][2] = {{"name", name}, {"label", language->label}, {"icon", language->icon}, {"view", "text"}};
+        SHU_ReturnResult(SyntaxRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, count));
+    }
     ts_set_allocator(SDL_malloc, SDL_calloc, SDL_realloc, SDL_free);
     SYNTAX.parser = ts_parser_new();
 

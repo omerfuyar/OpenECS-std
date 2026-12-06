@@ -1,6 +1,7 @@
 -- The files panel: the files of one folder, apart from what starts with a dot, as a tree of its folders beside a grid of the chosen
--- folder's folders and files. It makes folders and files, renames and moves them, and deletes them after asking. The tool that uses it
--- gives the folder, and says with handlers how a file opens, which files it makes, and what a rename does besides (DESIGN 29).
+-- folder's folders and files. It makes folders and files, renames and moves them, and deletes them after asking. fs's kinds of file say
+-- what each file is: its picture, how it opens and which files New makes (DESIGN 10). The tool that uses it gives the folder, and says
+-- with handlers what a click and a rename do besides (DESIGN 29).
 
 local ecs = require("ecs")
 local ui = require("ui")
@@ -16,6 +17,11 @@ local panels = {} ---@type table<ecs.Panel, table>
 
 local handlers = {} ---@type files.Handlers
 local menu
+
+-- whether a file opens: a plugin opens its kind (DESIGN 10), or the tool's open does
+local function opens(path)
+  return fs.kindOf(path)?.opens == true or handlers.open ~= nil
+end
 
 -- every files panel draws again when it comes (redrawOn)
 ecs.event.declare("changed", "The shown folder's files changed, or another folder is shown")
@@ -152,23 +158,11 @@ function Files:say(ok, message)
   self.panel:redraw()
 end
 
--- Shows a file or folder in the system's file manager: chosen, through the file manager's own interface on Linux, or else the
--- folder that holds it; with Explorer's /select on Windows.
+-- Shows a file or folder chosen in the system's file manager, with process (DESIGN 20).
 function Files:reveal(path)
-  local full = folder .. path
-  local started, err
-  if package.config:sub(1, 1) == "\\" then
-    started, err = process.start({ "explorer", "/select," .. full:gsub("/", "\\") }, "", {})
-  else
-    local out, code = process.run({ "dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "--type=method_call",
-      "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems", "array:string:file://" .. full, "string:" }, "", {}, "")
-    if out and code == 0 then
-      return
-    end
-    started, err = process.start({ "xdg-open", full:match("^(.*/)[^/]*$") or folder }, "", {})
-  end
-  if not started then
-    self:say(false, "The file manager did not open: " .. tostring(err))
+  local shown, err = process.reveal(folder .. path)
+  if not shown then
+    self:say(false, "The file manager did not show it: " .. tostring(err))
   end
 end
 
@@ -344,7 +338,7 @@ function Files:finish(asking, name)
     end
     self:say(fs.write(folder .. path, ""))
   else
-    self:say(handlers.kinds[asking.kind].make(path))
+    self:say(fs.makeFile(asking.kind, path))
   end
   ecs.event.emit("files.changed")
 end
@@ -357,22 +351,24 @@ function Files:ask(asking)
 end
 
 -- the menu of a right click: about the file or folder under it, id, or beside the files about the folder; New's submenu makes a folder, a
--- file of each of the tool's kinds, or a file, in the folder into, which ends with a slash or is empty for the top
+-- file of each kind of fs's that a plugin makes, or a file, in the folder into, which ends with a slash or is empty for the top
 menu = function(state, id, into)
   local made = {
     { label = "Folder", onClick = function() state:ask({ kind = "folder", folder = into, label = "New folder", text = "" }) end },
   }
-  for i, kind in ipairs(handlers.kinds or {}) do
-    made[#made + 1] = { label = kind.label, onClick = function()
-      state:ask({ kind = i, folder = into, label = "New " .. kind.label:lower(), text = "" })
-    end }
+  for _, kind in ipairs(fs.listKinds()) do
+    if kind.makes then
+      made[#made + 1] = { label = kind.label, onClick = function()
+        state:ask({ kind = kind.name, folder = into, label = "New " .. kind.label:lower(), text = "" })
+      end }
+    end
   end
   made[#made + 1] = { label = "File", onClick = function() state:ask({ kind = "file", folder = into, label = "New file", text = "" }) end }
   local entries = { { label = "New", entries = made } }
   if id then
     local isDir = isFolder(id)
     entries[#entries + 1] = { line = true }
-    entries[#entries + 1] = { label = "Open", enabled = isDir or handlers.open ~= nil, onClick = function() state:openEntry(id) end }
+    entries[#entries + 1] = { label = "Open", enabled = isDir or opens(id), onClick = function() state:openEntry(id) end }
     entries[#entries + 1] = { label = "Show in file manager", onClick = function() state:reveal(id) end }
     entries[#entries + 1] = { label = "Rename", onClick = function()
       state:ask({ kind = "rename", path = id, label = "Rename", text = id:match("[^/]*$") })
@@ -385,11 +381,13 @@ menu = function(state, id, into)
   state.panel:openMenu(entries)
 end
 
--- opens a tile: a folder shows in the grid and is chosen in the tree, and a file opens with the tool's handler
+-- opens a tile: a folder shows in the grid and is chosen in the tree, and a file opens with its kind's opener, else with the tool's handler
 function Files:openEntry(id)
   if isFolder(id) then
     self.search = nil
     self:showFolder(id .. "/")
+  elseif fs.kindOf(id)?.opens then
+    fs.openFile(id)
   elseif handlers.open then
     handlers.open(id)
   end
@@ -414,36 +412,23 @@ function Files:choose(id)
   end
 end
 
-local IMAGES = { png = true, jpg = true, jpeg = true, bmp = true, tga = true, gif = true, svg = true }
--- the pictures of the kinds of files that the panel knows by their endings; another file is a page with its ending on it
-local KINDS = {
-  ogg = "fileSound", wav = "fileSound", mp3 = "fileSound", flac = "fileSound",
-  ttf = "fileFont", otf = "fileFont",
-  txt = "fileText", md = "fileText",
-  json = "fileData", csv = "fileData",
-  lua = "fileCode", c = "fileCode", h = "fileCode", glsl = "fileCode",
-}
 local TILE = 84
 local ICON = 48
 local TREE_WIDTH = 160 -- the tree's width at first, in layout units
 local DIVIDER = 6 -- the divider's width
 local NARROWEST = 60 -- the narrowest that a drag of the divider leaves the tree, and the grid
 
--- a file's icon in the grid: the tool's, a picture of an image, or a picture of its kind, a folder in the accent colour; a file of a kind
--- that the panel does not know is a page with its ending on it
+-- a file's or a folder's icon in the grid, from its kind of fs's (DESIGN 10): a small picture of a file that a viewer shows as an image,
+-- or its kind's icon in its colour, a file's dimmed and a folder's in the accent if the kind gives none; a folder of no kind is ui's
+-- folder, and a file of no kind, or of a kind without an icon, a page with its ending on it
 local function icon(path, dir)
-  local given = handlers.icon and handlers.icon(path, dir == true)
-  given = type(given) == "table" and given or {}
-  if given.image then
-    return ui.image(folder .. given.image, { width = ICON, height = ICON }), "image"
-  end
-  local ending = (path:match("%.(%w+)$") or ""):lower()
-  if not given.icon and not dir and IMAGES[ending] then
+  local kind = fs.kindOf(dir and path .. "/" or path)
+  if kind and kind.view == "image" and not dir then
     return ui.image(folder .. path, { width = ICON, height = ICON }), "image"
   end
-  local name = given.icon or dir and "folder" or KINDS[ending] or "file"
-  local label = given.label or name == "file" and ending:upper():sub(1, 4) or nil
-  return ui.icon(name, { width = ICON, height = ICON, label = label, color = given.color or dir and "accent" or "textDim" }), name
+  local name = kind?.icon or dir and "folder" or "file"
+  local label = name == "file" and (path:match("%.(%w+)$") or ""):upper():sub(1, 4) or nil
+  return ui.icon(name, { width = ICON, height = ICON, label = label, color = kind?.color or dir and "accent" or "textDim" }), name
 end
 
 -- the tree of the folder's folders, the folder itself at its top; a double click on one, or Return, shows it in the grid
@@ -718,10 +703,10 @@ function Files:event(event)
   ui.event(self.panel, event)
 end
 
--- what a restored panel takes back, and the pictures of the grid's tiles by their paths, which a test reads
+-- what a restored panel takes back, and the pictures of the grid's tiles by their paths and the message it shows, which a test reads
 function Files:saveState()
   return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, treeShown = self.treeShown,
-    treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = self.icons }
+    treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = self.icons, message = self.message }
 end
 
 function Files:destroy()
@@ -733,7 +718,8 @@ ecs.panel.registerType({
   name = "tree",
   title = "Files",
   stateVersion = STATE_VERSION,
-  redrawOn = { "files.changed" },
+  -- the kinds of file come and go with their plugins
+  redrawOn = { "files.changed", "ecs.pluginsChanged" },
   create = Files.create,
   draw = Files.draw,
   event = Files.event,
@@ -786,7 +772,7 @@ ecs.service.register({
   folder = { sig = "string()", doc = "The shown folder\n@return The folder's path, ending with a slash, or an empty text", fn = function()
     return folder
   end },
-  setHandlers = { sig = "void(value<files.Handlers> handlers)", doc = "Say how files open, which files New makes, what a rename does and what other data a drop takes\n@param handlers The handlers (files.Handlers)", fn = function(given)
+  setHandlers = { sig = "void(value<files.Handlers> handlers)", doc = "Say what a click and a rename do, how a file of no plugin's opens, and what other data a drop takes\n@param handlers The handlers (files.Handlers)", fn = function(given)
     handlers = given or {}
     for panel in pairs(panels) do
       panel:acceptDrops(dropTypes())

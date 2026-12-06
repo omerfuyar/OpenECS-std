@@ -2,7 +2,8 @@
 return {
   name = "syntax",
   version = "0.1.0",
-  api = 5,
+  api = 6,
   description = "Syntax highlighting of C, Lua and JSON with tree-sitter: highlighted ranges, or ui's spans for each line",
+  depends = { fs = "0.1" },
   type = "native",
 }

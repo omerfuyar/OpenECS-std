@@ -257,14 +257,8 @@ local services = {}
 
 -- every tool loads the launcher, so the user can go to another tool from any of them; an open list gets the focus instead of a second one
 function services.open()
-  local openList = next(lists)
-
-  if openList then
-    ecs.layout.focus(openList)
-    return
-  end
-
-  local panel, message = ecs.layout.open("launcher.list")
+  -- the open one, in this workspace first, or a new one (OpenECS DESIGN 6.11)
+  local panel, message = ecs.layout.openOrFocus("launcher.list")
 
   if not panel then
     ecs.log.warn(message or "Cannot open the launcher.")

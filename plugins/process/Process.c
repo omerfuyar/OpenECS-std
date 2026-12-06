@@ -1,5 +1,6 @@
 // The process standard plugin: runs programs with SDL's process functions, for terminals, build tools and linters (DESIGN 20).
 // A started program is a handle; a plugin takes what its output and errors hold when it wants, such as from a timer, as net does, so nothing blocks the tool.
+// It also opens a file or a folder with the system's program for it, and shows one in the system's file manager.
 
 #include "OpenECS.h"
 
@@ -462,6 +463,165 @@ static SHUSlice ProcessRun(const ECSValue *command, const char *folder, const EC
     return cs(PROCESS.ran, length);
 }
 
+#pragma region System
+
+/// @brief The full path of a file or a folder that is there, to free with ECSPath_Free; nullptr after a failure, with why.
+static char *ProcessFullPath(const char *path, const char **retError)
+{
+    char *fullPath = nullptr;
+    SDL_PathInfo info = {0};
+
+    if (ECSPath_GetFull(&fullPath, path) != SHUResult_Ok || !SDL_GetPathInfo(fullPath, &info))
+    {
+        ECS_Fail(PROCESS.plugin, retError, "'%s' is not there", path);
+        ECSPath_Free(fullPath);
+        return nullptr;
+    }
+
+    return fullPath;
+}
+
+/// @brief The file URL of a full path, such as file:///home/a%20b.txt, with each byte that a URL's path does not hold as %XX. Free it with SDL_free.
+static char *ProcessFileUrl(const char *fullPath)
+{
+    usz length = SDL_strlen(fullPath);
+    char *url = SDL_malloc(8 + (length * 3) + 1);
+
+    if (url == nullptr)
+    {
+        return nullptr;
+    }
+
+    // a Windows path starts with its drive, C:/, after the third slash
+    usz written = (usz)SDL_snprintf(url, 9, "%s", fullPath[0] == '/' ? "file://" : "file:///");
+
+    for (const unsigned char *byte = (const unsigned char *)fullPath; *byte != '\0'; byte++)
+    {
+        bool plain = SDL_isalnum(*byte) || SDL_strchr("-._~/:", *byte) != nullptr;
+        written += (usz)SDL_snprintf(url + written, 4, plain ? "%c" : "%%%02X", *byte);
+    }
+
+    return url;
+}
+
+static bool ProcessOpenPath(const char *path, const char **retError)
+{
+    *retError = nullptr;
+    char *fullPath = ProcessFullPath(path, retError);
+
+    if (fullPath == nullptr)
+    {
+        return false;
+    }
+
+    char *url = ProcessFileUrl(fullPath);
+    bool opened = url != nullptr && SDL_OpenURL(url);
+    SDL_free(url);
+    ECSPath_Free(fullPath);
+
+    if (!opened)
+    {
+        *retError = ProcessFail("the system did not open it");
+    }
+
+    return opened;
+}
+
+#if !defined(SDL_PLATFORM_WINDOWS)
+/// @brief Runs a program to its end without a shell, and tells whether it exited with 0.
+static bool ProcessRunQuietly(const char *const *arguments)
+{
+    SDL_Process *process = SDL_CreateProcess(arguments, false);
+    int code = -1;
+
+    if (process != nullptr)
+    {
+        (void)SDL_WaitProcess(process, true, &code);
+        SDL_DestroyProcess(process);
+    }
+
+    return code == 0;
+}
+#endif
+
+/// @brief Shows a full path chosen in the system's file manager.
+static bool ProcessShowChosen(char *fullPath)
+{
+#if defined(SDL_PLATFORM_WINDOWS)
+    // Explorer's /select chooses the path; Explorer exits with 1 also when it shows it, so it is not waited for
+    for (char *letter = fullPath; *letter != '\0'; letter++)
+    {
+        *letter = *letter == '/' ? '\\' : *letter;
+    }
+
+    char *select = nullptr;
+
+    if (SDL_asprintf(&select, "/select,%s", fullPath) < 0)
+    {
+        return false;
+    }
+
+    const char *arguments[] = {"explorer", select, nullptr};
+    SDL_Process *process = SDL_CreateProcess(arguments, false);
+    SDL_free(select);
+    SDL_DestroyProcess(process);
+    return process != nullptr;
+#elif defined(SDL_PLATFORM_APPLE)
+    const char *arguments[] = {"open", "-R", fullPath, nullptr};
+    return ProcessRunQuietly(arguments);
+#else
+    // the file manager's own interface, org.freedesktop.FileManager1, over D-Bus; without one, the system opens the folder that holds the path
+    char *url = ProcessFileUrl(fullPath);
+    char *items = nullptr;
+    bool shown = url != nullptr && SDL_asprintf(&items, "array:string:%s", url) >= 0;
+    const char *arguments[] = {"dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "--type=method_call", "/org/freedesktop/FileManager1",
+                               "org.freedesktop.FileManager1.ShowItems", items, "string:", nullptr};
+    shown = shown && ProcessRunQuietly(arguments);
+    SDL_free(items);
+    SDL_free(url);
+
+    if (shown)
+    {
+        return true;
+    }
+
+    char *slash = SDL_strrchr(fullPath, '/');
+
+    if (slash != nullptr)
+    {
+        slash[1] = '\0';
+    }
+
+    char *folder = ProcessFileUrl(fullPath);
+    bool opened = folder != nullptr && SDL_OpenURL(folder);
+    SDL_free(folder);
+    return opened;
+#endif
+}
+
+static bool ProcessReveal(const char *path, const char **retError)
+{
+    *retError = nullptr;
+    char *fullPath = ProcessFullPath(path, retError);
+
+    if (fullPath == nullptr)
+    {
+        return false;
+    }
+
+    bool shown = ProcessShowChosen(fullPath);
+    ECSPath_Free(fullPath);
+
+    if (!shown)
+    {
+        *retError = ProcessFail("the file manager did not show it");
+    }
+
+    return shown;
+}
+
+#pragma endregion System
+
 static void ProcessFree(void *data)
 {
     (void)data;
@@ -527,6 +687,16 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param code Its exit code; -1 if it cannot start\n"
          "@param error Why it cannot run; nothing if it ran\n"
          "@return Its output and errors, kept until the next run; nothing if it cannot run"},
+        {"openPath", (ECSFunction)ProcessOpenPath, "bool(string path, out string error)",
+         "Open a file or a folder with the system's program for it, as a double click in the file manager does, without waiting for it\n"
+         "@param path The path; a relative path starts at the executable's folder\n"
+         "@param error Why it did not open, as when the path is not there; nothing if it did\n"
+         "@return True if the system was asked to open it"},
+        {"reveal", (ECSFunction)ProcessReveal, "bool(string path, out string error)",
+         "Show a file or a folder chosen in the system's file manager\n"
+         "@param path The path; a relative path starts at the executable's folder\n"
+         "@param error Why it was not shown, as when the path is not there; nothing if it was\n"
+         "@return True if the file manager was asked to show it"},
     };
 
     for (usz i = 0; i < SDL_arraysize(functions); i++)
