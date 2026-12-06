@@ -17,6 +17,8 @@
 #ifdef _WIN32
 #undef read
 #undef write
+#else
+#include <netinet/tcp.h>
 #endif
 
 #include "OpenECS.h"
@@ -382,6 +384,15 @@ static void NetReleaseServer(NetServer *server)
     SDL_free(server);
 }
 
+/// @brief Sends each write of a connection at once (TCP_NODELAY), in place of holding a small one until the other side acknowledges the
+/// last (Nagle's algorithm): a program that sends a small message while the other side has nothing to answer would wait for that
+/// acknowledgement, which the system delays up to 40 ms (DESIGN 9).
+static void NetSendAtOnce(NET_StreamSocket *socket)
+{
+    const int enabled = 1;
+    setsockopt(socket->handle, IPPROTO_TCP, TCP_NODELAY, (const char *)&enabled, sizeof(enabled));
+}
+
 /// @brief Moves a connection on: makes its socket once its name resolves, then, for TLS, moves its handshake on.
 static void NetAdvance(NetConnection *connection)
 {
@@ -401,6 +412,10 @@ static void NetAdvance(NetConnection *connection)
         if (connection->socket == nullptr)
         {
             NetFailConnection(connection, "Cannot connect: %s", SDL_GetError());
+        }
+        else
+        {
+            NetSendAtOnce(connection->socket);
         }
     }
     else if (status == NET_FAILURE)
@@ -1005,6 +1020,8 @@ static void *NetAccept(void *serverHandle, const char **retError)
     {
         return nullptr;
     }
+
+    NetSendAtOnce(socket);
 
     NetConnection *connection = SDL_calloc(1, sizeof(NetConnection));
 
