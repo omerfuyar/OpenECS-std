@@ -267,6 +267,19 @@
 ---@field onChange? fun(points: ui.CurvePoint[], dragging: boolean) Gets the points at each change, with dragging true while a drag gives them.
 ---@field onSubmit? fun(points: ui.CurvePoint[]) Gets the points that an edit ends on: a drag's release, a point taken away, or Escape during a drag, which gives those it started from.
 
+---A stop of a gradient: its place from 0 to 1, and its colour, "#RRGGBB" or "#RRGGBBAA".
+---@class ui.GradientStop
+---@field position number
+---@field color string
+
+---@class ui.GradientProps: ui.Props
+---@field id string
+---@field selected? integer The chosen stop's number, from 1, which the plugin keeps; its marker is outlined.
+---@field look? "steps" Each stop's colour held to the next, in place of a smooth blend.
+---@field onSelect? fun(index: integer?) Gets the stop that a press chooses, and nil when the chosen one is taken away.
+---@field onChange? fun(stops: ui.GradientStop[], dragging: boolean) Gets the stops at each change, with dragging true while a drag gives them.
+---@field onSubmit? fun(stops: ui.GradientStop[]) Gets the stops that an edit ends on: a drag's release, a stop taken away, or Escape during a drag, which gives those it started from.
+
 ---A selector, tabs or a dropdown.
 ---@class ui.ChoiceProps: ui.Props
 ---@field tooltips? string[] A selector's or tabs' tooltips, one for each choice, which shows over that choice; a missing or empty one is tooltip.
