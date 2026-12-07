@@ -316,17 +316,12 @@ local services = {}
 
 -- opens the plugin list, or shows the one that is open
 function services.open()
-  local openList = next(lists)
+  -- the open one, in this workspace first, or a new one (OpenECS DESIGN 6.11)
+  local panel, message = ecs.layout.openOrFocus("plugins.list")
 
-  if openList then
-    lists[openList]:refresh()
-    ecs.layout.focus(openList)
-    return
-  end
-
-  local panel, message = ecs.layout.open("plugins.list")
-
-  if not panel then
+  if panel and lists[panel] then
+    lists[panel]:refresh()
+  elseif not panel then
     ecs.log.warn(message or "Cannot open the plugin list.")
   end
 end

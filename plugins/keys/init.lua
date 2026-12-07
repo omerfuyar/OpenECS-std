@@ -1,4 +1,4 @@
--- The key list: every key binding of the tool, by scope, to change, remove or add one in the user's settings (DESIGN 33).
+-- The key list: every key binding of the tool, by the plugin whose function it runs, to change, remove or add one in the user's settings (DESIGN 33).
 -- It reads and changes the bindings with ecs.key (OpenECS DESIGN 7.8), and is built with the ui standard plugin.
 
 local ecs = require("ecs")
@@ -36,6 +36,37 @@ local function scopeTitle(scope, titles)
   return titles[scope] and ("%s (%s)"):format(titles[scope], scope) or scope
 end
 
+-- where a binding works, as its row says it: everywhere, after the prefix, in every panel of a plugin, or in a panel type's panels
+local function scopeWhere(scope, titles)
+  if scope == TOOL then
+    return "everywhere"
+  elseif scope == PREFIX then
+    return ("after the prefix, %s"):format(tostring(ecs.setting.get("ecs.prefix")))
+  elseif not scope:find(".", 1, true) then
+    return ("in every panel of %s"):format(scope)
+  end
+
+  return ("in %s"):format(titles[scope] or scope)
+end
+
+-- the plugin whose function a binding runs, which names its section: "ecs" for the core's, and a removed key's under its own section
+local REMOVED = "~removed"
+
+local function ownerOf(binding)
+  local func = binding["function"]
+  return func == false and REMOVED or tostring(func):match("^[^.]+") or tostring(func)
+end
+
+-- a section's title: the core, a plugin, or the keys that are taken away
+local function ownerTitle(owner)
+  return owner == "ecs" and "Core" or owner == REMOVED and "Removed keys" or owner
+end
+
+-- the core's section first, then the plugins' by name, and the removed keys last
+local function ownerOrder(owner)
+  return owner == "ecs" and "" or owner
+end
+
 -- sorts plugins and panel types by name, with each plugin just before its own panel types, whatever other plugins' names hold
 local function byScope(a, b)
   return (a:gsub("%.", "\1")) < (b:gsub("%.", "\1"))
@@ -45,8 +76,8 @@ end
 local Keys = {}
 Keys.__index = Keys
 
--- the bindings that run, in their scopes' order: the whole tool, the prefix, then the plugins and panel types by name, so a plugin's
--- section comes before its panel types'; each scope's by key
+-- the bindings that run, and those that clash, by the plugin whose function they run: the core's first, then the plugins by name; each
+-- plugin's by where they work, the whole tool's first, then by key
 function Keys:readBindings()
   local functions, titles = {}, {}
 
@@ -61,14 +92,17 @@ function Keys:readBindings()
   local bindings = {}
 
   for _, binding in ipairs(ecs.key.list()) do
-    if binding.active then
-      bindings[#bindings + 1] = {
+    if binding.active or binding.clash then
+      local entry = {
         key = binding.key,
         ["function"] = binding["function"],
         scope = binding.scope or TOOL,
         layer = binding.layer,
+        clash = binding.clash,
         about = functions[binding["function"]],
       }
+      entry.owner = ownerOf(entry)
+      bindings[#bindings + 1] = entry
     end
   end
 
@@ -77,7 +111,9 @@ function Keys:readBindings()
   end
 
   table.sort(bindings, function(a, b)
-    if order(a.scope) ~= order(b.scope) then
+    if a.owner ~= b.owner then
+      return ownerOrder(a.owner) < ownerOrder(b.owner)
+    elseif order(a.scope) ~= order(b.scope) then
       return order(a.scope) < order(b.scope)
     elseif a.scope ~= b.scope then
       return byScope(a.scope, b.scope)
@@ -92,7 +128,7 @@ end
 -- the text a search matches: the key, the function's name and description, and the scope
 function Keys:searchText(binding)
   local about = binding.about
-  return table.concat({ binding.key, tostring(binding["function"]), about and about.description or "", scopeTitle(binding.scope, self.titles) }, "\n")
+  return table.concat({ binding.key, tostring(binding["function"]), about and about.description or "", scopeWhere(binding.scope, self.titles), ownerTitle(binding.owner) }, "\n")
 end
 
 function Keys:refresh()
@@ -150,38 +186,60 @@ end
 function Keys:bindingRow(binding)
   local func = binding["function"]
   local changed = binding.layer == "user"
-  local id = binding.scope .. ":" .. binding.key
+  local id = binding.scope .. ":" .. binding.key .. (binding.clash and ":" .. tostring(func) or "")
   local title, note
 
+  local where = scopeWhere(binding.scope, self.titles)
+
   if func == false then
-    title, note = "Removed", "The key does nothing here, as a binding below it is taken away"
+    title, note = "Removed", ("The key does nothing %s, as a binding below it is taken away"):format(where)
   else
     title = binding.about and binding.about.description ~= "" and binding.about.description or func
-    note = binding.about and func or func .. ", which no plugin registers"
+    note = ("%s, %s"):format(binding.about and func or func .. ", which no plugin registers", where)
   end
 
-  local buttons = {
-    func ~= false and ui.button("Remove", {
+  -- two plugins that bind one key for the whole tool: neither runs until the user, or the preset, chooses one (OpenECS DESIGN 7.8)
+  if binding.clash then
+    note = ("%s. Another plugin binds the key too, so neither runs: Use this one binds it in your settings"):format(note)
+  end
+
+  -- Use this one for a key that clashes, Remove for a key that runs a function, and Reset for one that the user's settings changed
+  local buttons = {}
+
+  if binding.clash then
+    buttons[#buttons + 1] = ui.button("Use this one", {
+      id = "use:" .. id,
+      tooltip = "Bind the key to this function in your settings, so it runs",
+      onClick = function()
+        setKey(binding.scope, binding.key, func)
+        self:refresh()
+      end,
+    })
+  elseif func ~= false then
+    buttons[#buttons + 1] = ui.button("Remove", {
       id = "remove:" .. id,
       tooltip = "Take the key away from the function",
       onClick = function()
         unbind(binding)
         self:refresh()
       end,
-    }) or nil,
-    changed and ui.button("Reset", {
+    })
+  end
+
+  if changed then
+    buttons[#buttons + 1] = ui.button("Reset", {
       id = "reset:" .. id,
       tooltip = "Back to the key of the preset or the defaults",
       onClick = function()
         setKey(binding.scope, binding.key, nil)
         self:refresh()
       end,
-    }) or nil,
-  }
+    })
+  end
 
   return ui.row({ id = "row:" .. id, padding = 6, gap = 12 }, {
     ui.column({ width = 0, grow = 3, gap = 2 }, {
-      ui.text(title, { color = changed and "accent" or nil }),
+      ui.text(title, { color = binding.clash and "error" or changed and "accent" or nil }),
       ui.text(note, { style = STYLES.note, wrap = true }),
     }),
     ui.row({ width = 0, grow = 2, gap = 6 }, {
@@ -281,19 +339,17 @@ function Keys:addRow()
   })
 end
 
--- the list's elements: the search, the row that adds a key, then a section for each scope; ui keeps which sections are closed, and a
--- search shows them all open (DESIGN 5)
+-- the list's elements: the search, the row that adds a key, then a section for each plugin whose functions the keys run, the core's first;
+-- ui keeps which sections are closed, and a search shows them all open (DESIGN 5)
 function Keys:view()
   local sections, rows = {}, {}
 
   for i, binding in ipairs(self.bindings) do
     rows[#rows + 1] = self:bindingRow(binding)
 
-    if i == #self.bindings or binding.scope ~= self.bindings[i + 1].scope then
-      local scope = binding.scope
-
-      sections[#sections + 1] = ui.section(scopeTitle(scope, self.titles), {
-        id = "scope:" .. scope,
+    if i == #self.bindings or binding.owner ~= self.bindings[i + 1].owner then
+      sections[#sections + 1] = ui.section(ownerTitle(binding.owner), {
+        id = "owner:" .. binding.owner,
         open = self.query ~= "" or nil,
       }, rows)
       rows = {}
@@ -362,17 +418,12 @@ end)
 
 -- opens the key list, or shows the one that is open
 local function open()
-  local shown = next(lists)
+  -- the open one, in this workspace first, or a new one (OpenECS DESIGN 6.11)
+  local panel, message = ecs.layout.openOrFocus("keys.list")
 
-  if shown then
-    lists[shown]:refresh()
-    ecs.layout.focus(shown)
-    return
-  end
-
-  local panel, message = ecs.layout.open("keys.list")
-
-  if not panel then
+  if panel and lists[panel] then
+    lists[panel]:refresh()
+  elseif not panel then
     ecs.log.warn(message or "Cannot open the key list.")
   end
 end

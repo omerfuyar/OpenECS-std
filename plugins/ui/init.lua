@@ -6902,6 +6902,21 @@ function board.startWire(state, pin, dataType, value)
   state.wire = { board = on.id, from = pin.id, accepted = accepted, x = state.pointerX, y = state.pointerY }
 end
 
+-- gives the keys to a panel's search field, the first if it has several, as ui.find does for the focused panel on its key, Ctrl+F
+function inside.find(panel)
+  local state = panel and panels[panel]
+  local search = state and state.root and firstWhere(state.root, function(node)
+    return node.isSearch == true
+  end)
+
+  if search then
+    stopEditing(panel, state)
+    state.keyTarget, state.showRing = search.id, false
+    startEditing(panel, state, search)
+    panel:redraw()
+  end
+end
+
 -- handles a panel's event: calls the callbacks of the elements it reaches
 local function handleEvent(panel, event)
   local state = panelState(panel)
@@ -6917,21 +6932,6 @@ local function handleEvent(panel, event)
     followTooltip(panel, state, (event.x or 0) / state.scale, (event.y or 0) / state.scale)
   else
     hideTooltip(state)
-  end
-
-  -- Ctrl+F gives the keys to the panel's search field, the first if it has several
-  if event.type == "keyDown" and event.key == "F" and event.ctrl and not event.alt and not event.shift and not event.super then
-    local search = firstWhere(state.root, function(node)
-      return node.isSearch == true
-    end)
-
-    if search then
-      stopEditing(panel, state)
-      state.keyTarget, state.showRing = search.id, false
-      startEditing(panel, state, search)
-      panel:redraw()
-      return true
-    end
   end
 
   if event.type == "keyDown" and event.key == "Escape" and inside.cancelDrag(panel, state) then
@@ -7931,6 +7931,11 @@ function services.take(panel, id, callback)
 end
 
 ecs.service.register({
+  find = {
+    sig = "void(handle<ecs.panel> panel)",
+    doc = "Search in the focused panel: give the keys to its search field, the first if it has several\n@param panel The focused panel",
+    fn = inside.find,
+  },
   show = {
     sig = "void(handle<ecs.panel> panel, handle<ecs.surface> surface, value<ui.Element> root)",
     doc = "Lay out elements in a panel and draw them\n"
@@ -8419,7 +8424,7 @@ ecs.service.register({
   icon = {
     sig = "value<ui.Element>(string name, value<ui.Props?> props)",
     doc = "A small picture, a line of text high, of a registered icon in its color, the text's colour if missing\n"
-        .. "@param name The icon's name: one of ui's, eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader, fileSettings, info, done, warning, error and reset, or one that a plugin registered with registerIcon\n"
+        .. "@param name The icon's name: one of ui's, eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader, fileSettings, fileImage, fileVideo, fileModel, info, done, warning, error and reset, or one that a plugin registered with registerIcon\n"
         .. "@param props The icon's properties (ui.Props), such as color, tooltip, and label, a short text written small inside it, such as a file's ending on a page\n"
         .. "@return The icon element",
     fn = elements.icon,
@@ -8456,3 +8461,6 @@ ecs.service.register({
     fn = services.take,
   },
 })
+
+-- Ctrl+F searches in any panel of the tool that has a search field; a panel type's own key wins over it, and the preset or the user may move it
+ecs.key.bind(nil, "Ctrl+F", "ui.find")

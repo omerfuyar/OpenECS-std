@@ -32,6 +32,45 @@ static void ParseFree(void *data)
     SDL_zero(PARSE);
 }
 
+/// @brief Registers a kind of file that the plugin reads with fs, so tools such as a files panel and a viewer know its files (OpenECS-std DESIGN 10).
+/// @param fields The kind's texts, each its field's name and its text, such as {"name", "image"}.
+/// @param extensions The endings of its files, in lower case and without the dot.
+static SHUResult ParseRegisterKind(ECSPlugin plugin, const char *const (*fields)[2], usz fieldCount, const char *const *extensions, usz extensionCount)
+{
+    void (*RegisterKind)(const ECSValue *kind, void (*open)(const char *path), bool (*make)(const char *path, const char **retError)) = nullptr;
+    SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&RegisterKind, "fs.registerKind",
+                                            "void(value<fs.Kind> kind, keep fn<void(string path)> open, keep fn<bool(string path, out string error)> make)"));
+    ECSValue *kind = nullptr;
+    SHU_ReturnResult(ECSValue_Create(&kind));
+    SHUResult result = SHUResult_Ok;
+
+    for (usz i = 0; !result && i < fieldCount; i++)
+    {
+        ECSValue *field = nullptr;
+        result = ECSValue_SetTableField(kind, fields[i][0], &field);
+        result = result ? result : ECSValue_SetString(field, fields[i][1]);
+    }
+
+    ECSValue *list = nullptr;
+    result = result ? result : ECSValue_SetTableField(kind, "extensions", &list);
+
+    for (usz i = 0; !result && i < extensionCount; i++)
+    {
+        ECSValue *item = nullptr;
+        result = ECSValue_AddListItem(list, &item);
+        result = result ? result : ECSValue_SetString(item, extensions[i]);
+    }
+
+    // a kind that is not valid is a misuse, which fails the plugin's Init
+    if (!result)
+    {
+        RegisterKind(kind, nullptr, nullptr);
+    }
+
+    ECSValue_Destroy(&kind);
+    return result;
+}
+
 #pragma endregion Source Only
 
 const char *ParseFail(const char *format, ...)
@@ -204,6 +243,10 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     const ECSPluginDesc desc = {.Destroy = ParseFree};
     SHU_ReturnResult(ECSPlugin_Register(plugin, &desc));
     PARSE.plugin = plugin;
+
+    const char *const kind[][2] = {{"name", "parse"}, {"label", "Data"}, {"icon", "fileData"}, {"view", "text"}};
+    const char *const extensions[] = {"csv", "toml", "ini", "env"};
+    SHU_ReturnResult(ParseRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, SDL_arraysize(extensions)));
 
     // tomlc17 takes SDL's allocator, as the plugin's other libraries do (DESIGN 1.3)
     toml_option_t option = toml_default_option();

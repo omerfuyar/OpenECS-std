@@ -1,5 +1,5 @@
 -- The viewer: it shows a file as what it is, with the standard loaders: an image with image, through ui,
--- a sound with audio and mixer, and a text with syntax. It knows nothing of the tool that uses it.
+-- a sound with audio and mixer, and a text with syntax. Its kind of fs's says which (DESIGN 10). It knows nothing of the tool that uses it.
 
 local ecs = require("ecs")
 local ui = require("ui")
@@ -11,16 +11,16 @@ local syntax = require("syntax")
 
 local STYLES = ui.styles()
 local STATE_VERSION = 1
-local IMAGES = { png = true, jpg = true, jpeg = true, bmp = true, tga = true, gif = true, webp = true }
-local SOUNDS = { wav = true, ogg = true, mp3 = true, flac = true }
 -- A text of more lines shows its start only.
 local LINES = 2000
 
 local panels = {} ---@type table<ecs.Panel, table>
 
-local function kindOf(path)
-  local ending = (path:match("%.(%w+)$") or ""):lower()
-  return IMAGES[ending] and "image" or SOUNDS[ending] and "sound" or "text"
+-- how a file shows: as its kind's view says, image, sound or text; a file of no kind is tried as text, and one of a kind without a view
+-- is not shown
+local function viewOf(path)
+  local kind = fs.kindOf(path)
+  return kind and (kind.view or "other") or "text"
 end
 
 -- A text's lines as spans, in syntax's colours when syntax knows its language; nothing for a file that is not text.
@@ -65,7 +65,7 @@ function Viewer:load(path)
     self.error = "No such file."
     return
   end
-  self.kind = kindOf(path)
+  self.kind = viewOf(path)
   self.size = info.size
   if self.kind == "image" then
     -- Only the image's size is needed here: ui reads the file itself.

@@ -445,14 +445,8 @@ ecs.event.subscribe("ecs.panelClosed", function(_, value)
 end)
 
 function services.show()
-  local shown = next(lists)
-
-  if shown then
-    ecs.layout.focus(shown)
-    return
-  end
-
-  local panel, message = ecs.layout.open("history.list")
+  -- the open one, in this workspace first, or a new one (OpenECS DESIGN 6.11)
+  local panel, message = ecs.layout.openOrFocus("history.list")
 
   if not panel then
     ecs.log.warn(message or "Cannot open the History panel.")
@@ -519,3 +513,29 @@ ecs.service.register({
 
 -- its key after the prefix; its panel is in the menu Panel, as every panel type is
 ecs.key.bind("prefix", "H", "history.show")
+
+-- undo and redo, for the whole tool: they act on the history of the focused panel, and do nothing in a panel without one (DESIGN 34)
+ecs.key.bind(nil, "Ctrl+Z", "history.undo")
+ecs.key.bind(nil, "Ctrl+Y", "history.redo")
+ecs.key.bind(nil, "Ctrl+Shift+Z", "history.redo")
+
+-- the menu Edit, when the tool's preset names it, starts with them, each dimmed while the focused history has nothing to take back or do again,
+-- and named by the change it acts on
+local function editItem(service, label, step)
+  ecs.menu.add("Edit", {
+    "history." .. service, group = "history", order = step > 0 and 2 or 1,
+    label = function()
+      local kept = focused()
+      local record = kept and kept.records[step > 0 and kept.position + 1 or kept.position]
+      return record and record.label ~= "" and ("%s: %s"):format(label, record.label) or label
+    end,
+    enabled = function()
+      local kept = focused()
+      local position = kept and kept.position + step
+      return (kept and position >= 0 and position <= #kept.records) or ("Nothing to %s."):format(label:lower())
+    end,
+  })
+end
+
+editItem("undo", "Undo", -1)
+editItem("redo", "Redo", 1)

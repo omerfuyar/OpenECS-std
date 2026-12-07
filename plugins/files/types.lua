@@ -4,10 +4,8 @@
 
 ---What the tool gives the files panel. Every field may be left out.
 ---@class files.Handlers
----@field open? fun(path: string) opens a file, by its path in the folder, at a double click
+---@field open? fun(path: string) opens a file whose kind no plugin opens (fs.registerKind), by its path in the folder, at a double click
 ---@field choose? fun(path: string) shows a file that a click or a key chose, by its path in the folder, such as in a preview
----@field kinds? {label: string, make: fun(path: string): boolean?, string?}[] the files that New makes: make gets the new file's path in the folder
 ---@field rename? fun(from: string, to: string): boolean?, string? renames or moves a file in place of the panel
 ---@field deleteNote? fun(path: string): string? a text for the question before a file is deleted, such as the files that name it
 ---@field drops? table<string, fun(value: any, folder: string): boolean?, string?> other types of data that the panel takes, each dropped value with the folder that it lands in, a path in the folder that ends with a slash or is empty; a false result's text shows in the panel
----@field icon? fun(path: string, folder: boolean): {image: string?, icon: string?, label: string?, color: string?}? a file's or a folder's icon in the grid, folder true for a folder: an image by its path in the folder, or one of ui's icons, its label and its colour
