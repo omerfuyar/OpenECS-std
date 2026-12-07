@@ -157,8 +157,8 @@ static const char *HashHex(const u8 *bytes, usz count)
 
     for (usz i = 0; i < count; i++)
     {
-        HASH.digest[i * 2] = DIGITS[bytes[i] >> 4];
-        HASH.digest[(i * 2) + 1] = DIGITS[bytes[i] & 0xF];
+        HASH.digest[i * 2] = DIGITS[(unsigned)bytes[i] >> 4U];
+        HASH.digest[(i * 2) + 1] = DIGITS[(unsigned)bytes[i] & 0xFU];
     }
 
     HASH.digest[count * 2] = '\0';

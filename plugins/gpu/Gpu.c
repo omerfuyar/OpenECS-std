@@ -205,7 +205,7 @@ static void GpuFree(void *data)
 /// @brief A colour as SDL's float colour, not premultiplied.
 static SDL_FColor GpuToFColor(ECSColor color)
 {
-    return (SDL_FColor){(f32)((color >> 16) & 0xFF) / 255.0f, (f32)((color >> 8) & 0xFF) / 255.0f, (f32)(color & 0xFF) / 255.0f, (f32)((color >> 24) & 0xFF) / 255.0f};
+    return (SDL_FColor){(f32)((color >> 16U) & 0xFFU) / 255.0f, (f32)((color >> 8U) & 0xFFU) / 255.0f, (f32)(color & 0xFFU) / 255.0f, (f32)((color >> 24U) & 0xFFU) / 255.0f};
 }
 
 /// @brief Makes the renderer's view of a texture on the GPU, in ARGB, B8G8R8A8_UNORM on the GPU, which it uses without owning it.
@@ -278,7 +278,7 @@ static void GpuTarget(GpuFrame *frame, ECSColor color)
     GPU.rendered = true;
     SDL_SetRenderTarget(GPU.renderer, frame->target);
     SDL_SetRenderClipRect(GPU.renderer, frame->clipped ? &frame->clip : nullptr);
-    SDL_SetRenderDrawColor(GPU.renderer, (color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF, (color >> 24) & 0xFF);
+    SDL_SetRenderDrawColor(GPU.renderer, (u8)((color >> 16U) & 0xFFU), (u8)((color >> 8U) & 0xFFU), (u8)(color & 0xFFU), (u8)((color >> 24U) & 0xFFU));
 }
 
 /// @brief The Destroy function of the handle type gpu.texture.
@@ -1043,17 +1043,18 @@ static TTF_Text *GpuFindOrKeepText(void *font, const char *text, f32 pixels)
 
     // the font's pointer, each of its bytes as two letters, since a zero byte would end the key, then the words
     usz length = SDL_strlen(text);
-    u8 bytes[sizeof(opened)];
-    SDL_memcpy(bytes, &opened, sizeof(opened));
-    arrsetlen(GPU.textKey, 2 * sizeof(opened) + length + 1);
+    uintptr_t address = (uintptr_t)opened;
+    u8 bytes[sizeof(address)];
+    SDL_memcpy(bytes, &address, sizeof(address));
+    arrsetlen(GPU.textKey, 2 * sizeof(address) + length + 1);
 
-    for (usz i = 0; i < sizeof(opened); i++)
+    for (usz i = 0; i < sizeof(address); i++)
     {
-        GPU.textKey[2 * i] = (char)('a' + (bytes[i] >> 4));
-        GPU.textKey[2 * i + 1] = (char)('a' + (bytes[i] & 15));
+        GPU.textKey[2 * i] = (char)('a' + ((unsigned)bytes[i] >> 4U));
+        GPU.textKey[2 * i + 1] = (char)('a' + ((unsigned)bytes[i] & 15U));
     }
 
-    SDL_memcpy(GPU.textKey + 2 * sizeof(opened), text, length + 1);
+    SDL_memcpy(GPU.textKey + 2 * sizeof(address), text, length + 1);
 
     if (GPU.keptTexts == nullptr)
     {
@@ -1413,7 +1414,7 @@ static u32 *GpuCompileGlsl(const char *source, bool vertex, usz *retSize, char *
         program = glslang_program_create();
         glslang_program_add_shader(program, shader);
 
-        if (!glslang_program_link(program, GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT))
+        if (!glslang_program_link(program, (int)((unsigned)GLSLANG_MSG_SPV_RULES_BIT | (unsigned)GLSLANG_MSG_VULKAN_RULES_BIT)))
         {
             *retError = SDL_strdup(glslang_program_get_info_log(program));
         }

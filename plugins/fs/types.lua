@@ -15,9 +15,10 @@
 ---@class fs.Kind: fs.KindFields
 ---@field name string The plugin's name, or that, a dot and more, such as "image" or "notes.dried"; the kind goes when that plugin stops.
 ---@field label string What a person calls its files, such as "Image" or "Node file".
----@field extensions? string[] The endings of its files, in lower case and without the dot, such as { "png", "jpg" }; none for a kind of folders.
----@field folder? string The folder whose files, as deep as they are, it holds alone, ending with /, such as "nodes/"; empty or nil for every folder.
----@field folders? boolean It holds the folders directly inside its folder, in place of files, such as packages/ holds packages.
+---@field extensions? string[] The endings of its files, in lower case and without the dot, such as { "png", "jpg" }; none for a kind of folders, and maybe none with names.
+---@field names? string[] The names of its files, such as { "manifest.lua" }, in any folder, which win over any kind of their ending; for a kind of folders, its folders' names.
+---@field folder? string The folder whose files, as deep as they are, it holds alone, wherever the folder is in a path, ending with /, such as "nodes/"; empty or nil for every folder.
+---@field folders? boolean It holds folders, in place of files: those directly inside its folder, such as packages/ holds packages, or those of its names.
 
 ---The fields that a plugin gives a kind, its own or another plugin's with fs.extendKind; each is given by one plugin only.
 ---@class fs.KindFields
@@ -31,5 +32,6 @@
 ---@field folder string
 ---@field folders boolean
 ---@field extensions string[]
+---@field names string[]
 ---@field opens boolean A plugin opens its files, with fs.openFile.
 ---@field makes boolean A plugin makes its files, with fs.makeFile.

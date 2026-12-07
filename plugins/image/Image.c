@@ -275,16 +275,16 @@ static void ImageGifAvoidPrevious(u8 *data, usz size)
         return;
     }
 
-    usz offset = 13 + ((data[10] & 0x80) != 0 ? 3 * ((usz)2 << (data[10] & 0x07)) : 0);
+    usz offset = 13 + (((unsigned)data[10] & 0x80U) != 0 ? 3 * ((usz)2U << ((unsigned)data[10] & 0x07U)) : 0);
 
     while (offset < size)
     {
         if (data[offset] == 0x21 && offset + 1 < size)
         {
             // a graphic control extension: its first sub-block has 4 bytes, and its first byte holds the disposal in bits 2 to 4
-            if (data[offset + 1] == 0xF9 && offset + 3 < size && data[offset + 2] == 4 && ((data[offset + 3] >> 2) & 0x07) == 3)
+            if (data[offset + 1] == 0xF9 && offset + 3 < size && data[offset + 2] == 4 && (((unsigned)data[offset + 3] >> 2U) & 0x07U) == 3)
             {
-                data[offset + 3] = (u8)((data[offset + 3] & ~0x1C) | (2 << 2));
+                data[offset + 3] = (u8)(((unsigned)data[offset + 3] & ~0x1CU) | (2U << 2U));
             }
 
             offset = ImageGifSkipBlocks(data, size, offset + 2);
@@ -292,8 +292,8 @@ static void ImageGifAvoidPrevious(u8 *data, usz size)
         else if (data[offset] == 0x2C && offset + 10 < size)
         {
             // an image: its descriptor, its local colour table if its flag is set, the size of its codes, then its data
-            u8 flags = data[offset + 9];
-            offset += 10 + ((flags & 0x80) != 0 ? 3 * ((usz)2 << (flags & 0x07)) : 0) + 1;
+            unsigned flags = data[offset + 9];
+            offset += 10 + ((flags & 0x80U) != 0 ? 3 * ((usz)2U << (flags & 0x07U)) : 0) + 1;
             offset = ImageGifSkipBlocks(data, size, offset);
         }
         else

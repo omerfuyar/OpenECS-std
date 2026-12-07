@@ -120,9 +120,10 @@ typedef struct FsGiven
 typedef struct FsKind
 {
     FsGiven given;     // its own fields; its owner is the first part of its name
-    char *folder;      // the folder that it holds files of: empty, or a path ending with /
+    char *folder;      // the folder that it holds files of, wherever it is in a path: empty, or a path ending with /
     char **extensions; // stb_ds array of the endings it holds, in lower case and without the dot; empty for a kind of folders
-    bool folders;      // it holds the folders directly inside its folder, not files
+    char **names;      // stb_ds array of the names of the files or folders it holds, in any folder inside its folder, before any ending's kind
+    bool folders;      // it holds folders, not files: those directly inside its folder, or those of its names
 } FsKind;
 
 static struct
@@ -2047,7 +2048,7 @@ static void FsUnwatch(void *watch)
 #pragma region Kinds
 
 /// @brief The fields of a kind's table, as registerKind takes it.
-static const char *const FS_KIND_FIELDS[] = {"name", "label", "extensions", "folder", "folders", "icon", "color", "view"};
+static const char *const FS_KIND_FIELDS[] = {"name", "label", "extensions", "names", "folder", "folders", "icon", "color", "view"};
 
 /// @brief The views of a kind: how a viewer shows its files.
 static const char *const FS_VIEWS[] = {"image", "sound", "text"};
@@ -2079,6 +2080,13 @@ static void FsFreeKind(FsKind *kind)
     }
 
     arrfree(kind->extensions);
+
+    for (usz i = 0; i < arrlenu(kind->names); i++)
+    {
+        SDL_free(kind->names[i]);
+    }
+
+    arrfree(kind->names);
     SDL_free(kind);
 }
 
@@ -2220,6 +2228,20 @@ static bool FsHoldsEnding(const FsKind *kind, const char *ending, usz length)
     return false;
 }
 
+/// @brief Whether a kind holds files or folders of a name, in any case, which is not text that ends there: its length is given.
+static bool FsHoldsName(const FsKind *kind, const char *name, usz length)
+{
+    for (usz i = 0; i < arrlenu(kind->names); i++)
+    {
+        if (SDL_strlen(kind->names[i]) == length && SDL_strncasecmp(kind->names[i], name, length) == 0)
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 /// @brief Reads a kind's folder and whether it holds folders.
 static bool FsReadKindFolder(const ECSValue *desc, FsKind *kind, bool *retMemory)
 {
@@ -2242,15 +2264,51 @@ static bool FsReadKindFolder(const ECSValue *desc, FsKind *kind, bool *retMemory
     return true;
 }
 
-/// @brief Reads a kind's extensions: a list of endings in lower case, without the dot; at least one for a kind of files, none for a kind of folders.
+/// @brief Reads a kind's names: a list of the names of the files or folders that it holds, such as manifest.lua, without a slash.
+static bool FsReadKindNames(const ECSValue *desc, FsKind *kind, bool *retMemory)
+{
+    const ECSValue *names = ECSValue_GetTableField(desc, "names");
+    ECSValueType type = ECSValue_GetType(names);
+    usz count = ECSValue_GetListCount(names);
+
+    if (!ECS_Check(FILESYSTEM.plugin, type == ECSValueType_Nil || type == ECSValueType_Table, "A kind's names are a list of texts."))
+    {
+        return false;
+    }
+
+    for (usz i = 0; i < count; i++)
+    {
+        const ECSValue *item = ECSValue_GetListItem(names, i);
+        const char *name = ECSValue_GetString(item, "");
+        bool valid = ECSValue_GetType(item) == ECSValueType_String && name[0] != '\0' && SDL_strchr(name, '/') == nullptr && SDL_strchr(name, '\\') == nullptr;
+
+        if (!ECS_Check(FILESYSTEM.plugin, valid, "A kind's name of a file is a name without a folder, such as manifest.lua: '%s' is not.", name))
+        {
+            return false;
+        }
+
+        char *copy = SDL_strdup(name);
+        *retMemory = *retMemory && copy != nullptr;
+
+        if (copy != nullptr)
+        {
+            arrput(kind->names, copy);
+        }
+    }
+
+    return true;
+}
+
+/// @brief Reads a kind's extensions: a list of endings in lower case, without the dot; none for a kind of folders, and at least one for a kind of files without names.
 static bool FsReadKindExtensions(const ECSValue *desc, FsKind *kind, bool *retMemory)
 {
     const ECSValue *extensions = ECSValue_GetTableField(desc, "extensions");
     ECSValueType type = ECSValue_GetType(extensions);
     usz count = ECSValue_GetListCount(extensions);
+    bool counted = kind->folders ? count == 0 : count > 0 || arrlenu(kind->names) > 0;
 
     if (!ECS_Check(FILESYSTEM.plugin, type == ECSValueType_Nil || type == ECSValueType_Table, "A kind's extensions are a list of texts.") ||
-        !ECS_Check(FILESYSTEM.plugin, kind->folders ? count == 0 : count > 0, kind->folders ? "A kind of folders has no extensions." : "A kind of files names its extensions, such as { \"png\" }."))
+        !ECS_Check(FILESYSTEM.plugin, counted, kind->folders ? "A kind of folders has no extensions." : "A kind of files names its extensions, such as { \"png\" }, or its files' names."))
     {
         return false;
     }
@@ -2305,7 +2363,8 @@ static bool FsReadKind(const ECSValue *desc, FsKind *kind, bool *retMemory)
     kind->given.kind = SDL_strdup(name);
     *retMemory = kind->given.owner != nullptr && kind->given.kind != nullptr;
 
-    if (!FsReadFields(desc, &kind->given, retMemory) || !FsReadKindFolder(desc, kind, retMemory) || !FsReadKindExtensions(desc, kind, retMemory))
+    if (!FsReadFields(desc, &kind->given, retMemory) || !FsReadKindFolder(desc, kind, retMemory) || !FsReadKindNames(desc, kind, retMemory) ||
+        !FsReadKindExtensions(desc, kind, retMemory))
     {
         return false;
     }
@@ -2313,7 +2372,7 @@ static bool FsReadKind(const ECSValue *desc, FsKind *kind, bool *retMemory)
     return ECS_Check(FILESYSTEM.plugin, ECSValue_GetType(ECSValue_GetTableField(desc, "label")) == ECSValueType_String, "The kind '%s' needs a label, such as \"Image\".", name);
 }
 
-/// @brief Checks that a kind holds no file that another kind holds, in the same folder, and gives no field that an extension of it gives already.
+/// @brief Checks that a kind holds no file that another kind holds, by its name or its ending, in the same folder, and gives no field that an extension of it gives already.
 static bool FsCheckKind(const FsKind *kind)
 {
     for (usz i = 0; i < arrlenu(FILESYSTEM.kinds); i++)
@@ -2326,9 +2385,22 @@ static bool FsCheckKind(const FsKind *kind)
             continue;
         }
 
-        if (!ECS_Check(FILESYSTEM.plugin, !kind->folders, "The kinds '%s' and '%s' both hold the folders in '%s'.", other->given.kind, kind->given.kind, kind->folder))
+        // kinds of folders without names both hold every folder directly inside it
+        if (!ECS_Check(FILESYSTEM.plugin, !kind->folders || arrlenu(kind->names) > 0 || arrlenu(other->names) > 0, "The kinds '%s' and '%s' both hold the folders in '%s'.", other->given.kind,
+                       kind->given.kind, kind->folder))
         {
             return false;
+        }
+
+        for (usz j = 0; j < arrlenu(kind->names); j++)
+        {
+            const char *name = kind->names[j];
+
+            if (!ECS_Check(FILESYSTEM.plugin, !FsHoldsName(other, name, SDL_strlen(name)), "The kinds '%s' and '%s' both hold what is named %s in '%s'.", other->given.kind, kind->given.kind,
+                           name, kind->folder))
+            {
+                return false;
+            }
         }
 
         for (usz j = 0; j < arrlenu(kind->extensions); j++)
@@ -2451,21 +2523,57 @@ static void FsExtendKind(const char *plugin, const char *name, const ECSValue *f
     arrput(FILESYSTEM.extensions, extension);
 }
 
-/// @brief Whether a part of a path, of a length, holds a slash.
-static bool FsHasSlash(const char *part, usz length)
+/// @brief Where a kind's folder ends in a path, nearest the path's own name, which starts at start; 0 for a kind without a folder; -1 if it does not hold the path.
+/// A folder is matched wherever it is, at the path's start or after a slash, so nodes/ holds nodes/a.lua and game/nodes/a.lua alike.
+static ptrdiff_t FsFolderEnd(const FsKind *kind, const char *path, usz start, bool named)
 {
-    for (usz i = 0; i < length; i++)
+    usz folderLength = SDL_strlen(kind->folder);
+
+    // a kind of folders without names holds those directly inside its folder; any other holds what is inside it, as deep as it is
+    if (kind->folders && !named)
     {
-        if (part[i] == '/')
+        bool inside = folderLength == 0 ? start == 0 : start >= folderLength && SDL_strncmp(path + start - folderLength, kind->folder, folderLength) == 0 && (start == folderLength || path[start - folderLength - 1] == '/');
+        return inside ? (ptrdiff_t)start : -1;
+    }
+
+    if (folderLength == 0)
+    {
+        return 0;
+    }
+
+    for (usz place = start + 1; place-- > 0;)
+    {
+        if (place + folderLength <= start && (place == 0 || path[place - 1] == '/') && SDL_strncmp(path + place, kind->folder, folderLength) == 0)
         {
-            return true;
+            return (ptrdiff_t)(place + folderLength);
         }
     }
 
-    return false;
+    return -1;
 }
 
-/// @brief The kind of a path: a path ending with / is a folder. The kind whose folder holds it and is the longest wins; files match by their ending.
+/// @brief How a kind holds a path, which FsMatch compares.
+typedef struct FsHold
+{
+    FsKind *kind;        // or nullptr, for none yet
+    bool named;          // it holds the path by its name, not its ending
+    ptrdiff_t folderEnd; // where its folder ends in the path
+    usz folderLength;
+} FsHold;
+
+/// @brief Whether a kind holds a path better than the best so far: by its name before its ending, then by the folder nearest the path's name, then by the longest.
+static bool FsHoldsBetter(const FsHold *hold, const FsHold *best)
+{
+    if (best->kind == nullptr || hold->named != best->named)
+    {
+        return best->kind == nullptr || hold->named;
+    }
+
+    return hold->folderEnd != best->folderEnd ? hold->folderEnd > best->folderEnd : hold->folderLength > best->folderLength;
+}
+
+/// @brief The kind of a path: a path ending with / is a folder. A kind that holds it by its name beats one that holds it by its ending; then the kind whose folder
+/// is nearest the path's name wins, and then the longest folder.
 static FsKind *FsMatch(const char *path)
 {
     usz length = SDL_strlen(path);
@@ -2491,30 +2599,28 @@ static FsKind *FsMatch(const char *path)
         }
     }
 
-    FsKind *best = nullptr;
-    usz bestLength = 0;
+    FsHold best = {0};
 
     for (usz i = 0; i < arrlenu(FILESYSTEM.kinds); i++)
     {
         FsKind *kind = FILESYSTEM.kinds[i];
-        usz folderLength = SDL_strlen(kind->folder);
+        bool named = FsHoldsName(kind, path + start, end - start);
+        bool held = named || (kind->folders ? arrlenu(kind->names) == 0 : FsHoldsEnding(kind, ending, endingLength));
 
-        if (kind->folders != folder || folderLength > end || SDL_strncmp(path, kind->folder, folderLength) != 0 || (best != nullptr && folderLength <= bestLength))
+        if (kind->folders != folder || end == start || !held)
         {
             continue;
         }
 
-        // a kind of folders holds those directly inside its folder; a kind of files those with one of its endings, as deep as they are
-        bool holds = kind->folders ? end > folderLength && !FsHasSlash(path + folderLength, end - folderLength) : FsHoldsEnding(kind, ending, endingLength);
+        FsHold hold = {kind, named, FsFolderEnd(kind, path, start, named), SDL_strlen(kind->folder)};
 
-        if (holds)
+        if (hold.folderEnd >= 0 && FsHoldsBetter(&hold, &best))
         {
-            best = kind;
-            bestLength = folderLength;
+            best = hold;
         }
     }
 
-    return best;
+    return best.kind;
 }
 
 /// @brief A field of a kind: its own, or the one that an extension gives; nullptr if none gives it.
@@ -2608,6 +2714,17 @@ static SHUResult FsFillKind(const FsKind *kind, ECSValue *retKind)
         ECSValue *item = nullptr;
         SHU_ReturnResult(ECSValue_AddListItem(extensions, &item));
         SHU_ReturnResult(ECSValue_SetString(item, kind->extensions[i]));
+    }
+
+    ECSValue *names = nullptr;
+    SHU_ReturnResult(ECSValue_SetTableField(retKind, "names", &names));
+    ECSValue_SetTable(names);
+
+    for (usz i = 0; i < arrlenu(kind->names); i++)
+    {
+        ECSValue *item = nullptr;
+        SHU_ReturnResult(ECSValue_AddListItem(names, &item));
+        SHU_ReturnResult(ECSValue_SetString(item, kind->names[i]));
     }
 
     return SHUResult_Ok;
@@ -2881,8 +2998,8 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Stop watching a folder now, instead of when no one uses its handle\n"
          "@param watch The watch, as watch gives it; its handle must not be used after"},
         {"registerKind", (ECSFunction)FsRegisterKind, "void(value<fs.Kind> kind, keep fn<void(string path)> open, keep fn<bool(string path, out string error)> make)",
-         "Register a kind of file that a plugin reads or makes, so tools tell its files by their endings and folder; it goes when the plugin stops\n"
-         "@param kind Its name, the plugin's or that, a dot and more, such as image or notes.dried, its label, the extensions of its files, its folder, and its icon, color and view (fs.Kind)\n"
+         "Register a kind of file that a plugin reads or makes, so tools tell its files by their names, endings and folder; it goes when the plugin stops\n"
+         "@param kind Its name, the plugin's or that, a dot and more, such as image or notes.dried, its label, the extensions and names of its files, its folder, and its icon, color and view (fs.Kind)\n"
          "@param open Opens a file of the kind, as at a double click, by its path as openFile gets it; nil for none\n"
          "@param make Makes a new file of the kind at a path, as the files panel's New does, giving false and why when it cannot; nil for none"},
         {"extendKind", (ECSFunction)FsExtendKind,
@@ -2890,11 +3007,11 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Give another plugin's kind of file fields or functions that it lacks, such as how a tool opens images; it goes when the plugin that gives them stops\n"
          "@param plugin The plugin that gives them, which may name a kind that is not registered yet\n"
          "@param name The kind, such as image\n"
-         "@param fields Its label, icon, color and view, each given by one plugin only; never its extensions or folder (fs.KindFields)\n"
+         "@param fields Its label, icon, color and view, each given by one plugin only; never its extensions, names or folder (fs.KindFields)\n"
          "@param open Opens a file of the kind, by its path as openFile gets it; nil for none\n"
          "@param make Makes a new file of the kind at a path, giving false and why when it cannot; nil for none"},
         {"kindOf", (ECSFunction)FsKindOf, "void(string path, out value<fs.KindInfo?> kind)",
-         "Tell the kind of a file or a folder, by its ending and the folder it is in\n"
+         "Tell the kind of a file or a folder, by its name or its ending and the folders it is in\n"
          "@param path Its path in the folder that a tool shows, such as nodes/player.lua; a folder's ends with /\n"
          "@param kind Its kind, with the fields that extensions give, and whether a plugin opens and makes its files; nothing if no kind holds it"},
         {"listKinds", (ECSFunction)FsListKinds, "void(out value<fs.KindInfo[]> kinds)",

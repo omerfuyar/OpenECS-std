@@ -27,7 +27,7 @@
 
 /// @brief Who made a zip entry (APPNOTE, 4.4.2): Windows' VFAT, 14, whose attributes are DOS's with long names, and version 6.3 of the format, which
 /// has the UTF-8 flag. Info-ZIP's unzip ignores the flag of an entry made by DOS, 0, minizip's default, and reads its name in DOS's old code page.
-#define COMPRESS_ZIP_MADE_BY ((14u << 8) | 63u)
+#define COMPRESS_ZIP_MADE_BY ((14U << 8U) | 63U)
 
 typedef enum CompressFormat
 {
