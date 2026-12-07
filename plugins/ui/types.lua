@@ -69,8 +69,9 @@
 ---@field onDrop? fun(dataType: string, value: any, x: number, y: number) Data dropped on it, which the panel accepts, gives its type, its value and the place, in layout units, or in its board's units in a board's block.
 ---@field onDragOver? fun(dataType: string, value: any, x: number, y: number): boolean? Whether data dragged over it may land there, asked at each move and at the drop: false refuses it, nothing or true takes it.
 ---@field selectable? boolean false keeps a list's child, such as a heading, from being an item.
----@field slot? "heading"|"start"|"end" Where it stands in its parent: "heading" at a section's heading's right; "start" before a property's
----label, and "end" after its control.
+---@field slot? "heading"|"title"|"start"|"end" Where it stands in its parent: "heading" at a section's heading's right; "title" at a block's
+---title's right; "start" before a property's label, and "end" after its control.
+---@field fill? boolean An image as wide as its column's room, or else as the column's widest child, itself included, and as tall as its shape gives.
 
 ---A column or a row: with onClick, it is clicked like a button.
 ---@class ui.ContainerProps: ui.Props
@@ -189,7 +190,7 @@
 ---@field x number Its left on the board, in the board's units.
 ---@field y number Its top on the board.
 ---@field title? string The title bar's text.
----@field color? ecs.Color The title bar's colour, "tabRow" if missing.
+---@field color? ecs.Color The title bar's colour, "tabRow" if missing. A child with slot = "title", such as a small button, stands at the title bar's end.
 
 ---A pin of a block, where wires leave and arrive; it drags with onDrag, and takes a wire with onDrop.
 ---@class ui.PinProps: ui.Props

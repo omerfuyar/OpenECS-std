@@ -133,7 +133,7 @@ struct UiProps
     const char *const *choiceKeys; // a selector's or tabs' keys, one for each choice, which the choice's tooltip names, in place of keys; nullptr or "" for none
     UiFlag selectable;             // UI_FALSE for a list's child that is not an item, such as a heading
     const char *title;             // a block's title
-    const char *slot;              // where it stands in its parent: "heading" at a section's heading's right, "start" before a property's label, "end" after its control
+    const char *slot;              // where it stands in its parent: "heading" at a section's heading's right, "title" at a block's title's right, "start" before a property's label, "end" after its control
     const char *icon;              // a section's icon before its title, as ui's icon names it
     UiFlag fold;                   // UI_FALSE: a section whose heading does not fold, always open
     const char *unit;              // a number's unit, such as "px", dimmed at its right while it is not typed in
@@ -154,6 +154,7 @@ struct UiProps
     UiFlag valid;                  // UI_FALSE marks a field's text as wrong, and keeps Return from giving it
     UiFlag alpha;                  // a colour element whose picker has an alpha bar, and gives "#RRGGBBAA"
     UiFlag smooth;                 // a curve drawn smooth through its points, as a monotone cubic that never goes past them
+    UiFlag fill;                   // an image as wide as its column's room or widest child, as tall as its shape gives
     UiFlag secret;                 // a field for a secret, such as a password, which shows a dot for each character and copies nothing
     UiFlag disabled;               // dimmed, and takes neither the pointer nor the keys, with its children; its tooltip still shows
     const UiSpan *spans;           // a button's or a section's label as spans, in place of its text, which stays its id: UI_LABEL(...)
@@ -467,7 +468,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"secret", props->secret}, {"disabled", props->disabled}, {"ascending", props->ascending}, {"fold", props->fold}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"ascending", props->ascending}, {"fold", props->fold}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {

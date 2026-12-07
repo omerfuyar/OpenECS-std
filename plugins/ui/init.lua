@@ -1571,7 +1571,7 @@ local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step digits smooth valid open up alpha secret disabled placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
-  .. "slot icon fold unit note "
+  .. "slot icon fold fill unit note "
   .. "anchor x y side shape wires grid minZoom maxZoom onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag "
   .. "onMove"):gmatch("%S+") do
   PROPS[name] = true
@@ -2147,10 +2147,19 @@ function elements.block(props, children)
   local node = element("block", props, {})
   ecs.check(node.id and type(node.x) == "number" and type(node.y) == "number", "A block needs an id, and its place on the board as x and y.")
   node.background, node.border = node.background or "overlay", node.border or "frame"
-  node.children[1] = elements.row({ id = node.id .. ":title", padding = size.paddingY, background = node.color or "tabRow" }, {
-    elements.text(node.title or "", { grow = 1 }),
-  })
-  node.children[2] = elements.column({ id = node.id .. ":body", padding = node.padding or styles.item.padding, gap = node.gap or styles.item.padding / 2 }, children or {})
+  -- the title's row, with the children of slot = "title", such as a small button, at its end, as a section's heading holds those of "heading"
+  local title, body = { elements.text(node.title or "", { grow = 1 }) }, {}
+
+  for _, child in ipairs(children or {}) do
+    if type(child) == "table" and child.slot == "title" then
+      title[#title + 1] = child
+    else
+      body[#body + 1] = child
+    end
+  end
+
+  node.children[1] = elements.row({ id = node.id .. ":title", padding = size.paddingY, gap = size.paddingY, align = "center", background = node.color or "tabRow" }, title)
+  node.children[2] = elements.column({ id = node.id .. ":body", padding = node.padding or styles.item.padding, gap = node.gap or styles.item.padding / 2 }, body)
   node.padding, node.gap = nil, nil
   return node
 end
@@ -2796,6 +2805,43 @@ local function measureChildren(node, state, room)
       along, across = along + childWidth, math.max(across, childHeight)
     else
       along, across = along + childHeight, math.max(across, childWidth)
+    end
+  end
+
+  -- an image with fill = true is as wide as the column's room, or, in a column without one, such as a block's, as its widest child, itself
+  -- too, so it is never narrower than its picture there; it is as tall as its picture's shape gives
+  if not horizontal(node) then
+    local widest = inner or across
+
+    for _, child in ipairs(node.children) do
+      local fitted = child.layout
+
+      if child.type == "image" and child.fill and widest and widest > 0 and not child.width and not child.height then
+        local height = fitted.naturalWidth > 0 and widest * fitted.naturalHeight / fitted.naturalWidth or widest
+        along = along - fitted.naturalHeight + height
+        fitted.naturalWidth, fitted.naturalHeight = widest, height
+        across = math.max(across, widest)
+      end
+    end
+
+    -- a child that holds a fill image deeper, such as a block's body, is measured again at the column's width once that is known, so its
+    -- image fills the whole column, and not only the child's other children
+    local target = inner or across
+
+    for _, child in ipairs(node.children) do
+      if child.layout.fills and stretches(child, false) and not child.width and child.layout.naturalWidth < target then
+        local before = child.layout.naturalHeight
+        local _, height = measure(child, state, target)
+        along = along - before + height
+      end
+    end
+  end
+
+  -- the column or row says that it holds a fill image, for the column around it
+  for _, child in ipairs(node.children) do
+    if (child.type == "image" and child.fill) or child.layout.fills then
+      node.layout.fills = true
+      break
     end
   end
 
@@ -3860,9 +3906,9 @@ function inside.runs(node, surface, x, y)
 end
 
 -- the corners of an element's background, border and ring: those of controls, but an element as wide as its surface, such as a bar or a view's
--- root, meets the panel's edges and stays square
+-- root, meets the panel's edges and stays square; a popup's are round, as its window is see-through
 local function cornerOf(node, state)
-  return (state.root and node.layout.width >= state.root.layout.width) and 0 or size.radius
+  return (state.root and node.layout.width >= state.root.layout.width and not state.popup) and 0 or size.radius
 end
 
 -- a colour's text read as red, green, blue and alpha from 0 to 255, or nil for a text that is not "#RRGGBB" or "#RRGGBBAA"
@@ -4277,11 +4323,14 @@ local function openDropdown(panel, state, node)
   end
 
   local box = node.layout
-  local textSize = node.size or fontSize()
+  -- a dropdown on a board shows its choices at the board's zoom, as wide as it shows and in its text's size there
+  local zoom = box.board and box.board.layout.view.zoom or 1
+  local textSize = (node.size or fontSize()) * zoom
+  node.size = textSize
   local font = fontOf(node)
   -- a row is a line of text with paddingY above and below it, as the row element that shows it measures
   local rowHeight = lineHeight(font, textSize) + 2 * size.paddingY
-  local width = box.width
+  local width = box.width * zoom
   local scale = state.scale
   local separator = type(node.folders) == "string" and node.folders ~= "" and node.folders or nil
 
@@ -4341,7 +4390,8 @@ local function openDropdown(panel, state, node)
       return list
     end
 
-    panel:openMenuAt(entries(root), box.x * scale, (box.y + box.height) * scale)
+    local x, y, _, height = board.panelRect(node)
+    panel:openMenuAt(entries(root), x * scale, (y + height) * scale)
     return
   end
 
@@ -4358,8 +4408,9 @@ local function openDropdown(panel, state, node)
   local place = not state.popup and panel.place or nil
 
   if place and place.windowHeight > 0 then
-    local below = place.windowHeight - place.y - (box.y + box.height) * scale
-    local above = place.y + box.y * scale
+    local _, shownY, _, shownHeight = board.panelRect(node)
+    local below = place.windowHeight - place.y - (shownY + shownHeight) * scale
+    local above = place.y + shownY * scale
     limit = math.max(1, math.floor(math.max(below, above) / scale / rowHeight))
   end
 
@@ -4531,12 +4582,18 @@ local function openDropdown(panel, state, node)
   end
 
   local message
+  local anchor = board.anchor(node, scale)
   popup, message = inside.popup(panel, {
-    anchor = board.anchor(node, scale),
+    anchor = anchor,
     width = width,
     height = height(),
     -- the list has the keys: Up and Down move the hover, and Return chooses
     edit = "choices",
+    closed = function()
+      if state.dropdown and state.dropdown.popup == popup then
+        state.dropdown = nil
+      end
+    end,
     view = function()
       local items, shown = {}, {}
 
@@ -4586,6 +4643,8 @@ local function openDropdown(panel, state, node)
     return
   end
 
+  -- the choices close when the dropdown moves or goes, as when its panel scrolls or its board pans or zooms (services.show)
+  state.dropdown = { popup = popup, id = node.id, anchor = anchor }
   showHover()
 end
 
@@ -7539,6 +7598,19 @@ function services.show(panel, surface, root)
   local previous = state.root
   state.root = root
 
+  -- a dropdown's open choices close when the dropdown moves or goes, so they never hang where it was (openDropdown)
+  local dropdown = state.dropdown
+  if dropdown then
+    local now = findById(root, dropdown.id)
+    local anchor = now and board.anchor(now, state.scale)
+    local was = dropdown.anchor
+
+    if not anchor or math.abs(anchor.x - was.x) > 0.5 or math.abs(anchor.y - was.y) > 0.5 or math.abs(anchor.height - was.height) > 0.5 then
+      state.dropdown = nil
+      dropdown.popup:close()
+    end
+  end
+
   -- the part of the chosen item that Left and Right reached in the list that has the keys, which shows the ring; the column is kept as the
   -- choice moves, and an item with fewer parts shows it on its last
   local keyed = (state.keyColumn or 0) > 0 and keyList(state)
@@ -8043,7 +8115,7 @@ local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step digits smooth valid alpha secret disabled placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
-  .. "slot icon fold unit note "
+  .. "slot icon fold fill unit note "
   .. "side shape grid minZoom maxZoom onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
 end
@@ -8705,7 +8777,7 @@ ecs.service.register({
     sig = "value<ui.Element>(value<ui.ImageSource> source, value<ui.Props?> props)",
     doc = "An image file, or an image of draw\n"
         .. "@param source The image file's path, read with image at the surface's scale and kept, where one that cannot be read takes no room; or an image of draw, such as one that draw.newImage made, a pixel of it to a pixel of the surface, drawn again when draw.setImagePixels changes its pixels\n"
-        .. "@param props The image's properties (ui.Props)\n"
+        .. "@param props The image's properties (ui.Props), such as fill, which makes it as wide as its column\n"
         .. "@return The image element",
     fn = elements.image,
   },
