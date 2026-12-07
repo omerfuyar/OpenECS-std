@@ -160,7 +160,7 @@ struct UiProps
     const UiSpan *const *labels;   // a selector's or tabs' choices as labels of spans, one UI_LABEL(...) for each choice, in place of its text; nullptr for a text
     const char *sort;              // the id of the column a table is sorted by
     UiFlag ascending;              // a table's sort arrow points up
-    i32 selected;                  // a list's chosen item, from 1; UI_LIST sets it
+    i32 selected;                  // a list's chosen item, or a gradient's chosen stop, from 1; UI_LIST and UI_GRADIENT set it
     i32 count;                     // a long list's number of items, when it describes only the items that ui's range gives
     i32 first;                     // the number of a long list's first described item, from 1, as ui's range gives it
     bool onClick;                  // a column or row that is clicked like a button, which UI_CLICKED takes, or a list, table or tree whose items are
@@ -1030,6 +1030,86 @@ static inline bool Ui_Curve(UiPoint *points, i32 *count, i32 capacity, bool *dra
     return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
+/// @brief A stop of a gradient: its place from 0 to 1, and its colour, "#RRGGBBAA", or "#RRGGBB" for an opaque one.
+typedef struct UiStop
+{
+    f64 position;
+    char color[10];
+} UiStop;
+
+/// @brief Reads a gradient's stops that ui gave, into stops of a capacity; gives whether it read them, and reads none when they are more.
+static inline bool Ui__ReadStops(const ECSValue *list, UiStop *stops, i32 *count, i32 capacity)
+{
+    if (list == nullptr || ECSValue_GetListCount(list) > (usz)capacity)
+    {
+        return false;
+    }
+
+    i32 read = 0;
+
+    for (usz i = 0; i < ECSValue_GetListCount(list); i++)
+    {
+        const ECSValue *stop = ECSValue_GetListItem(list, i);
+        stops[read].position = ECSValue_GetNumber(ECSValue_GetTableField(stop, "position"), 0.0);
+        const char *color = ECSValue_GetString(ECSValue_GetTableField(stop, "color"), "#000000FF");
+        usz length = 0;
+
+        for (; color[length] != '\0' && length + 1 < sizeof(stops[read].color); length++)
+        {
+            stops[read].color[length] = color[length];
+        }
+
+        stops[read].color[length] = '\0';
+        read++;
+    }
+
+    *count = read;
+    return true;
+}
+
+/// @brief A colour ramp of count stops, from 0 to 1, in an array of a capacity, which a press on the bar, a drag and Delete change: it writes the new
+/// stops and their count, and nothing when they are more than the capacity. selected is the chosen stop's number, from 1, 0 for none, which a press
+/// on a marker or the bar changes; dragging, when it is not nullptr, gets whether a drag gave the change.
+static inline bool Ui_Gradient(UiStop *stops, i32 *count, i32 capacity, i32 *selected, bool *dragging, const UiProps *props)
+{
+    bool changed = false;
+    const ECSValue *chose = Ui_Take(props->id, "onSelect");
+
+    if (chose != nullptr)
+    {
+        // nil, when the chosen stop is taken away, chooses none
+        *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(chose, "value"), 0);
+    }
+
+    const ECSValue *taken = Ui_Take(props->id, "onChange");
+    changed = Ui__ReadStops(ECSValue_GetTableField(taken, "value"), stops, count, capacity) || changed;
+
+    if (dragging != nullptr)
+    {
+        *dragging = taken != nullptr && ECSValue_GetBool(ECSValue_GetTableField(taken, "dragging"), false);
+    }
+
+    // a submit gives the stops that the edit ends on, which onChange gave too, or, after Escape, those it started from
+    changed = Ui__ReadStops(ECSValue_GetTableField(Ui__TakeSubmit(props->id), "value"), stops, count, capacity) || changed;
+    UiProps chosen = *props;
+    chosen.selected = *selected;
+    ECSValue *list = Ui_SetTable(Ui_Add("gradient", &chosen), "value");
+
+    for (i32 i = 0; list != nullptr && i < *count; i++)
+    {
+        ECSValue *stop = Ui_AddItem(list);
+
+        if (stop != nullptr)
+        {
+            ECSValue_SetTable(stop);
+            Ui_SetNumber(stop, "position", stops[i].position);
+            Ui_SetString(stop, "color", stops[i].color);
+        }
+    }
+
+    return Ui__Note(Ui_current->changed, props->id, changed);
+}
+
 /// @brief Whether the element with an id was submitted since the last draw, which its macro took before in this UI_SHOW: Return in a field, a
 /// number, a path or a search, a file chosen in a path's dialog, or the end of a slider's or a number's drag.
 static inline bool Ui_Submitted(const char *id)
@@ -1607,6 +1687,8 @@ static inline const char *Ui_OpenedBlock(const char *id)
 #define UI_SLIDER(value, ...) Ui_Number("slider", (value), nullptr, &(UiProps){__VA_ARGS__})
 #define UI_CURVE(points, count, capacity, ...) Ui_Curve((points), (count), (capacity), nullptr, &(UiProps){__VA_ARGS__})
 #define UI_CURVE_DRAG(points, count, capacity, dragging, ...) Ui_Curve((points), (count), (capacity), (dragging), &(UiProps){__VA_ARGS__})
+#define UI_GRADIENT(stops, count, capacity, selected, ...) Ui_Gradient((stops), (count), (capacity), (selected), nullptr, &(UiProps){__VA_ARGS__})
+#define UI_GRADIENT_DRAG(stops, count, capacity, selected, dragging, ...) Ui_Gradient((stops), (count), (capacity), (selected), (dragging), &(UiProps){__VA_ARGS__})
 #define UI_NUMBER(value, ...) Ui_Number("number", (value), nullptr, &(UiProps){__VA_ARGS__})
 #define UI_SLIDER_DRAG(value, dragging, ...) Ui_Number("slider", (value), (dragging), &(UiProps){__VA_ARGS__})
 #define UI_NUMBER_DRAG(value, dragging, ...) Ui_Number("number", (value), (dragging), &(UiProps){__VA_ARGS__})

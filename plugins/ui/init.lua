@@ -87,7 +87,7 @@ local styles = {
 local TOOLTIP_DELAY, TOOLTIP_TIME = 0.5, 5
 
 -- the elements that take the pointer
-local INTERACTIVE = { button = true, toggle = true, selector = true, dropdown = true, slider = true, field = true, key = true, color = true, pin = true, curve = true }
+local INTERACTIVE = { button = true, toggle = true, selector = true, dropdown = true, slider = true, field = true, key = true, color = true, pin = true, curve = true, gradient = true }
 
 -- the elements that take typing while they have the keys
 local TAKES_TYPING = { field = true, key = true }
@@ -2278,6 +2278,20 @@ function elements.curve(points, props)
   return node
 end
 
+-- a colour ramp: stops, each { position = , color = }, from position 0 at its left to 1 at its right, each colour a text as a colour
+-- element's, "#RRGGBB" or "#RRGGBBAA"; a bar of the colours, smooth between the stops, or with look = "steps" each stop's colour held to the
+-- next, and a marker under the bar for each stop. A press on the bar adds a stop there, in the colour that the bar shows, and drags it; a
+-- press on a marker chooses it and drags it; a marker dragged down off the bar, or Delete after it is chosen, takes the stop away, while two
+-- stay. The plugin keeps which stop is chosen, as selected, its number, which onSelect gets at a press, so it shows that stop's colour and
+-- place beside the ramp. onChange gets the stops at each change, with true second while a drag gives them, and onSubmit those that an edit
+-- ends on (DESIGN 5)
+function elements.gradient(stops, props)
+  local node = element("gradient", props)
+  ecs.check(node.id, "A gradient needs an id, which keeps its drag.")
+  node.stops = inside.gradientStops(stops)
+  return node
+end
+
 -- one of a few choices, side by side, or of a list of them in a popup
 -- selected is the chosen one's number, from 1, and onChange gets the number of the one the user chooses, when it is another
 local function choiceElement(elementType, selected, choices, props)
@@ -2644,7 +2658,7 @@ end
 local CONTAINERS = { column = true, row = true, scroll = true, block = true }
 
 -- elements that take the whole width of a column when nothing says otherwise
-local WIDE = { field = true, key = true, dropdown = true, selector = true, slider = true, separator = true, graph = true, curve = true }
+local WIDE = { field = true, key = true, dropdown = true, selector = true, slider = true, separator = true, graph = true, curve = true, gradient = true }
 
 -- the axis of a container: true for a row
 local function horizontal(node)
@@ -2988,6 +3002,8 @@ function measure(node, state, room)
     width, height = size.fieldWidth, math.max(size.checkSize, line)
   elseif node.type == "curve" then
     width, height = size.fieldWidth, inside.CURVE.height
+  elseif node.type == "gradient" then
+    width, height = size.fieldWidth, inside.GRADIENT.bar + inside.GRADIENT.marker + 2
   elseif TAKES_TYPING[node.type] then
     width, height = node.isNumber and size.numberWidth or size.fieldWidth, boxed
   elseif node.type == "image" then
@@ -3971,6 +3987,8 @@ function paint(node, surface, state)
     paintToggle(node, surface, hover)
   elseif node.type == "curve" then
     inside.paintCurve(node, surface, state, hover)
+  elseif node.type == "gradient" then
+    inside.paintGradient(node, surface, state, hover)
   elseif node.type == "slider" then
     local radius = size.checkSize / 2
     local centerY = box.y + box.height / 2
@@ -5375,6 +5393,8 @@ local function handleKeyDown(panel, state, event)
     nudgeSlider(node, event.key == "Right")
   elseif node and node.type == "curve" and (event.key == "Delete" or event.key == "Backspace") and state.curveChosen and state.curveChosen.id == node.id then
     inside.curveRemove(state, node, state.curveChosen.index)
+  elseif node and node.type == "gradient" and (event.key == "Delete" or event.key == "Backspace") and node.selected then
+    inside.gradientRemove(node, node.selected)
   elseif node and enter and node.type ~= "selector" and node.type ~= "slider" and node.type ~= "scroll" then
     activate(panel, state, node, node.type ~= "text" and node.layout.x or nil)
   elseif list and (event.key == "Up" or event.key == "Down") then
@@ -5607,14 +5627,245 @@ function inside.curveRemove(state, node, index)
   return true
 end
 
+-- a gradient's bar and the markers under it, and how near a press finds a marker and how far below the markers a drag takes a stop away,
+-- in layout units, and the strips that draw a smooth bar
+inside.GRADIENT = { bar = 20, marker = 10, reach = 6, away = 24, strips = 96 }
+
+-- a gradient's stops, copied, each place kept from 0 to 1 and each colour "#RRGGBBAA", in the order of their places; black to white when there
+-- are fewer than two
+function inside.gradientStops(stops)
+  local copied = {}
+
+  for _, stop in ipairs(type(stops) == "table" and stops or {}) do
+    local red, green, blue, alpha = readColor(type(stop) == "table" and stop.color)
+
+    if red and type(stop.position) == "number" then
+      copied[#copied + 1] = { position = clamp(stop.position, 0, 1), color = ("#%02X%02X%02X%02X"):format(red, green, blue, alpha) }
+    end
+  end
+
+  if #copied < 2 then
+    return { { position = 0, color = "#000000FF" }, { position = 1, color = "#FFFFFFFF" } }
+  end
+
+  table.sort(copied, function(a, b)
+    return a.position < b.position
+  end)
+  return copied
+end
+
+-- a gradient's colour at a place, as numbers from 0 to 255: the first stop's before it and the last one's after it, and between two stops a
+-- straight blend, or with steps the colour of the stop before, as a shader that reads the ramp computes it
+function inside.gradientAt(stops, at, steps)
+  local count = #stops
+
+  if at <= stops[1].position then
+    return readColor(stops[1].color)
+  end
+
+  for i = 2, count do
+    local before, after = stops[i - 1], stops[i]
+
+    if at < after.position then
+      local r1, g1, b1, a1 = readColor(before.color)
+
+      if steps then
+        return r1, g1, b1, a1
+      end
+
+      local r2, g2, b2, a2 = readColor(after.color)
+      local t = (at - before.position) / math.max(after.position - before.position, 1e-9)
+      return r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t, a1 + (a2 - a1) * t
+    end
+  end
+
+  return readColor(stops[count].color)
+end
+
+-- a colour of numbers from 0 to 255 as a text
+function inside.gradientColor(red, green, blue, alpha)
+  local function byte(n)
+    return clamp(math.floor(n + 0.5), 0, 255)
+  end
+
+  return ("#%02X%02X%02X%02X"):format(byte(red), byte(green), byte(blue), byte(alpha))
+end
+
+-- the left and the width of a gradient's bar, where a place from 0 to 1 is
+function inside.gradientSpan(node)
+  local box, inset = node.layout, inside.GRADIENT.marker / 2
+  return box.x + inset, math.max(box.width - 2 * inset, 1)
+end
+
+-- the stops that a gradient shows: those of its drag, while it is dragged, without one dragged off the bar
+function inside.gradientShown(node, state)
+  local drag = state.gradientDrag
+  return drag and drag.id == node.id and inside.gradientKept(drag) or node.stops
+end
+
+-- a drag's stops, without the one that is dragged off the bar
+function inside.gradientKept(drag)
+  if not drag.off then
+    return drag.stops
+  end
+
+  local kept = {}
+
+  for i, stop in ipairs(drag.stops) do
+    if i ~= drag.index then
+      kept[#kept + 1] = stop
+    end
+  end
+
+  return kept
+end
+
+-- the bar over light and dark squares, so a colour's alpha shows, as strips of the colours; and a marker under it for each stop, a point up
+-- over a square of its colour, the chosen one outlined in the accent
+function inside.paintGradient(node, surface, state, hover)
+  local box = node.layout
+  local stops = inside.gradientShown(node, state)
+  local left, width = inside.gradientSpan(node)
+  local bar = inside.GRADIENT.bar
+  local half = bar / 2
+
+  for i = 0, math.ceil(width / half) - 1 do
+    for row = 0, 1 do
+      local x = left + i * half
+      draw.fill(surface, x, box.y + row * half, math.min(half, left + width - x), half, (i + row) % 2 == 0 and "#FFFFFF" or "#BFBFBF")
+    end
+  end
+
+  local strips = inside.GRADIENT.strips
+  local steps = node.look == "steps"
+
+  for i = 0, strips - 1 do
+    local x = left + i * width / strips
+    draw.fill(surface, x, box.y, width / strips + 0.5, bar, inside.gradientColor(inside.gradientAt(stops, (i + 0.5) / strips, steps)))
+  end
+
+  draw.outline(surface, left, box.y, width, bar, 1, (hover or state.gradientDrag) and "accent" or "frame")
+  local marker = inside.GRADIENT.marker
+
+  for index, stop in ipairs(stops) do
+    local x, y = left + stop.position * width, box.y + bar + 2
+    local chosen = node.selected == index
+    draw.fill(surface, x - 1, y, 2, marker / 2, chosen and "accent" or "text")
+    draw.fill(surface, x - marker / 2, y + marker / 2 - 1, marker, marker / 2 + 1, chosen and "accent" or "text")
+    draw.fill(surface, x - marker / 2 + 1.5, y + marker / 2 + 0.5, marker - 3, marker / 2 - 2, stop.color)
+  end
+end
+
+-- gives a gradient's stops to onChange, with whether a drag gave them, and to onSubmit when the edit ends
+function inside.gradientGive(node, stops, dragging, ends)
+  call(node.onChange, inside.gradientStops(stops), dragging)
+
+  if ends then
+    call(node.onSubmit, inside.gradientStops(stops))
+  end
+end
+
+-- a press on a gradient: on a marker it chooses its stop and drags it; on the bar it adds a stop there, in the colour the bar shows, chooses
+-- it and drags it
+function inside.gradientPress(state, node, x)
+  local stops = inside.gradientStops(node.stops)
+  local left, width = inside.gradientSpan(node)
+  local nearest, distance = nil, inside.GRADIENT.reach
+
+  for index, stop in ipairs(stops) do
+    local away = math.abs(left + stop.position * width - x)
+
+    if away <= distance then
+      nearest, distance = index, away
+    end
+  end
+
+  local start = inside.gradientStops(node.stops)
+  local added = false
+
+  if not nearest then
+    local at = clamp((x - left) / width, 0, 1)
+    local stop = { position = at, color = inside.gradientColor(inside.gradientAt(stops, at, node.look == "steps")) }
+    nearest = #stops + 1
+
+    for index, other in ipairs(stops) do
+      if at < other.position then
+        nearest = index
+        break
+      end
+    end
+
+    table.insert(stops, nearest, stop)
+    added = true
+  end
+
+  state.gradientDrag = { id = node.id, index = nearest, start = start, stops = stops, moved = added }
+  node.selected = nearest
+  call(node.onSelect, nearest)
+
+  if added then
+    inside.gradientGive(node, stops, true, false)
+  end
+end
+
+-- a drag of a gradient's stop: along the bar it moves, and below the markers it is taken away, while two others stay
+function inside.gradientMove(state, node, x, y)
+  local drag = state.gradientDrag
+  local left, width = inside.gradientSpan(node)
+  local stop = drag.stops[drag.index]
+  stop.position = clamp((x - left) / width, 0, 1)
+  drag.off = #drag.stops > 2 and y > node.layout.y + node.layout.height + inside.GRADIENT.away
+  drag.moved = true
+  local kept = inside.gradientKept(drag)
+  inside.gradientGive(node, kept, true, false)
+
+  -- the stops stay in the order of their places, and the dragged one keeps its number in the drag
+  table.sort(drag.stops, function(a, b)
+    return a.position < b.position
+  end)
+
+  for index, other in ipairs(drag.stops) do
+    if other == stop then
+      drag.index = index
+    end
+  end
+
+  if not drag.off and node.selected ~= drag.index then
+    node.selected = drag.index
+    call(node.onSelect, drag.index)
+  end
+end
+
+-- takes a stop away from a gradient, as one edit, while two others stay
+function inside.gradientRemove(node, index)
+  local stops = inside.gradientStops(node.stops)
+
+  if #stops <= 2 or not stops[index] then
+    return false
+  end
+
+  table.remove(stops, index)
+  call(node.onSelect, nil)
+  inside.gradientGive(node, stops, false, true)
+  return true
+end
+
 -- Escape while a number or a slider is dragged ends the drag and puts the value back: onSubmit gets the value the press started from, so a
 -- panel that showed the drag's values shows the old one again; the release then gives nothing. Whether a drag was cancelled
 function inside.cancelDrag(panel, state)
-  local drag, sliding, curveDrag = state.numberDrag, state.sliding, state.curveDrag
+  local drag, sliding, curveDrag, gradientDrag = state.numberDrag, state.sliding, state.curveDrag, state.gradientDrag
   local dragged = drag and findById(state.root, drag.id)
   local slid = sliding and findById(state.root, sliding)
   local curve = curveDrag and findById(state.root, curveDrag.id)
-  state.curveDrag = nil
+  local ramp = gradientDrag and findById(state.root, gradientDrag.id)
+  state.curveDrag, state.gradientDrag = nil, nil
+
+  if ramp then
+    state.pressed = nil
+    inside.gradientGive(ramp, gradientDrag.start, false, true)
+    panel:redraw()
+    return true
+  end
 
   if curve then
     state.pressed = nil
@@ -5917,6 +6168,18 @@ local function handlePointerMove(panel, state, x, y, shift)
     return true
   end
 
+  -- a gradient's stop follows the pointer
+  if state.gradientDrag then
+    local node = findById(root, state.gradientDrag.id)
+
+    if node then
+      inside.gradientMove(state, node, board.into(node, x, y))
+      panel:redraw()
+    end
+
+    return true
+  end
+
   -- a curve's point follows the pointer
   if state.curveDrag then
     local node = findById(root, state.curveDrag.id)
@@ -6133,6 +6396,8 @@ local function handlePointerDown(panel, state, event, x, y)
   elseif node and node.type == "curve" then
     local curveX, curveY = board.into(node, x, y)
     inside.curvePress(state, node, curveX, curveY, state.pressClicks or 1)
+  elseif node and node.type == "gradient" then
+    inside.gradientPress(state, node, (board.into(node, x, y)))
   end
 
   if node or item then
@@ -6164,6 +6429,18 @@ local function handlePointerUp(panel, state, x, y)
   if curve and curveDrag.moved then
     inside.curveGive(curve, curveDrag.points, false, true)
   end
+  -- a gradient's drag gives the stops that it ends on, without the one dragged off the bar
+  local gradientDrag = state.gradientDrag
+  local ramp = gradientDrag and findById(state.root, gradientDrag.id)
+  state.gradientDrag = nil
+
+  if ramp and gradientDrag.moved then
+    inside.gradientGive(ramp, inside.gradientKept(gradientDrag), false, true)
+
+    if gradientDrag.off then
+      call(ramp.onSelect, nil)
+    end
+  end
   -- a press on one of several chosen items that did not drag chooses it alone
   local unmoved = state.itemDrag
   state.pressed, state.dragging, state.sliding, state.selecting, state.numberDrag, state.itemDrag = nil, nil, nil, nil, nil, nil
@@ -6192,7 +6469,7 @@ local function handlePointerUp(panel, state, x, y)
     state.cursorPosition = positionAt(dragged, state.typed, textStart(dragged, state), drag.x)
   end
 
-  if pressed and node and node.id == pressed.id and node.type == pressed.type and not TAKES_TYPING[node.type] and node.type ~= "slider" and node.type ~= "curve" then
+  if pressed and node and node.id == pressed.id and node.type == pressed.type and not TAKES_TYPING[node.type] and node.type ~= "slider" and node.type ~= "curve" and node.type ~= "gradient" then
     activate(panel, state, node, x, y, state.pressClicks)
 
     if state.pressModified then
@@ -7740,6 +8017,7 @@ local CALLBACKS = {
   section = { "onChange" },
   color = { "onChange" },
   curve = { "onChange", "onSubmit" },
+  gradient = { "onSelect", "onChange", "onSubmit" },
 }
 
 -- the callbacks that an element keeps only when its props have them as true, since they change how it behaves: a clicked column or row is
@@ -8337,6 +8615,16 @@ ecs.service.register({
         .. "@param props The curve's properties (ui.CurveProps); it needs an id, and min and max are 0 and 1 if missing\n"
         .. "@return The curve",
     fn = elements.curve,
+  },
+  gradient = {
+    sig = "value<ui.Element>(value<ui.GradientStop[]> stops, value<ui.GradientProps> props)",
+    doc = "A colour ramp: a bar of its stops' colours from 0 to 1, smooth between them or held with look = \"steps\", and a marker for each stop; a press on the bar "
+        .. "adds a stop, a press on a marker chooses it, which onSelect gets, and drags it, and a marker dragged off below or Delete takes it away while two stay; onChange "
+        .. "gets the stops at each change, with true second during a drag, and onSubmit those an edit ends on\n"
+        .. "@param stops Its stops, each { position = , color = \"#RRGGBBAA\" }; black to white with fewer than two\n"
+        .. "@param props The gradient's properties (ui.GradientProps); it needs an id, and selected is the chosen stop's number, from 1\n"
+        .. "@return The gradient",
+    fn = elements.gradient,
   },
   selector = {
     sig = "value<ui.Element>(int selected, value<ui.Text[]?> choices, value<ui.ChoiceProps?> props)",
