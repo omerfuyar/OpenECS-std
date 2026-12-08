@@ -153,7 +153,7 @@ struct UiProps
     f64 digits;                    // the most digits after the point that a number shows while it is not typed in, without zeros at the end; UI_ZERO for whole numbers
     UiFlag valid;                  // UI_FALSE marks a field's text as wrong, and keeps Return from giving it
     UiFlag alpha;                  // a colour element whose picker has an alpha bar, and gives "#RRGGBBAA"
-    UiFlag smooth;                 // a curve drawn smooth through its points, as a monotone cubic that never goes past them
+    UiFlag smooth;                 // the way between a curve's points that have no blend: smooth with UI_TRUE, else straight
     UiFlag fill;                   // an image as wide as its column's room or widest child, as tall as its shape gives
     UiFlag secret;                 // a field for a secret, such as a password, which shows a dot for each character and copies nothing
     UiFlag disabled;               // dimmed, and takes neither the pointer nor the keys, with its children; its tooltip still shows
@@ -968,11 +968,27 @@ static inline bool Ui_Number(const char *type, f64 *value, bool *dragging, const
     return Ui__Note(Ui_current->changed, props->id, *value != was);
 }
 
-/// @brief A point of a curve: x from 0 to 1, and y from the curve's min to its max.
+/// @brief The way from a curve's point to the next: UI_CURVE_DEFAULT is the curve's smooth prop's, smooth with UI_TRUE, else linear;
+/// UI_CURVE_STEPS holds the point's y until the next point's x.
+typedef enum UiCurveBlend
+{
+    UI_CURVE_DEFAULT,
+    UI_CURVE_SMOOTH,
+    UI_CURVE_LINEAR,
+    UI_CURVE_STEPS,
+} UiCurveBlend;
+
+[[maybe_unused]] static const char *const UI__CURVE_BLEND[] = {nullptr, "smooth", "linear", "steps"};
+
+/// @brief A point of a curve: x from 0 to 1, and y from the curve's min to its max, the way to the next point, and, when sloped, the slope of a
+/// smooth way at it, dy/dx with y in the curve's units, which is automatic when not sloped.
 typedef struct UiPoint
 {
     f64 x;
     f64 y;
+    UiCurveBlend blend;
+    bool sloped;
+    f64 slope;
 } UiPoint;
 
 /// @brief Reads a curve's points that ui gave, into points of a capacity; gives whether it read them, and reads none when they are more.
@@ -991,6 +1007,17 @@ static inline bool Ui__ReadPoints(const ECSValue *list, UiPoint *points, i32 *co
         const ECSValue *point = ECSValue_GetListItem(list, i);
         points[read].x = ECSValue_GetNumber(ECSValue_GetTableField(point, "x"), 0.0);
         points[read].y = ECSValue_GetNumber(ECSValue_GetTableField(point, "y"), 0.0);
+        const char *blend = ECSValue_GetString(ECSValue_GetTableField(point, "blend"), "");
+        points[read].blend = UI_CURVE_DEFAULT;
+
+        for (usz j = 1; j < UI__COUNT(UI__CURVE_BLEND); j++)
+        {
+            points[read].blend = strcmp(blend, UI__CURVE_BLEND[j]) == 0 ? (UiCurveBlend)j : points[read].blend;
+        }
+
+        const ECSValue *slope = ECSValue_GetTableField(point, "slope");
+        points[read].sloped = ECSValue_GetType(slope) == ECSValueType_Number || ECSValue_GetType(slope) == ECSValueType_Integer;
+        points[read].slope = ECSValue_GetNumber(slope, 0.0);
         read++;
     }
 
@@ -998,8 +1025,8 @@ static inline bool Ui__ReadPoints(const ECSValue *list, UiPoint *points, i32 *co
     return true;
 }
 
-/// @brief A curve through count points, from x 0 to 1 and y from min to max, in an array of a capacity, which a drag, a press on the empty part
-/// and a double click or Delete change: it writes the new points and their count, and nothing when they are more than the capacity. dragging, when it is not nullptr,
+/// @brief A curve through count points, from x 0 to 1 and y from min to max, in an array of a capacity, which a drag, a press on the empty part,
+/// a double click or Delete, a handle's drag and a point's menu change: it writes the new points and their count, and nothing when they are more than the capacity. dragging, when it is not nullptr,
 /// gets whether a drag gave the change, so a tool can show the dragged points and wait for the release.
 static inline bool Ui_Curve(UiPoint *points, i32 *count, i32 capacity, bool *dragging, const UiProps *props)
 {
@@ -1025,6 +1052,16 @@ static inline bool Ui_Curve(UiPoint *points, i32 *count, i32 capacity, bool *dra
             ECSValue_SetTable(point);
             Ui_SetNumber(point, "x", points[i].x);
             Ui_SetNumber(point, "y", points[i].y);
+
+            if (points[i].blend > UI_CURVE_DEFAULT && points[i].blend <= UI_CURVE_STEPS)
+            {
+                Ui_SetString(point, "blend", UI__CURVE_BLEND[points[i].blend]);
+            }
+
+            if (points[i].sloped)
+            {
+                Ui_SetNumber(point, "slope", points[i].slope);
+            }
         }
     }
 
