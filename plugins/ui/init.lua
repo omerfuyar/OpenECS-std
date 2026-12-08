@@ -82,9 +82,9 @@ local styles = {
   section = { padding = 8, gap = 6, background = "hover", stretch = true },
 }
 
--- how long, in seconds, the pointer rests on an element before its tooltip shows, and how long it stays at most, as the pointer may
--- rest on it until the user reads it
-local TOOLTIP_DELAY, TOOLTIP_TIME = 0.5, 5
+-- how long, in seconds, the pointer rests on an element before its tooltip shows; it stays until the pointer leaves the element, or a
+-- press or a key hides it
+local TOOLTIP_DELAY = 0.5
 
 -- the elements that take the pointer
 local INTERACTIVE = { button = true, toggle = true, selector = true, dropdown = true, slider = true, field = true, key = true, color = true, pin = true, curve = true, gradient = true }
@@ -1570,7 +1570,7 @@ end
 local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step digits smooth valid open up alpha secret disabled placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
+  .. "sort ascending vertical wrap label look min max step digits smooth columns rows valid open up alpha secret disabled placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
   .. "slot icon fold fill unit note "
   .. "anchor x y side shape wires grid minZoom maxZoom onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag "
   .. "onMove"):gmatch("%S+") do
@@ -2276,7 +2276,7 @@ function elements.slider(value, props)
 end
 
 -- a curve: points, each { x = , y = , blend = , slope = }, from x 0 at its left to 1 at its right, and y from min at its bottom to max at its
--- top, 0 and 1 if missing. A point's blend is the way to the next point, "smooth", "linear" or "steps"; without one, smooth makes it
+-- top, 0 and 1 if missing. Lines divide its field into columns equal parts across and rows up, 4 each if missing. A point's blend is the way to the next point, "smooth", "linear" or "steps"; without one, smooth makes it
 -- "smooth", else "linear". Its slope is the slope of a smooth way at it, automatic without one. A press on a point drags it, and on the empty
 -- part adds a point there and drags it; a double click on a point, or Delete after a press on it, takes it away. The chosen point shows a
 -- handle on its smooth sides, whose drag gives it a slope, and a right click on a point opens its menu. The first and the last points stay
@@ -2285,6 +2285,9 @@ function elements.curve(points, props)
   local node = element("curve", props)
   ecs.check(node.id, "A curve needs an id, which keeps its drag.")
   node.min, node.max = node.min or 0, node.max or 1
+  node.columns, node.rows = node.columns or 4, node.rows or 4
+  ecs.check(type(node.columns) == "number" and node.columns >= 1 and node.columns % 1 == 0, "A curve's columns is a whole number, 1 or more.")
+  ecs.check(type(node.rows) == "number" and node.rows >= 1 and node.rows % 1 == 0, "A curve's rows is a whole number, 1 or more.")
   node.points = inside.curvePoints(points, node)
   return node
 end
@@ -5718,15 +5721,19 @@ function inside.curveStroke()
   end
 end
 
--- the field, its quarters, the curve, its points, the one last pressed in the accent colour, and that point's handle
+-- the field, the lines that divide it into columns and rows, the curve, its points, the one last pressed in the accent colour, and that point's handle
 function inside.paintCurve(node, surface, state, hover)
   local box = node.layout
   local points = inside.curveShown(node, state)
   draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, "field")
 
-  for i = 1, 3 do
-    local x, y = inside.curvePlace(node, i / 4, node.min + i / 4 * (node.max - node.min))
+  for i = 1, node.columns - 1 do
+    local x = inside.curvePlace(node, i / node.columns, node.min)
     draw.fill(surface, x, box.y + 1, 1, box.height - 2, "frame")
+  end
+
+  for i = 1, node.rows - 1 do
+    local _, y = inside.curvePlace(node, 0, node.min + i / node.rows * (node.max - node.min))
     draw.fill(surface, box.x + 1, y, box.width - 2, 1, "frame")
   end
 
@@ -6325,12 +6332,8 @@ local function followTooltip(panel, state, x, y)
   if node then
     state.tooltip, state.tooltipChoice = node.id, choice
     state.tooltipTimer = ecs.timer.start(TOOLTIP_DELAY, false, function()
+      state.tooltipTimer = nil
       showTooltip(panel, state)
-
-      state.tooltipTimer = ecs.timer.start(TOOLTIP_TIME, false, function()
-        state.tooltipTimer = nil
-        hideTooltip(state)
-      end)
     end)
   end
 end
@@ -8368,7 +8371,7 @@ local TAKES = {
 local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step digits smooth valid alpha secret disabled placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
+  .. "sort ascending vertical wrap label look min max step digits smooth columns rows valid alpha secret disabled placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
   .. "slot icon fold fill unit note "
   .. "side shape grid minZoom maxZoom onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true

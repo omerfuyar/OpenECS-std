@@ -267,6 +267,8 @@
 ---@field min? number The y at its bottom; 0 if missing.
 ---@field max? number The y at its top; 1 if missing.
 ---@field smooth? boolean The blend of the points without one: smooth, a cubic that never goes past them without slopes of their own; straight if missing.
+---@field columns? integer How many equal parts its lines divide its field into across, from x 0 to 1: 7 puts a line at each of 8 even places; 4 if missing.
+---@field rows? integer How many equal parts its lines divide its field into up, from min to max; 4 if missing.
 ---@field onChange? fun(points: ui.CurvePoint[], dragging: boolean) Gets the points at each change, with dragging true while a drag gives them.
 ---@field onSubmit? fun(points: ui.CurvePoint[]) Gets the points that an edit ends on: a drag's release, a point taken away, a choice of a point's menu, or Escape during a drag, which gives those it started from.
 

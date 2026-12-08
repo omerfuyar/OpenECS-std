@@ -154,6 +154,8 @@ struct UiProps
     UiFlag valid;                  // UI_FALSE marks a field's text as wrong, and keeps Return from giving it
     UiFlag alpha;                  // a colour element whose picker has an alpha bar, and gives "#RRGGBBAA"
     UiFlag smooth;                 // the way between a curve's points that have no blend: smooth with UI_TRUE, else straight
+    i32 columns;                   // how many equal parts a curve's lines divide its field into across, 4 if 0
+    i32 rows;                      // how many equal parts a curve's lines divide its field into up, 4 if 0
     UiFlag fill;                   // an image as wide as its column's room or widest child, as tall as its shape gives
     UiFlag secret;                 // a field for a secret, such as a password, which shows a dot for each character and copies nothing
     UiFlag disabled;               // dimmed, and takes neither the pointer nor the keys, with its children; its tooltip still shows
@@ -443,7 +445,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         f64 number;
-    } numbers[] = {{"width", props->width}, {"height", props->height}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
+    } numbers[] = {{"width", props->width}, {"height", props->height}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"columns", props->columns}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
 
     for (usz i = 0; i < UI__COUNT(numbers); i++)
     {
