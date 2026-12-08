@@ -2275,10 +2275,12 @@ function elements.slider(value, props)
   return node
 end
 
--- a curve: points, each { x = , y = }, from x 0 at its left to 1 at its right, and y from min at its bottom to max at its top, 0 and 1 if
--- missing; smooth draws it smooth through its points, else straight between them. A press on a point drags it, and on the empty part adds a
--- point there and drags it; a double click on a point, or Delete after a press on it, takes it away. The first and the last points stay at x
--- 0 and 1. onChange gets the points at each change, with true second while a drag gives them, and onSubmit those that an edit ends on
+-- a curve: points, each { x = , y = , blend = , slope = }, from x 0 at its left to 1 at its right, and y from min at its bottom to max at its
+-- top, 0 and 1 if missing. A point's blend is the way to the next point, "smooth", "linear" or "steps"; without one, smooth makes it
+-- "smooth", else "linear". Its slope is the slope of a smooth way at it, automatic without one. A press on a point drags it, and on the empty
+-- part adds a point there and drags it; a double click on a point, or Delete after a press on it, takes it away. The chosen point shows a
+-- handle on its smooth sides, whose drag gives it a slope, and a right click on a point opens its menu. The first and the last points stay
+-- at x 0 and 1. onChange gets the points at each change, with true second while a drag gives them, and onSubmit those that an edit ends on
 function elements.curve(points, props)
   local node = element("curve", props)
   ecs.check(node.id, "A curve needs an id, which keeps its drag.")
@@ -5477,17 +5479,27 @@ local function slide(state, node, x)
   end
 end
 
--- a curve's height, when it has none of its own, the room around its points, and how near a press finds a point, in layout units
-inside.CURVE = { height = 80, inset = 5, reach = 7, steps = 64 }
+-- a curve's height, when it has none of its own, the room around its points, how near a press finds a point or a handle's end, how many
+-- samples across the box draw its smooth ways, and how long a handle is each side of its point, in layout units
+inside.CURVE = { height = 80, inset = 5, reach = 7, steps = 64, handle = 16 }
 
--- a curve's points, copied, each kept from min to max, in the order of their x from 0 to 1, with the first at 0 and the last at 1; a straight
--- line from min to max when there are fewer than two
+-- the ways from a curve's point to the next that a point keeps
+inside.CURVE_BLENDS = { smooth = true, linear = true, steps = true }
+
+-- a curve's points, copied, each kept from min to max, in the order of their x from 0 to 1, with the first at 0 and the last at 1, with
+-- their blend and slope when they are valid; a straight line from min to max when there are fewer than two
 function inside.curvePoints(points, node)
   local copied = {}
 
   for _, point in ipairs(type(points) == "table" and points or {}) do
     if type(point) == "table" and type(point.x) == "number" and type(point.y) == "number" then
-      copied[#copied + 1] = { x = clamp(point.x, 0, 1), y = clamp(point.y, node.min, node.max) }
+      local slope = point.slope
+      copied[#copied + 1] = {
+        x = clamp(point.x, 0, 1),
+        y = clamp(point.y, node.min, node.max),
+        blend = inside.CURVE_BLENDS[point.blend] and point.blend or nil,
+        slope = type(slope) == "number" and slope == slope and slope > -math.huge and slope < math.huge and slope or nil,
+      }
     end
   end
 
@@ -5502,8 +5514,34 @@ function inside.curvePoints(points, node)
   return copied
 end
 
--- a curve's y at an x: straight between its points, or with smooth a cubic through them that never goes past them, Fritsch and Carlson's
--- monotone cubic with the harmonic mean of the slopes beside each point, as a program that reads the curve computes it
+-- the way from a curve's point to the next: its blend, else "smooth" with smooth, else "linear"
+function inside.curveBlend(points, k, smooth)
+  return points[k].blend or (smooth and "smooth" or "linear")
+end
+
+-- the slope at a curve's point, dy/dx with y in the curve's units and x from 0 to 1: its own, else the harmonic mean of the slopes of the
+-- lines to its neighbours, 0 where they differ in sign, and the one line's at an end, whatever the ways' blends are
+function inside.curveSlope(points, k)
+  local count = #points
+
+  if type(points[k].slope) == "number" then
+    return points[k].slope
+  end
+
+  local before = k > 1 and (points[k].y - points[k - 1].y) / math.max(points[k].x - points[k - 1].x, 1e-9) or nil
+  local after = k < count and (points[k + 1].y - points[k].y) / math.max(points[k + 1].x - points[k].x, 1e-9) or nil
+
+  if not before or not after then
+    return before or after or 0
+  end
+
+  return before * after > 0 and 2 * before * after / (before + after) or 0
+end
+
+-- a curve's y at an x, by the blend of the point before it: steps holds that point's y until the next point's x, linear is straight to the
+-- next point, and smooth is a cubic Hermite between the two with the slope at each, which without slopes of their own is Fritsch and
+-- Carlson's monotone cubic that never goes past them; a point's own slope may take the curve past its points and past min and max. A
+-- program that reads the curve computes it so
 function inside.curveAt(points, x, smooth)
   local count = #points
 
@@ -5529,37 +5567,35 @@ function inside.curveAt(points, x, smooth)
   end
 
   local t = (x - a.x) / width
+  local blend = inside.curveBlend(points, i, smooth)
 
-  if not smooth then
+  if blend == "steps" then
+    return a.y
+  elseif blend == "linear" then
     return a.y + (b.y - a.y) * t
   end
 
-  -- the slope at a point: the harmonic mean of the slopes beside it, 0 where they differ in sign, and the one beside an end
-  local function slope(k)
-    local before = k > 1 and (points[k].y - points[k - 1].y) / math.max(points[k].x - points[k - 1].x, 1e-9) or nil
-    local after = k < count and (points[k + 1].y - points[k].y) / math.max(points[k + 1].x - points[k].x, 1e-9) or nil
-
-    if not before or not after then
-      return before or after or 0
-    end
-
-    return before * after > 0 and 2 * before * after / (before + after) or 0
-  end
-
   local t2, t3 = t * t, t * t * t
-  return (2 * t3 - 3 * t2 + 1) * a.y + (t3 - 2 * t2 + t) * width * slope(i) + (-2 * t3 + 3 * t2) * b.y + (t3 - t2) * width * slope(i + 1)
+  return (2 * t3 - 3 * t2 + 1) * a.y + (t3 - 2 * t2 + t) * width * inside.curveSlope(points, i) + (-2 * t3 + 3 * t2) * b.y
+    + (t3 - t2) * width * inside.curveSlope(points, i + 1)
 end
 
--- where a curve's point is in its box, and the point at a place in it
-function inside.curvePlace(node, point)
+-- where a place of a curve, x from 0 to 1 and y in its units, is in its box, and the place at a point of the box, kept in the curve unless
+-- free
+function inside.curvePlace(node, x, y)
   local box, inset = node.layout, inside.CURVE.inset
   local span = node.max - node.min
-  return box.x + inset + point.x * (box.width - 2 * inset), box.y + inset + (1 - (span > 0 and (point.y - node.min) / span or 0)) * (box.height - 2 * inset)
+  return box.x + inset + x * (box.width - 2 * inset), box.y + inset + (1 - (span > 0 and (y - node.min) / span or 0)) * (box.height - 2 * inset)
 end
 
-function inside.curvePoint(node, x, y)
+function inside.curvePoint(node, x, y, free)
   local box, inset = node.layout, inside.CURVE.inset
-  local across, up = clamp((x - box.x - inset) / math.max(box.width - 2 * inset, 1), 0, 1), clamp(1 - (y - box.y - inset) / math.max(box.height - 2 * inset, 1), 0, 1)
+  local across, up = (x - box.x - inset) / math.max(box.width - 2 * inset, 1), 1 - (y - box.y - inset) / math.max(box.height - 2 * inset, 1)
+
+  if not free then
+    across, up = clamp(across, 0, 1), clamp(up, 0, 1)
+  end
+
   return { x = across, y = node.min + up * (node.max - node.min) }
 end
 
@@ -5569,37 +5605,136 @@ function inside.curveShown(node, state)
   return drag and drag.id == node.id and drag.points or node.points
 end
 
--- the field, its quarters, the curve as a strip of triangles, as a board's wire, and its points, the one last pressed in the accent colour
+-- the handle of a curve's chosen point: the point's number and its place in the box, and the handle's ends, one on each side whose way is
+-- smooth, side -1 before it and 1 after it, along the tangent as the box shows it, CURVE.handle from the point; nil when no point is chosen
+function inside.curveHandles(node, state, points)
+  local chosen = state.curveChosen
+  local index = chosen and chosen.id == node.id and chosen.index or nil
+  local point = index and points[index]
+
+  if not point then
+    return nil
+  end
+
+  local box, inset = node.layout, inside.CURVE.inset
+  local span, slope, reach = node.max - node.min, inside.curveSlope(points, index), inside.CURVE.handle
+  local dx, dy = box.width - 2 * inset, -(box.height - 2 * inset) * (span > 0 and slope / span or 0)
+  local length = math.sqrt(dx * dx + dy * dy)
+  dx, dy = length > 0 and dx / length * reach or reach, length > 0 and dy / length * reach or 0
+  local x, y = inside.curvePlace(node, point.x, point.y)
+  local ends = {}
+
+  if index > 1 and inside.curveBlend(points, index - 1, node.smooth) == "smooth" then
+    ends[#ends + 1] = { side = -1, x = x - dx, y = y - dy }
+  end
+
+  if index < #points and inside.curveBlend(points, index, node.smooth) == "smooth" then
+    ends[#ends + 1] = { side = 1, x = x + dx, y = y + dy }
+  end
+
+  return index, x, y, ends
+end
+
+-- the curve's line in the box, as x and y after each other: a steps way flat to the next point's x and then straight up or down to it, a
+-- straight way one line, and a smooth way sampled, about CURVE.steps samples across the box
+function inside.curveLine(node, points)
+  local line = {}
+
+  local function add(x, y)
+    local placedX, placedY = inside.curvePlace(node, x, y)
+    line[#line + 1], line[#line + 2] = placedX, placedY
+  end
+
+  add(points[1].x, points[1].y)
+
+  for i = 1, #points - 1 do
+    local a, b = points[i], points[i + 1]
+    local blend = inside.curveBlend(points, i, node.smooth)
+
+    if blend == "steps" then
+      add(b.x, a.y)
+    elseif blend == "smooth" then
+      local samples = math.max(1, math.ceil((b.x - a.x) * inside.CURVE.steps))
+
+      for s = 1, samples - 1 do
+        local x = a.x + (b.x - a.x) * s / samples
+        add(x, inside.curveAt(points, x, node.smooth))
+      end
+    end
+
+    add(b.x, b.y)
+  end
+
+  return line
+end
+
+-- lines through places, as x and y after each other, half thick each side, each line with square ends so that corners close, as
+-- triangles
+function inside.strokes(surface, line, half, color)
+  local count = 0
+
+  for i = 1, #line - 3, 2 do
+    if line[i] ~= line[i + 2] or line[i + 1] ~= line[i + 3] then
+      count = count + 1
+    end
+  end
+
+  if count == 0 then
+    return
+  end
+
+  local corners, indices = ffi.new("float[?]", count * 8), ffi.new("uint32_t[?]", count * 6)
+  local made = 0
+
+  for i = 1, #line - 3, 2 do
+    local x1, y1, x2, y2 = line[i], line[i + 1], line[i + 2], line[i + 3]
+    local length = math.sqrt((x2 - x1) ^ 2 + (y2 - y1) ^ 2)
+
+    if length > 0 then
+      local ux, uy = (x2 - x1) / length * half, (y2 - y1) / length * half
+      x1, y1, x2, y2 = x1 - ux, y1 - uy, x2 + ux, y2 + uy
+      local at, first, place = made * 8, made * 4, made * 6
+      corners[at], corners[at + 1], corners[at + 2], corners[at + 3] = x1 - uy, y1 + ux, x1 + uy, y1 - ux
+      corners[at + 4], corners[at + 5], corners[at + 6], corners[at + 7] = x2 - uy, y2 + ux, x2 + uy, y2 - ux
+      indices[place], indices[place + 1], indices[place + 2] = first, first + 1, first + 2
+      indices[place + 3], indices[place + 4], indices[place + 5] = first + 1, first + 3, first + 2
+      made = made + 1
+    end
+  end
+
+  draw.triangles(surface, corners, indices, color)
+end
+
+-- what paintCurve clips to the box: the curve's line, which a point's own slope may take past min and max, and the chosen point's handle
+function inside.curveStroke()
+  local node, surface, state = inside.arguments()
+  local points = inside.curveShown(node, state)
+  inside.strokes(surface, inside.curveLine(node, points), 0.75, "accent")
+  local _, x, y, ends = inside.curveHandles(node, state, points)
+
+  for _, handle in ipairs(ends or {}) do
+    inside.strokes(surface, { x, y, handle.x, handle.y }, 0.5, "textDim")
+    draw.circle(surface, handle.x, handle.y, 2.5, 0, "text")
+  end
+end
+
+-- the field, its quarters, the curve, its points, the one last pressed in the accent colour, and that point's handle
 function inside.paintCurve(node, surface, state, hover)
   local box = node.layout
   local points = inside.curveShown(node, state)
   draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, "field")
 
   for i = 1, 3 do
-    local x, y = inside.curvePlace(node, { x = i / 4, y = node.min + i / 4 * (node.max - node.min) })
+    local x, y = inside.curvePlace(node, i / 4, node.min + i / 4 * (node.max - node.min))
     draw.fill(surface, x, box.y + 1, 1, box.height - 2, "frame")
     draw.fill(surface, box.x + 1, y, box.width - 2, 1, "frame")
   end
 
-  local steps = inside.CURVE.steps
-  local strip, indices = ffi.new("float[?]", (steps + 1) * 4), ffi.new("uint32_t[?]", steps * 6)
-
-  for i = 0, steps do
-    local x, y = inside.curvePlace(node, { x = i / steps, y = inside.curveAt(points, i / steps, node.smooth) })
-    strip[i * 4], strip[i * 4 + 1], strip[i * 4 + 2], strip[i * 4 + 3] = x, y - 0.75, x, y + 0.75
-
-    if i > 0 then
-      local first, place = (i - 1) * 2, (i - 1) * 6
-      indices[place], indices[place + 1], indices[place + 2] = first, first + 1, first + 2
-      indices[place + 3], indices[place + 4], indices[place + 5] = first + 1, first + 3, first + 2
-    end
-  end
-
-  draw.triangles(surface, strip, indices, "accent")
+  inside.clip(surface, box.x + 1, box.y + 1, box.width - 2, box.height - 2, inside.curveStroke, node, state)
   local chosen = state.curveChosen
 
   for index, point in ipairs(points) do
-    local x, y = inside.curvePlace(node, point)
+    local x, y = inside.curvePlace(node, point.x, point.y)
     local picked = chosen and chosen.id == node.id and chosen.index == index
     draw.circle(surface, x, y, 3.5, 0, picked and "accent" or "text")
   end
@@ -5616,13 +5751,12 @@ function inside.curveGive(node, points, dragging, ends)
   end
 end
 
--- a press on a curve: on a point it drags it, or with a double click takes it away; on the empty part it adds a point and drags it
-function inside.curvePress(state, node, x, y, clicks)
-  local points = inside.curvePoints(node.points, node)
+-- the point of a curve nearest to a place in its box, within CURVE.reach, or nil
+function inside.curveNearest(node, points, x, y)
   local nearest, distance = nil, inside.CURVE.reach
 
   for index, point in ipairs(points) do
-    local px, py = inside.curvePlace(node, point)
+    local px, py = inside.curvePlace(node, point.x, point.y)
     local away = math.sqrt((px - x) ^ 2 + (py - y) ^ 2)
 
     if away <= distance then
@@ -5630,12 +5764,30 @@ function inside.curvePress(state, node, x, y, clicks)
     end
   end
 
+  return nearest
+end
+
+-- a press on a curve: on an end of the chosen point's handle it drags the handle; on a point it drags it, or with a double click takes it
+-- away; on the empty part it adds a point, whose way to the next is the way it was added on, and drags it
+function inside.curvePress(state, node, x, y, clicks)
+  local points = inside.curvePoints(node.points, node)
+  local start = inside.curvePoints(node.points, node)
+
+  local chosen, _, _, ends = inside.curveHandles(node, state, points)
+
+  for _, handle in ipairs(ends or {}) do
+    if math.sqrt((handle.x - x) ^ 2 + (handle.y - y) ^ 2) <= inside.CURVE.reach then
+      state.curveDrag = { id = node.id, index = chosen, handle = handle.side, start = start, points = points, moved = false }
+      return
+    end
+  end
+
+  local nearest = inside.curveNearest(node, points, x, y)
+
   if nearest and clicks >= 2 then
     inside.curveRemove(state, node, nearest)
     return
   end
-
-  local start = inside.curvePoints(node.points, node)
 
   if not nearest then
     local added = inside.curvePoint(node, x, y)
@@ -5648,6 +5800,7 @@ function inside.curvePress(state, node, x, y, clicks)
       end
     end
 
+    added.blend = points[nearest - 1].blend
     table.insert(points, nearest, added)
     inside.curveGive(node, points, true, false)
   end
@@ -5656,10 +5809,27 @@ function inside.curvePress(state, node, x, y, clicks)
   state.curveChosen = { id = node.id, index = nearest }
 end
 
--- a drag of a curve's point: the first and the last stay at x 0 and 1, and the others between their neighbours
+-- a drag of a curve's point: the first and the last stay at x 0 and 1, and the others between their neighbours; a drag of a handle gives
+-- the point the slope from it to the pointer, either side of it, never steeper than a layout unit across gives
 function inside.curveMove(state, node, x, y)
   local drag = state.curveDrag
   local points, index = drag.points, drag.index
+  local point = points[index]
+
+  if drag.handle then
+    local to = inside.curvePoint(node, x, y, true)
+    local dx, dy = to.x - point.x, to.y - point.y
+    local least = 1 / math.max(node.layout.width - 2 * inside.CURVE.inset, 1)
+
+    if math.abs(dx) < least then
+      dx = (dx < 0 or (dx == 0 and drag.handle < 0)) and -least or least
+    end
+
+    point.slope, drag.moved = dy / dx, true
+    inside.curveGive(node, points, true, false)
+    return
+  end
+
   local moved = inside.curvePoint(node, x, y)
 
   if index == 1 or index == #points then
@@ -5668,7 +5838,7 @@ function inside.curveMove(state, node, x, y)
     moved.x = clamp(moved.x, points[index - 1].x + 0.001, points[index + 1].x - 0.001)
   end
 
-  points[index], drag.moved = moved, true
+  point.x, point.y, drag.moved = moved.x, moved.y, true
   inside.curveGive(node, points, true, false)
 end
 
@@ -5683,6 +5853,86 @@ function inside.curveRemove(state, node, index)
   table.remove(points, index)
   state.curveChosen = nil
   inside.curveGive(node, points, false, true)
+  return true
+end
+
+-- a right click on a curve's point chooses it, and opens ui's menu of it at the pointer: the way to the next point, but on the last point,
+-- its slope, automatic or flat, and Delete, but on the ends; each choice is one edit. A popup has no such menu. Whether it opened
+function inside.curveMenu(panel, state, x, y)
+  local node = not state.popup and find(state.root, x, y, function(node)
+    return node.type == "curve"
+  end)
+
+  if not node then
+    return false
+  end
+
+  local curveX, curveY = board.into(node, x, y)
+  local points = inside.curvePoints(node.points, node)
+  local index = inside.curveNearest(node, points, curveX, curveY)
+
+  if not index then
+    return false
+  end
+
+  local id, point = node.id, points[index]
+  state.curveChosen = { id = id, index = index }
+
+  -- an entry that changes the point, as one edit, of the curve that the show then holds, as a show makes its elements again
+  local function entry(label, checked, change)
+    return {
+      label = label,
+      checked = checked or nil,
+      onClick = function()
+        local curve = findById(state.root, id)
+        local changed = curve and curve.type == "curve" and inside.curvePoints(curve.points, curve)
+
+        if changed and changed[index] then
+          change(changed[index])
+          inside.curveGive(curve, changed, false, true)
+          panel:redraw()
+        end
+      end,
+    }
+  end
+
+  local entries = {}
+
+  if index < #points then
+    local blend = inside.curveBlend(points, index, node.smooth)
+
+    for _, way in ipairs({ { "Smooth", "smooth" }, { "Straight", "linear" }, { "Steps", "steps" } }) do
+      entries[#entries + 1] = entry(way[1], blend == way[2], function(changed)
+        changed.blend = way[2]
+      end)
+    end
+
+    entries[#entries + 1] = { line = true }
+  end
+
+  entries[#entries + 1] = entry("Auto slope", point.slope == nil, function(changed)
+    changed.slope = nil
+  end)
+  entries[#entries + 1] = entry("Flat", false, function(changed)
+    changed.slope = 0
+  end)
+
+  if index > 1 and index < #points then
+    entries[#entries + 1] = {
+      label = "Delete",
+      onClick = function()
+        local curve = findById(state.root, id)
+
+        if curve and curve.type == "curve" then
+          inside.curveRemove(state, curve, index)
+          panel:redraw()
+        end
+      end,
+    }
+  end
+
+  panel:openMenu(entries)
+  panel:redraw()
   return true
 end
 
@@ -6568,9 +6818,13 @@ local function handleMenuDown(panel, state, x, y)
   return item ~= nil
 end
 
--- a release of the right button gives the place to the innermost element under it with onMenu, such as to open a menu there; a list
--- gives its item under the place first, or nil beside its items
-local function handleMenuUp(state, x, y)
+-- a release of the right button on a curve's point opens ui's menu of the point; elsewhere it gives the place to the innermost element under
+-- it with onMenu, such as to open a menu there; a list gives its item under the place first, or nil beside its items
+local function handleMenuUp(panel, state, x, y)
+  if inside.curveMenu(panel, state, x, y) then
+    return true
+  end
+
   local node = find(state.root, x, y, function(node)
     return node.onMenu ~= nil or (isListItem(node) and node.list.onMenu ~= nil)
   end)
@@ -7295,7 +7549,7 @@ local function handleEvent(panel, event)
   elseif event.type == "pointerDown" and event.button == 3 then
     return handleMenuDown(panel, state, x, y)
   elseif event.type == "pointerUp" and event.button == 3 then
-    return handleMenuUp(state, x, y)
+    return handleMenuUp(panel, state, x, y)
   elseif event.type == "drop" or event.type == "dragOver" or event.type == "dragLeave" then
     return handleDrop(panel, state, x, y, event)
   elseif event.type == "pointerDown" and event.button == 2 then
@@ -8682,8 +8936,9 @@ ecs.service.register({
   curve = {
     sig = "value<ui.Element>(value<ui.CurvePoint[]> points, value<ui.CurveProps> props)",
     doc = "A curve through points from x 0 to 1, y from min to max, which a press on a point drags, a press on the empty part adds a point to, and a double click "
-        .. "or Delete takes a point from; onChange gets the points at each change, with true second during a drag, and onSubmit those an edit ends on\n"
-        .. "@param points Its points, each { x = , y = }; a straight line from min to max with fewer than two\n"
+        .. "or Delete takes a point from; the chosen point's handle sets its slope, and a right click on a point opens a menu of its blend, its slope and Delete; "
+        .. "onChange gets the points at each change, with true second during a drag, and onSubmit those an edit ends on\n"
+        .. "@param points Its points, each { x = , y = , blend = , slope = }; a straight line from min to max with fewer than two\n"
         .. "@param props The curve's properties (ui.CurveProps); it needs an id, and min and max are 0 and 1 if missing\n"
         .. "@return The curve",
     fn = elements.curve,

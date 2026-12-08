@@ -259,14 +259,16 @@
 ---@class ui.CurvePoint
 ---@field x number
 ---@field y number
+---@field blend? "smooth"|"linear"|"steps" The way to the next point: smooth, straight, or this point's y held until the next point's x; the curve's smooth makes it "smooth" if missing, else "linear".
+---@field slope? number The slope of a smooth way at the point, dy/dx with y in the curve's units and x from 0 to 1; automatic if missing.
 
 ---@class ui.CurveProps: ui.Props
 ---@field id string
 ---@field min? number The y at its bottom; 0 if missing.
 ---@field max? number The y at its top; 1 if missing.
----@field smooth? boolean Drawn smooth through its points, as a monotone cubic that never goes past them; straight between them if missing.
+---@field smooth? boolean The blend of the points without one: smooth, a cubic that never goes past them without slopes of their own; straight if missing.
 ---@field onChange? fun(points: ui.CurvePoint[], dragging: boolean) Gets the points at each change, with dragging true while a drag gives them.
----@field onSubmit? fun(points: ui.CurvePoint[]) Gets the points that an edit ends on: a drag's release, a point taken away, or Escape during a drag, which gives those it started from.
+---@field onSubmit? fun(points: ui.CurvePoint[]) Gets the points that an edit ends on: a drag's release, a point taken away, a choice of a point's menu, or Escape during a drag, which gives those it started from.
 
 ---A stop of a gradient: its place from 0 to 1, and its colour, "#RRGGBB" or "#RRGGBBAA".
 ---@class ui.GradientStop
