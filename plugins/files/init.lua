@@ -18,6 +18,12 @@ local panels = {} ---@type table<ecs.Panel, table>
 local handlers = {} ---@type files.Handlers
 local menu
 
+-- the marks that plugins give files and folders, each plugin's by the source it names (setMarks), and of them, the mark of each full path
+-- and the colour of a dot for each folder that holds a marked file (DESIGN 29)
+local marksBy = {} ---@type table<string, files.Marks>
+local marked = {} ---@type table<string, files.Mark>
+local dots = {} ---@type table<string, string>
+
 -- whether a file opens: a plugin opens its kind (DESIGN 10), or the tool's open does
 local function opens(path)
   return fs.kindOf(path)?.opens == true or handlers.open ~= nil
@@ -110,6 +116,12 @@ local function hasFolders(dir)
   return false
 end
 
+-- A folder's name in the tree with its mark after it: its own letter, or a dot when it holds a marked file, in the mark's colour (setMarks).
+local function markedLabel(path, name)
+  local mark = marked[folder .. path] or dots[folder .. path] and { letter = "•", color = dots[folder .. path] }
+  return mark and { name, { text = " " .. mark.letter, bold = true, color = mark.color } } or name
+end
+
 -- The tree's nodes for a folder: its folders, by name. A folder's children are made only when open names it; a folder without folders
 -- has none, so it shows no arrow.
 local function folderNodes(dir, open)
@@ -121,7 +133,7 @@ local function folderNodes(dir, open)
       if hasFolders(path) then
         children = open[path] and folderNodes(path, open) or {}
       end
-      list[#list + 1] = { id = path, label = entry.name, children = children }
+      list[#list + 1] = { id = path, label = markedLabel(path, entry.name), children = children }
     end
   end
   return list
@@ -145,6 +157,39 @@ end
 -- a folder's path that ends with a slash, or is empty for the top, from a node's id in the tree, which has no slash at its end
 local function dirOf(id)
   return id == "" and "" or id .. "/"
+end
+
+-- Takes the marks of a source, and works out every path's mark, the first source's by name where two mark one path, and the dot of each
+-- folder above a marked path, in the colour of the first such path by name; every files panel draws again (DESIGN 29).
+local function setMarks(source, marks)
+  ecs.check(type(source) == "string" and source ~= "", "files.setMarks takes a source's name.")
+  ecs.check(type(marks) == "table", "files.setMarks takes a table of marks by path.")
+  marksBy[source] = next(marks) and marks or nil
+  local sources, paths = {}, {}
+  for name in pairs(marksBy) do
+    sources[#sources + 1] = name
+  end
+  table.sort(sources)
+  marked, dots = {}, {}
+  for _, name in ipairs(sources) do
+    for path, mark in pairs(marksBy[name]) do
+      if type(path) == "string" and type(mark) == "table" and not marked[path] then
+        marked[path] = { letter = tostring(mark.letter or ""), color = mark.color or "accent" }
+        paths[#paths + 1] = path
+      end
+    end
+  end
+  table.sort(paths)
+  for _, path in ipairs(paths) do
+    local above = path:match("^(.*)/[^/]*$")
+    while above and above ~= "" and not dots[above] do
+      dots[above] = marked[path].color
+      above = above:match("^(.*)/[^/]*$")
+    end
+  end
+  for panel in pairs(panels) do
+    panel:redraw()
+  end
 end
 
 -- each panel's state is an object of Files, whose functions are methods
@@ -493,7 +538,7 @@ function Files:grid()
     end })
   end
   local tiles = {}
-  self.tiles, self.icons = {}, {}
+  self.tiles, self.icons, self.marks = {}, {}, {}
   local entries = {}
   if self.search then
     entries = found(dir:sub(1, -2), self.search, {})
@@ -508,6 +553,16 @@ function Files:grid()
     self.tiles[#self.tiles + 1] = id
     local picture, pictureName = icon(id, entry.children ~= nil)
     self.icons[id] = pictureName
+    -- a mark stands at the icon's top right, with as much room at its left, so the icon stays in the tile's middle (setMarks)
+    local mark = marked[folder .. id] or dots[folder .. id] and { letter = "•", color = dots[folder .. id] }
+    self.marks[id] = mark and mark.letter or nil
+    if mark then
+      picture = ui.row({ align = "start" }, {
+        ui.space({ width = 12, grow = 0 }),
+        picture,
+        ui.text({ { text = mark.letter, bold = true, color = mark.color } }, { width = 12 }),
+      })
+    end
     tiles[#tiles + 1] = ui.column({
       id = "tile:" .. id, width = TILE, padding = 4, gap = 4, align = "center", tooltip = id,
       background = self.selected == id and "selected" or nil, hoverBackground = "tab",
@@ -703,10 +758,11 @@ function Files:event(event)
   ui.event(self.panel, event)
 end
 
--- what a restored panel takes back, and the pictures of the grid's tiles by their paths and the message it shows, which a test reads
+-- what a restored panel takes back, and the pictures and marks of the grid's tiles by their paths and the message it shows, which a test
+-- reads
 function Files:saveState()
   return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, treeShown = self.treeShown,
-    treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = self.icons, message = self.message }
+    treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = self.icons, marks = self.marks, message = self.message }
 end
 
 function Files:destroy()
@@ -778,6 +834,12 @@ ecs.service.register({
       panel:acceptDrops(dropTypes())
     end
   end },
+  setMarks = {
+    sig = "void(string source, value<files.Marks> marks)",
+    doc = "Mark files with a letter in a colour, such as a change that version control sees, in place of the marks that the source gave before\n"
+      .. "@param source Who gives the marks, such as the plugin's name\n@param marks Each mark by its file's full path: a letter and a colour; an empty table takes the source's marks away",
+    fn = setMarks,
+  },
   selected = { sig = "string(handle<ecs.panel> panel)", doc = "The chosen file or folder in a files panel's grid\n@param panel The files panel\n@return Its path in the folder, or an empty text", fn = function(panel)
     return panels[panel] and panels[panel].selected or ""
   end },

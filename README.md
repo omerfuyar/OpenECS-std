@@ -29,9 +29,10 @@ The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS):
 - **launcher:** picks a preset or session when OpenECS starts without one.
 - **panels:** the panel list: every panel type of the tool, by plugin, to open one; and the spacer, `panels.spacer`, a plain panel that fills a place in the layout, such as a split's other side.
 - **plugins:** the plugin list: every plugin in the plugin folders, to enable or disable one while the tool runs.
-- **files:** a folder's files as a tree, to open, make, rename, move and delete them, which a tool tells how its files open.
+- **files:** a folder's files as a tree, to open, make, rename, move and delete them, which a tool tells how its files open, and which other plugins mark.
 - **viewer:** shows a file as what it is: an image, a sound or a text.
 - **console:** a log that plugins add lines to, whose lines that name a file open it in a code editor.
+- **git:** a folder's version control with the git program, as Unity Version Control shows it: its changes to tick and commit, pulls and pushes, history, branches and conflicts, and marks of the changes in the files panel.
 
 OpenECS ships all std plugins. This repository is a submodule of OpenECS, in its `std/` folder.
 
