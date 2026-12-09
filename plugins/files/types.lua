@@ -9,3 +9,11 @@
 ---@field rename? fun(from: string, to: string): boolean?, string? renames or moves a file in place of the panel
 ---@field deleteNote? fun(path: string): string? a text for the question before a file is deleted, such as the files that name it
 ---@field drops? table<string, fun(value: any, folder: string): boolean?, string?> other types of data that the panel takes, each dropped value with the folder that it lands in, a path in the folder that ends with a slash or is empty; a false result's text shows in the panel
+
+---A mark of a file or a folder in the files panel, which another plugin gives (files.setMarks), such as a change that version control sees.
+---@class files.Mark
+---@field letter string A short text, such as M, that shows before the file's name
+---@field color? ecs.Color Its colour, a theme's colour's name or a text such as "#RRGGBB"; the accent if missing
+
+---Marks by the full paths of the files and folders that they mark.
+---@alias files.Marks table<string, files.Mark>
