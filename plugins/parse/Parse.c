@@ -1,4 +1,4 @@
-// The parse standard plugin: reads JSON, TOML, INI, .env and CSV texts into values, which are Lua tables in Lua, and writes values back into them (DESIGN 17).
+// The parse standard plugin: reads JSON, TOML, INI, .env, CSV and XML texts into values, which are Lua tables in Lua, and writes values back into them (DESIGN 17).
 // yyjson reads and writes JSON, and tomlc17 reads TOML; both are compiled into this plugin (DESIGN 1). The other formats are read and written here.
 // A function that fails gives nothing and why, through ECS_Fail; the text that a write gives is kept until the plugin's next call.
 
@@ -69,6 +69,35 @@ static SHUResult ParseRegisterKind(ECSPlugin plugin, const char *const (*fields)
 
     ECSValue_Destroy(&kind);
     return result;
+}
+
+/// @brief Adds a text, a number or a boolean as a plain text, as INI, .env, CSV and XML write them.
+/// @return false if the value is none of them.
+static bool ParseAddPlain(char **text, const ECSValue *value)
+{
+    usz length = 0;
+
+    switch (ECSValue_GetType(value))
+    {
+    case ECSValueType_Bool:
+        ParseAddString(text, ECSValue_GetBool(value, false) ? "true" : "false");
+        return true;
+    case ECSValueType_Integer:
+        ParseAddFormat(text, "%" SDL_PRIs64, ECSValue_GetInteger(value, 0));
+        return true;
+    case ECSValueType_Number:
+        ParseAddNumber(text, ECSValue_GetNumber(value, 0.0));
+        return true;
+    case ECSValueType_String:
+    case ECSValueType_Buffer:
+    {
+        const char *string = ParseGetText(value, &length);
+        ParseAddText(text, string, length);
+        return true;
+    }
+    default:
+        return false;
+    }
 }
 
 #pragma endregion Source Only
@@ -238,6 +267,13 @@ const char *ParseGetText(const ECSValue *value, usz *retLength)
     }
 }
 
+char *ParseMakePlain(const ECSValue *value, bool *retPlain)
+{
+    char *text = nullptr;
+    *retPlain = ParseAddPlain(&text, value);
+    return text;
+}
+
 SHUResult ECSPlugin_Init(ECSPlugin plugin)
 {
     const ECSPluginDesc desc = {.Destroy = ParseFree};
@@ -245,7 +281,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     PARSE.plugin = plugin;
 
     const char *const kind[][2] = {{"name", "parse"}, {"label", "Data"}, {"icon", "fileData"}, {"view", "text"}};
-    const char *const extensions[] = {"csv", "toml", "ini", "env"};
+    const char *const extensions[] = {"csv", "toml", "ini", "env", "xml"};
     SHU_ReturnResult(ParseRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, SDL_arraysize(extensions)));
 
     // tomlc17 takes SDL's allocator, as the plugin's other libraries do (DESIGN 1.3)
@@ -315,6 +351,16 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param separator The character between fields; empty for a comma\n"
          "@param error Why the rows cannot be written, such as a table in a field; nothing if they can\n"
          "@return The text, each row ending with a line break, kept until the plugin's next write; nothing if the rows cannot be written"},
+        {"xml.read", (ECSFunction)ParseReadXml, "void(buffer text, out value<parse.XmlElement?> data, out string error)",
+         "Read an XML text into its element, a table of its name, its attributes and its children, which are elements and texts; blank texts are left out\n"
+         "@param text The XML text\n"
+         "@param data The element; nothing if the text cannot be read\n"
+         "@param error Why the text cannot be read, with its line and column; nothing if it can"},
+        {"xml.write", (ECSFunction)ParseWriteXml, "string(value<parse.XmlElement> data, out string error)",
+         "Write an element as an XML text, after the XML declaration, with attributes sorted by name; children that are all elements go on lines of their own\n"
+         "@param data The element: a table of its name, its attributes, each a text, a number or a boolean, and its children, each an element or a text\n"
+         "@param error Why the element cannot be written, such as a name that XML cannot hold; nothing if it can\n"
+         "@return The text, kept until the plugin's next write; nothing if the element cannot be written"},
     };
 
     for (usz i = 0; i < SDL_arraysize(functions); i++)

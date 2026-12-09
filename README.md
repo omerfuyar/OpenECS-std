@@ -14,7 +14,7 @@ The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS):
 - **fs:** reads, writes, moves, copies, removes and trashes files and folders, tells what a path is, and watches folders.
 - **gpu:** draws into GPU surfaces on the GPU, from Lua or C: shapes, lines, textures and text, with the functions draw has for pixels, and vertex buffers with a plugin's own shaders, which it compiles from GLSL.
 - **cglm:** [cglm](https://github.com/recp/cglm)'s vectors, matrices, quaternions, cameras and noise for 3D scenes and shaders: structs with methods and operators in Lua, such as `m1 * m2`, that C plugins pass too.
-- **parse:** reads and writes JSON, TOML, INI, .env and CSV texts as Lua tables: `parse.json.read(text)`, `parse.toml.write(data)` and so on.
+- **parse:** reads and writes JSON, TOML, INI, .env, CSV and XML texts as Lua tables: `parse.json.read(text)`, `parse.toml.write(data)` and so on.
 - **compress:** packs and unpacks gzip, zlib, deflate and zstd, and reads, writes and extracts zip archives: `compress.zstd.pack(data, level)`, `compress.zip.list(path)` and so on.
 - **process:** runs programs, with their input, output and errors as streams that never block the program, or a whole run that gives the output.
 - **gamepad:** game controllers: their buttons, sticks and triggers, read at any time or as events, rumble, and virtual gamepads for tests.
