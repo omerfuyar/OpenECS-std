@@ -620,6 +620,78 @@ static bool ProcessReveal(const char *path, const char **retError)
     return shown;
 }
 
+#if !defined(SDL_PLATFORM_WINDOWS) && !defined(SDL_PLATFORM_APPLE)
+/// @brief The files of the home trash of the freedesktop.org Trash specification, $XDG_DATA_HOME/Trash/files or ~/.local/share/Trash/files, as
+/// fs's trash keeps them; nullptr if neither is set. Free it with SDL_free.
+static char *ProcessHomeTrash(void)
+{
+    const char *data = SDL_getenv("XDG_DATA_HOME");
+    const char *home = SDL_getenv("HOME");
+    char *trash = nullptr;
+
+    if (data != nullptr && data[0] == '/')
+    {
+        return SDL_asprintf(&trash, "%s/Trash/files/", data) < 0 ? nullptr : trash;
+    }
+
+    return home == nullptr || SDL_asprintf(&trash, "%s/.local/share/Trash/files/", home) < 0 ? nullptr : trash;
+}
+#endif
+
+/// @brief Opens the system's trash in its file manager.
+static bool ProcessShowTrash(void)
+{
+#if defined(SDL_PLATFORM_WINDOWS)
+    // the Recycle Bin's shell folder; Explorer's exit code says nothing of what it showed, so it is not waited for
+    const char *arguments[] = {"explorer", "shell:RecycleBinFolder", nullptr};
+    SDL_Process *process = SDL_CreateProcess(arguments, false);
+    SDL_DestroyProcess(process);
+    return process != nullptr;
+#elif defined(SDL_PLATFORM_APPLE)
+    const char *home = SDL_getenv("HOME");
+    char *trash = nullptr;
+
+    if (home == nullptr || SDL_asprintf(&trash, "%s/.Trash", home) < 0)
+    {
+        return false;
+    }
+
+    const char *arguments[] = {"open", trash, nullptr};
+    bool opened = ProcessRunQuietly(arguments);
+    SDL_free(trash);
+    return opened;
+#else
+    // GIO's trash, trash:///, which the desktop's file manager shows with where each file came from; without GIO, the home trash's folder of files,
+    // made when it is not there yet, opened with the system's opener
+    const char *arguments[] = {"gio", "open", "trash:///", nullptr};
+
+    if (ProcessRunQuietly(arguments))
+    {
+        return true;
+    }
+
+    char *trash = ProcessHomeTrash();
+    char *url = trash != nullptr && SDL_CreateDirectory(trash) ? ProcessFileUrl(trash) : nullptr;
+    bool opened = url != nullptr && SDL_OpenURL(url);
+    SDL_free(url);
+    SDL_free(trash);
+    return opened;
+#endif
+}
+
+static bool ProcessOpenTrash(const char **retError)
+{
+    *retError = nullptr;
+    bool opened = ProcessShowTrash();
+
+    if (!opened)
+    {
+        *retError = ProcessFail("the file manager did not show the trash");
+    }
+
+    return opened;
+}
+
 #pragma endregion System
 
 static void ProcessFree(void *data)
@@ -696,6 +768,10 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Show a file or a folder chosen in the system's file manager\n"
          "@param path The path; a relative path starts at the executable's folder\n"
          "@param error Why it was not shown, as when the path is not there; nothing if it was\n"
+         "@return True if the file manager was asked to show it"},
+        {"openTrash", (ECSFunction)ProcessOpenTrash, "bool(out string error)",
+         "Show the system's trash in its file manager, where its user puts files back\n"
+         "@param error Why it was not shown, as when no file manager answers; nothing if it was\n"
          "@return True if the file manager was asked to show it"},
     };
 
