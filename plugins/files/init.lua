@@ -1,12 +1,14 @@
 -- The files panel: the files of one folder, apart from what starts with a dot, as a tree of its folders beside a grid of the chosen
 -- folder's folders and files. It makes folders and files, renames and moves them, and deletes them after asking. fs's kinds of file say
 -- what each file is: its picture, how it opens and which files New makes (DESIGN 10). The tool that uses it gives the folder, and says
--- with handlers what a click and a rename do besides (DESIGN 29).
+-- with handlers what a click and a rename do besides (DESIGN 29). Each change it makes is a record of history's, so Ctrl+Z takes it back
+-- (DESIGN 29, 34).
 
 local ecs = require("ecs")
 local ui = require("ui")
 local fs = require("fs")
 local process = require("process")
+local history = require("history")
 
 local STYLES = ui.styles()
 local STATE_VERSION = 2
@@ -17,6 +19,7 @@ local panels = {} ---@type table<ecs.Panel, table>
 
 local handlers = {} ---@type files.Handlers
 local menu
+local given = nil -- the history that the tool gives (setHistory), or nil for the tool's default one
 
 -- the marks that plugins give files and folders, each plugin's by the source it names (setMarks), and of them, the mark of each full path
 -- and the colour of a dot for each folder that holds a marked file (DESIGN 29)
@@ -192,6 +195,159 @@ local function setMarks(source, marks)
   end
 end
 
+-- A free full path for a file: its own, or with a number before its ending, "apple 2.png".
+local function freeFull(path)
+  local dir, name = path:match("^(.*/)([^/]*)$")
+  local base, ending = name:match("^(.+)(%.[^.]*)$")
+  base, ending = base or name, base and ending or ""
+  local n = 1
+  while fs.info(path) do
+    n += 1
+    path = ("%s%s %d%s"):format(dir, base, n, ending)
+  end
+  return path
+end
+
+-- A free path for a file of this name in a folder of the panel's.
+local function freePath(dir, name)
+  return freeFull(folder .. dir .. name):sub(#folder + 1)
+end
+
+-- History (DESIGN 29, 34): each change that a panel makes is a record of the history that the tool gives, or of the tool's default one, so
+-- Ctrl+Z takes it back. A delete keeps a copy of what it sends to the trash, and an undone New keeps what it made, in the tool's data folder
+-- while the tool runs, so an undo or a redo brings it back.
+
+-- the history that a change goes into: the tool's own for the files, or the tool's default one; nil when there is neither
+local function historyOf()
+  return given or history.getDefault()
+end
+
+local keeping = nil -- the folder of the copies, made when the first is kept
+local keptCount = 0 -- how many copies were kept, which names each one's folder
+
+-- A free path for a copy that the plugin keeps, of a file or a folder of this name, or nil when the tool has no data folder. The first one
+-- removes the copies that a run before left.
+local function keepPath(name)
+  if not keeping then
+    local data = ecs.path.data()
+    if not data then
+      return nil
+    end
+    keeping = data .. "files/kept/"
+    fs.remove(keeping)
+  end
+  keptCount += 1
+  return ("%s%d/%s"):format(keeping, keptCount, name)
+end
+
+-- the copies go when the plugin stops, as the records that bring them back go with it
+ecs.plugin.register({
+  destroy = function()
+    if keeping then
+      fs.remove(keeping)
+    end
+  end,
+})
+
+-- a step of a record that fails raises its why, so history reports it and clears the history, as its records may no longer match the files
+local function must(ok, why)
+  if not ok then
+    error(tostring(why), 0)
+  end
+end
+
+-- after an undo or a redo, the panels list the folder again
+local function changedByHistory()
+  listed = {}
+  ecs.event.emit("files.changed")
+end
+
+-- Records a change in the history, with the functions that take it back and make it again; nothing when there is no history.
+local function record(label, undo, redo)
+  local into = historyOf()
+  if into then
+    history.push(into, label, "", {}, function()
+      undo()
+      changedByHistory()
+    end, function()
+      redo()
+      changedByHistory()
+    end, nil)
+  end
+end
+
+-- Renames or moves a file of the folder, with the tool's rename when it gives one.
+local function moveIn(from, to)
+  if handlers.rename then
+    return handlers.rename(from, to)
+  end
+  return fs.move(folder .. from, folder .. to)
+end
+
+-- Records a rename or a move in the folder at: its undo moves it back, with the tool's rename while the folder shows, and the panels take
+-- their folders along.
+local function recordMove(at, from, to)
+  local function move(a, b)
+    if at == folder then
+      must(moveIn(a, b))
+    else
+      must(fs.move(at .. a, at .. b))
+    end
+    for _, state in pairs(panels) do
+      state:moved(a, b)
+    end
+  end
+  local fromDir, toDir = from:match("^(.*/)[^/]*$") or "", to:match("^(.*/)[^/]*$") or ""
+  local label = fromDir == toDir and ("Rename %s to %s"):format(from, to:match("[^/]*$"))
+    or ("Move %s into %s"):format(from, toDir == "" and "the top" or toDir:sub(1, -2))
+  record(label, function()
+    move(to, from)
+  end, function()
+    move(from, to)
+  end)
+end
+
+-- Records files and folders that were made, by their full paths: an undo moves each into a kept folder, and a redo moves it back.
+local function recordMade(label, made)
+  if not ecs.path.data() then
+    return
+  end
+  local kept = {}
+  record(label, function()
+    for i, path in ipairs(made) do
+      kept[i] = keepPath(path:match("[^/]*$"))
+      must(kept[i] ~= nil, "The tool has no data folder to keep " .. path .. " in.")
+      must(fs.move(path, kept[i]))
+    end
+  end, function()
+    for i, path in ipairs(made) do
+      must(fs.move(kept[i], path))
+    end
+  end)
+end
+
+-- Records a delete of a full path whose copy was kept: an undo copies it back, beside a file that took its name meanwhile under a free name,
+-- and a redo keeps a new copy and sends it to the trash again.
+local function recordDelete(label, path, copy)
+  record(label, function()
+    path = freeFull(path)
+    must(fs.copy(copy, path))
+  end, function()
+    must(fs.remove(copy))
+    must(fs.copy(path, copy))
+    must(fs.trash(path))
+  end)
+end
+
+-- The names in a folder of the panel's, which a New compares with those after it to tell what it made.
+local function namesIn(dir)
+  local names = {}
+  for _, entry in ipairs(fs.list(folder .. dir, "") or {}) do
+    names[entry.name] = true
+  end
+  return names
+end
+
 -- each panel's state is an object of Files, whose functions are methods
 local Files = {}
 Files.__index = Files
@@ -242,6 +398,9 @@ function Files:moved(from, to)
   if self.treeChosen and self.treeChosen ~= "" then
     self.treeChosen = along(self.treeChosen)
   end
+  if self.selected then
+    self.selected = along(self.selected)
+  end
   local open = {}
   for path in pairs(self.open) do
     open[along(path)] = true
@@ -249,34 +408,25 @@ function Files:moved(from, to)
   self.open = open
 end
 
-function Files:rename(to)
-  local from = self.selected
-  if not from or to == "" or to == from then
+-- Renames or moves a file or a folder of the folder, as Rename and a drag do, and records it (History).
+function Files:rename(from, to)
+  if to == "" or to == from then
     return
   end
   if fs.info(folder .. to) then
     return self:say(false, to .. " is there already.")
   end
-  if handlers.rename then
-    self:say(handlers.rename(from, to))
-  else
-    self:say(fs.move(folder .. from, folder .. to))
+  local ok, why = moveIn(from, to)
+  self:say(ok, why)
+  if not ok then
+    return
   end
-  self:moved(from, to)
+  for _, state in pairs(panels) do
+    state:moved(from, to)
+  end
   self.selected = to
+  recordMove(folder, from, to)
   ecs.event.emit("files.changed")
-end
-
--- A free path for a file of this name in a folder of the panel's: the name, or with a number before its ending, "apple 2.png".
-local function freePath(dir, name)
-  local base, ending = name:match("^(.+)(%.[^.]*)$")
-  base, ending = base or name, base and ending or ""
-  local path, n = dir .. name, 1
-  while fs.info(folder .. path) do
-    n += 1
-    path = ("%s%s %d%s"):format(dir, base, n, ending)
-  end
-  return path
 end
 
 -- Files dropped on a folder of the panel's, dir, which ends with a slash or is empty: a file of the folder moves there, with the
@@ -285,7 +435,7 @@ function Files:dropFiles(paths, dir)
   if type(paths) ~= "table" or folder == "" then
     return
   end
-  local changed = false
+  local changed, copied = false, {}
   for _, path in ipairs(paths) do
     -- full paths, so a path that leaves the folder through .. is not taken for one in it (OpenECS DESIGN 16)
     path = ecs.path.full(tostring(path))
@@ -295,16 +445,22 @@ function Files:dropFiles(paths, dir)
       local from = path:sub(#root + 1)
       local to = dir .. name
       if to ~= from and dir:sub(1, #from + 1) ~= from .. "/" then
-        self.selected = from
-        self:rename(to)
+        self:rename(from, to)
         changed = true
       end
     elseif name then
       local to = freePath(dir, name)
-      self:say(fs.copy(path, folder .. to))
-      self.selected = to
+      local ok, why = fs.copy(path, folder .. to)
+      self:say(ok, why)
+      if ok then
+        self.selected = to
+        copied[#copied + 1] = folder .. to
+      end
       changed = true
     end
+  end
+  if #copied > 0 then
+    recordMade(#copied == 1 and "Add " .. copied[1]:sub(#folder + 1) or ("Add %d files"):format(#copied), copied)
   end
   if changed then
     if dir ~= "" then
@@ -344,9 +500,9 @@ local function dropFolder(id)
   return id:match("^(.*/)[^/]*$") or ""
 end
 
-function Files:delete()
-  local path = self.selected
-  if not path then
+-- Deletes a file or a folder of the folder after asking: it goes to the system's trash, and a copy is kept for an undo (History).
+function Files:delete(path)
+  if not path or path == "" then
     return
   end
   local note = handlers.deleteNote and handlers.deleteNote(path)
@@ -355,12 +511,31 @@ function Files:delete()
   if answer ~= 1 then
     return
   end
-  local ok, why = fs.trash(folder .. path)
+  local full = folder .. path
+  local copy = historyOf() and keepPath(path:match("[^/]*$")) or nil
+  local copied, notKept = false, nil
+  if copy then
+    copied, notKept = fs.copy(full, copy)
+  end
+  local ok, why = fs.trash(full)
   self:say(ok, why)
   if not ok then
+    if copy and copied then
+      fs.remove(copy)
+    end
     return
   end
-  self.selected = nil
+  if copy and copied then
+    recordDelete("Delete " .. path, full, copy)
+  elseif copy then
+    self:say(false, "It is in the trash, and no undo brings it back: " .. tostring(notKept))
+  end
+  if self.selected == path then
+    self.selected = nil
+  end
+  if self.treeChosen == path then
+    self.treeChosen = nil
+  end
   ecs.event.emit("files.changed")
 end
 
@@ -371,19 +546,34 @@ function Files:finish(asking, name)
   end
   if asking.kind == "rename" then
     local to = name:find("/", 1, true) and name or ((asking.path:match("^(.*/)[^/]*$") or "") .. name)
-    self.selected = asking.path
-    return self:rename(to)
+    return self:rename(asking.path, to)
   end
   local path = asking.folder .. name
+  -- what the folder holds after it, and not before, is what New made: a kind's make may add an ending, and a name with folders makes them
+  local before = namesIn(asking.folder)
+  local ok, why
   if asking.kind == "folder" then
-    self:say(fs.makeFolder(folder .. path))
+    ok, why = fs.makeFolder(folder .. path)
   elseif asking.kind == "file" then
     if fs.info(folder .. path) then
       return self:say(false, path .. " is there already.")
     end
-    self:say(fs.write(folder .. path, ""))
+    ok, why = fs.write(folder .. path, "")
   else
-    self:say(fs.makeFile(asking.kind, path))
+    ok, why = fs.makeFile(asking.kind, path)
+  end
+  self:say(ok, why)
+  if ok then
+    local made = {}
+    for entry in pairs(namesIn(asking.folder)) do
+      if not before[entry] then
+        made[#made + 1] = folder .. asking.folder .. entry
+      end
+    end
+    table.sort(made)
+    if #made > 0 then
+      recordMade(asking.label .. " " .. name, made)
+    end
   end
   ecs.event.emit("files.changed")
 end
@@ -415,14 +605,17 @@ menu = function(state, id, into)
     entries[#entries + 1] = { line = true }
     entries[#entries + 1] = { label = "Open", enabled = isDir or opens(id), onClick = function() state:openEntry(id) end }
     entries[#entries + 1] = { label = "Show in file manager", onClick = function() state:reveal(id) end }
-    entries[#entries + 1] = { label = "Rename", onClick = function()
-      state:ask({ kind = "rename", path = id, label = "Rename", text = id:match("[^/]*$") })
-    end }
-    entries[#entries + 1] = { label = "Delete", onClick = function()
-      state.selected = id
-      state:delete()
-    end }
+    -- Rename and Delete run the functions that their keys run, on what the right click chose, so the menu shows the keys (keys below)
+    entries[#entries + 1] = { label = "Rename", run = "files.rename" }
+    entries[#entries + 1] = { label = "Delete", run = "files.delete" }
   end
+  entries[#entries + 1] = { line = true }
+  entries[#entries + 1] = { label = "Show trash", onClick = function()
+    local shown, err = process.openTrash()
+    if not shown then
+      state:say(false, "The trash did not open: " .. tostring(err))
+    end
+  end }
   state.panel:openMenu(entries)
 end
 
@@ -510,7 +703,11 @@ function Files:tree()
     onDrop = function(id, _, dataType, value)
       self:drop(dataType, value, id and dirOf(id) or "")
     end,
+    -- a right click on a folder chooses it, so its menu's Rename and Delete act on it
     onMenu = function(id)
+      if id and id ~= "" then
+        self.treeChosen = id
+      end
       menu(self, id ~= "" and id or nil, id and dirOf(id) or "")
     end,
   })
@@ -672,6 +869,10 @@ function Files.create(panel, saved, version)
     state.treeChosen = type(saved.treeChosen) == "string" and saved.treeChosen or nil
   end
   panels[panel] = state
+  -- Ctrl+Z in the panel acts on the tool's history for the files, when it gives one, and else on the tool's default one (History)
+  if given then
+    history.use(panel, given)
+  end
   -- files from another application, and those that a files panel drags, come as a list of paths; the tool's handlers add their types
   panel:acceptDrops(dropTypes())
   return state
@@ -683,6 +884,18 @@ function Files:within(id, event)
   local scale = self.scale or 1
   local x, y = event.x / scale, event.y / scale
   return rect ~= nil and x >= rect.x and y >= rect.y and x < rect.x + rect.width and y < rect.y + rect.height
+end
+
+-- What Delete and F2 act on, by its path in the folder: the file or folder chosen in the grid while the grid has the keys, or the folder
+-- chosen in the tree while the tree has them, or nil; never the folder itself, the tree's top.
+function Files:target()
+  local chosen = nil
+  if self.gridKeys then
+    chosen = self.selected
+  elseif self.treeKeys then
+    chosen = self.treeChosen or self.dir:sub(1, -2)
+  end
+  return chosen ~= "" and chosen or nil
 end
 
 -- the grid's keys: Left and Right choose the tile before or after the chosen one, Up and Down the one in the row above or below, and
@@ -720,8 +933,9 @@ local GRID_KEYS = { Left = true, Right = true, Up = true, Down = true, Return = 
 function Files:event(event)
   if event.type == "pointerDown" then
     self.pressed, self.pressX, self.pressY = nil, event.x, event.y
-    -- a press in the grid gives it the keys, and one elsewhere takes them back
+    -- a press in the grid gives it the keys, and one in the tree gives them to the tree, for Delete and F2 (target)
     self.gridKeys = self:within("grid", event)
+    self.treeKeys = self.treeShown and self:within("tree", event)
     -- a press on the divider starts a drag of the tree's width
     if event.button == 1 and self.treeShown and self:within("divider", event) then
       self.resizing = self.treeWidth
@@ -840,7 +1054,37 @@ ecs.service.register({
       .. "@param source Who gives the marks, such as the plugin's name\n@param marks Each mark by its file's full path: a letter and a colour; an empty table takes the source's marks away",
     fn = setMarks,
   },
+  setHistory = {
+    sig = "void(handle<history.history>? history)",
+    doc = "Record the files panels' changes in a history, which their Ctrl+Z acts on\n@param history The history; nothing records them in the tool's default history",
+    fn = function(h)
+      given = h
+      for panel in pairs(panels) do
+        history.use(panel, h)
+      end
+    end,
+  },
+  rename = { sig = "void(handle<ecs.panel> panel)", doc = "Rename the chosen file or folder of a files panel: a field asks for its new name\n@param panel The files panel, as its keys pass the focused panel", fn = function(panel)
+    local state = panels[panel]
+    local path = state and state:target()
+    if path then
+      state:ask({ kind = "rename", path = path, label = "Rename", text = path:match("[^/]*$") })
+    end
+  end },
+  delete = { sig = "void(handle<ecs.panel> panel)", doc = "Delete the chosen file or folder of a files panel, after asking: it goes to the system's trash\n@param panel The files panel, as its keys pass the focused panel", fn = function(panel)
+    local state = panels[panel]
+    local path = state and state:target()
+    if path then
+      state:delete(path)
+      panel:redraw()
+    end
+  end },
   selected = { sig = "string(handle<ecs.panel> panel)", doc = "The chosen file or folder in a files panel's grid\n@param panel The files panel\n@return Its path in the folder, or an empty text", fn = function(panel)
     return panels[panel] and panels[panel].selected or ""
   end },
 })
+
+-- the keys of every file browser, while a files panel has the focus; they act on what the grid or the tree chose (target). A field that has
+-- the keys takes them, as typing skips the bindings (OpenECS DESIGN 7.8)
+ecs.key.bind("files.tree", "Delete", "files.delete")
+ecs.key.bind("files.tree", "F2", "files.rename")
