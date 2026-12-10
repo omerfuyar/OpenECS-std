@@ -473,6 +473,13 @@ ecs.service.register({
         .. "@param history The tool's default history, or nothing to take it away",
     fn = services.useDefault,
   },
+  getDefault = {
+    sig = "handle<history.history>()",
+    doc = "Give the tool's default history, which undo and redo act on in a panel without one of its own\n@return The history that useDefault made the default; nothing when there is none",
+    fn = function()
+      return default and default.handle or nil
+    end,
+  },
   push = {
     sig = "void(" .. HISTORY .. ", string label, string merge, value<string[]> tags, keep fn<void(value data)> undo, keep fn<void(value data)> redo, value data)",
     doc = "Record a change that the plugin has made\n@param history The history\n@param label What the change was, as the History panel shows it\n"
