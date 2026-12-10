@@ -97,7 +97,8 @@ static struct
     SDL_GPUFence *uploaded;        // signalled once the last upload between frames is done, or nullptr
     SDL_GPUTransferBuffer *pixels; // the one transfer buffer that textures' updates go through, or nullptr before the first
     Uint32 pixelsSize;             // its size in bytes
-    SDL_GPUSampler *sampler;
+    SDL_GPUSampler *linear;        // samples a texture of the filter "linear", which pipelines draw
+    SDL_GPUSampler *nearest;       // samples a texture of the filter "nearest"
     struct
     {
         i32 width;
@@ -175,9 +176,14 @@ static void GpuFree(void *data)
         }
     }
 
-    if (GPU.sampler != nullptr)
+    if (GPU.linear != nullptr)
     {
-        SDL_ReleaseGPUSampler(GPU.device, GPU.sampler);
+        SDL_ReleaseGPUSampler(GPU.device, GPU.linear);
+    }
+
+    if (GPU.nearest != nullptr)
+    {
+        SDL_ReleaseGPUSampler(GPU.device, GPU.nearest);
     }
 
     if (GPU.uploaded != nullptr)
@@ -903,6 +909,26 @@ static void GpuTextureSize(void *textureHandle, i32 *retWidth, i32 *retHeight)
 
     *retWidth = texture->w;
     *retHeight = texture->h;
+}
+
+static void GpuSetTextureFilter(void *texture, const char *filter)
+{
+    bool nearest = SDL_strcmp(filter, "nearest") == 0;
+
+    if (!ECS_Check(GPU.plugin, nearest || SDL_strcmp(filter, "linear") == 0, "A texture's filter is \"linear\" or \"nearest\", not \"%s\".", filter))
+    {
+        return;
+    }
+
+    // the renderer's images and pipelines' samplers both follow the texture's scale mode (DESIGN 15)
+    SDL_SetTextureScaleMode(texture, nearest ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+}
+
+static const char *GpuTextureFilter(void *texture)
+{
+    SDL_ScaleMode mode = SDL_SCALEMODE_LINEAR;
+    SDL_GetTextureScaleMode(texture, &mode);
+    return mode == SDL_SCALEMODE_NEAREST ? "nearest" : "linear";
 }
 
 static void GpuFreeTexture(void *texture)
@@ -2042,12 +2068,14 @@ static void GpuDraw(ECSSurface *surface, void *pipelineHandle, const ECSValue *d
         SDL_PushGPUFragmentUniformData(frame->commands, 0, fragmentUniforms.data, (Uint32)fragmentUniforms.size);
     }
 
-    // a texture is the fragment shader's first sampler
+    // a texture is the fragment shader's first sampler, sampled by its filter
     if (texture != nullptr)
     {
+        SDL_ScaleMode mode = SDL_SCALEMODE_LINEAR;
+        SDL_GetTextureScaleMode(texture, &mode);
         const SDL_GPUTextureSamplerBinding binding = {
             .texture = SDL_GetPointerProperty(SDL_GetTextureProperties(texture), SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, nullptr),
-            .sampler = GPU.sampler,
+            .sampler = mode == SDL_SCALEMODE_NEAREST ? GPU.nearest : GPU.linear,
         };
         SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
     }
@@ -2081,12 +2109,12 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         ECS_LogWarn(plugin, "Cannot make a renderer on the GPU device: %s", SDL_GetError());
     }
 
-    // pipelines draw on the same device; a texture is sampled linearly, and its edges are clamped
+    // pipelines draw on the same device; a texture is sampled by its filter, linearly or by the nearest pixel, and its edges are clamped
     if (GPU.renderer != nullptr)
     {
         SDL_SetRenderDrawBlendMode(GPU.renderer, SDL_BLENDMODE_BLEND);
         GPU.device = device;
-        const SDL_GPUSamplerCreateInfo sampler = {
+        SDL_GPUSamplerCreateInfo sampler = {
             .min_filter = SDL_GPU_FILTER_LINEAR,
             .mag_filter = SDL_GPU_FILTER_LINEAR,
             .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,
@@ -2094,7 +2122,11 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
             .address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
             .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
         };
-        GPU.sampler = SDL_CreateGPUSampler(device, &sampler);
+        GPU.linear = SDL_CreateGPUSampler(device, &sampler);
+        sampler.min_filter = SDL_GPU_FILTER_NEAREST;
+        sampler.mag_filter = SDL_GPU_FILTER_NEAREST;
+        sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+        GPU.nearest = SDL_CreateGPUSampler(device, &sampler);
 
         // text keeps its glyphs in textures on the same device
         GPU.ttfStarted = TTF_Init();
@@ -2225,6 +2257,14 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param texture The texture\n"
          "@param width Set to the texture's width in pixels\n"
          "@param height Set to the texture's height in pixels"},
+        {"setTextureFilter", (ECSFunction)GpuSetTextureFilter, "void(handle<gpu.texture> texture, string filter)",
+         "Choose how a texture is sampled when it is drawn larger or smaller than its pixels, by images and pipelines alike: \"linear\" blends the nearest pixels, smooth, and \"nearest\" takes the nearest one, sharp, as pixel art wants; a texture is \"linear\" when made\n"
+         "@param texture The texture\n"
+         "@param filter \"linear\" or \"nearest\""},
+        {"textureFilter", (ECSFunction)GpuTextureFilter, "string(handle<gpu.texture> texture)",
+         "Give how a texture is sampled\n"
+         "@param texture The texture\n"
+         "@return \"linear\" or \"nearest\""},
         {"freeTexture", (ECSFunction)GpuFreeTexture, "void(handle<gpu.texture> texture)",
          "Free a texture now, instead of when no one uses its handle\n"
          "@param texture The texture, which is not used again after this"},
@@ -2322,6 +2362,8 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"buffer", "free", "freeBuffer"},
         {"texture", "update", "updateTexture"},
         {"texture", "size", "textureSize"},
+        {"texture", "setFilter", "setTextureFilter"},
+        {"texture", "filter", "textureFilter"},
         {"texture", "free", "freeTexture"},
     };
 

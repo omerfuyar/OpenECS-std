@@ -1,5 +1,5 @@
 // The syntax standard plugin: syntax highlighting with tree-sitter, for code editors and viewers (DESIGN 27).
-// tree-sitter and its grammars of C, Lua and JSON are compiled into the plugin (DESIGN 1); the grammars' highlight queries are in its queries/ folder.
+// tree-sitter and its grammars of C, Lua, JSON and GLSL are compiled into the plugin (DESIGN 1); the grammars' highlight queries are in its queries/ folder.
 
 #include "OpenECS.h"
 
@@ -12,6 +12,7 @@
 const TSLanguage *tree_sitter_c(void);
 const TSLanguage *tree_sitter_lua(void);
 const TSLanguage *tree_sitter_json(void);
+const TSLanguage *tree_sitter_glsl(void);
 
 /// @brief A language: its grammar, the file names it takes, and its highlight query, read the first time it is used.
 typedef struct SyntaxLanguage
@@ -37,6 +38,7 @@ static SyntaxLanguage SYNTAX_LANGUAGES[] = {
     {"c", "C source", "fileCode", {".c", ".h", nullptr}, tree_sitter_c, nullptr, false},
     {"lua", "Lua source", "fileCode", {".lua", nullptr}, tree_sitter_lua, nullptr, false},
     {"json", "JSON", "fileData", {".json", nullptr}, tree_sitter_json, nullptr, false},
+    {"glsl", "GLSL source", "fileCode", {".glsl", ".vert", ".frag", nullptr}, tree_sitter_glsl, nullptr, false},
 };
 
 static const SyntaxKind SYNTAX_KINDS[] = {
@@ -396,7 +398,7 @@ static u8 *SyntaxKinds(SyntaxLanguage *language, const char *text, usz length, c
 static SyntaxLanguage *SyntaxCheckLanguage(const char *name, const char **retError)
 {
     SyntaxLanguage *language = SyntaxFindLanguage(name);
-    *retError = language == nullptr ? "the language is not one of c, lua and json" : nullptr;
+    *retError = language == nullptr ? "the language is not one of c, lua, json and glsl" : nullptr;
     return language;
 }
 
@@ -671,20 +673,20 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     } functions[] = {
         {"languages", (ECSFunction)SyntaxLanguages, "void(out value<string[]> names)",
          "Give the languages it highlights\n"
-         "@param names Their names: c, lua and json"},
+         "@param names Their names: c, lua, json and glsl"},
         {"languageOf", (ECSFunction)SyntaxLanguageOf, "string(string path)",
          "Give the language of a file, by its extension\n"
          "@param path The file's path or name, such as \"main.c\"\n"
          "@return The language's name; nothing for a file of no language it knows"},
         {"highlight", (ECSFunction)SyntaxHighlight, "void(string language, buffer text, out value<syntax.Range[]?> ranges, out string error)",
          "Give the highlighted ranges of a text: keywords, strings, comments, numbers, functions, types, constants and punctuation\n"
-         "@param language c, lua or json\n"
+         "@param language c, lua, json or glsl\n"
          "@param text The text, in UTF-8\n"
          "@param ranges The ranges, in order, each with its first and last byte from 1 and its kind; text of no kind has none\n"
          "@param error Why it cannot highlight, such as a language it does not know; nothing if it highlighted"},
         {"spans", (ECSFunction)SyntaxSpans, "void(string language, buffer text, out value<ui.Span[][]?> lines, out string error)",
          "Give a text's lines as spans of ui's, each in the colour of its kind, for ui.text in the mono font\n"
-         "@param language c, lua or json\n"
+         "@param language c, lua, json or glsl\n"
          "@param text The text, in UTF-8\n"
          "@param lines A list of spans for each line of the text\n"
          "@param error Why it cannot highlight; nothing if it highlighted"},
