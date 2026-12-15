@@ -1,6 +1,6 @@
 # Notes
 
-Notes for agents and the owner that belong in no other document: why the tools are set up as they are. OpenECS's `.claude/notes.md` holds the notes that all the repositories share, and OpenECS's `.claude/skills/` the procedures; agents work in OpenECS's `std/` folder, where they apply.
+Notes for agents and the owner that belong in no other document: why the tools are set up as they are. OpenECS's `.agents/notes.md` holds the notes that all the repositories share, its section Agents among them, and OpenECS's `.agents/skills/` the procedures; agents work in OpenECS's `std/` folder, where they apply.
 
 ## Tools
 
