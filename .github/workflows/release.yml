@@ -26,6 +26,7 @@ jobs:
             runner: windows-2025
             install: pwsh -File .github/scripts/install-windows.ps1
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     # Git Bash on Windows
     defaults:
       run:
@@ -65,6 +66,7 @@ jobs:
   source:
     name: Source
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -89,6 +91,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, source]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
