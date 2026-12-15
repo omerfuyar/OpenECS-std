@@ -137,6 +137,7 @@ static struct
     FsKind **kinds;                 // stb_ds array: the registered kinds of file
     FsGiven **extensions;           // stb_ds array: what plugins give other plugins' kinds, also before the kind is registered
     ECSSubscription pluginsChanged; // takes away what a plugin that stopped gave
+    SDL_AtomicInt writes;           // counts the files that fs.write writes, so each temporary file has a name of its own, also between threads
 } FILESYSTEM = {.inotify = -1};
 
 /// @brief The separator that a folder's path needs at its end: none if it has one, or /.
@@ -775,7 +776,69 @@ static void FsReadPart(const char *path, i64 from, i64 size, ECSValue *retData, 
     }
 }
 
-/// @brief Writes a file whole: into a hidden file beside it, which then takes its name, so a write that fails leaves the old file as it was.
+/// @brief Makes a new file, which must not exist yet, with the bytes of data, and waits until the system has them on the disk, so a crash after the write
+/// cannot leave it empty or half written (DESIGN 10).
+static bool FsSaveNew(const char *path, SHUSlice data)
+{
+    const u8 *bytes = data.data;
+    usz done = 0;
+#ifdef _WIN32
+    WCHAR *wide = FsWide(path);
+    HANDLE file = wide == nullptr ? INVALID_HANDLE_VALUE : CreateFileW(wide, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    SDL_free(wide);
+
+    if (file == INVALID_HANDLE_VALUE)
+    {
+        return SDL_SetError("%s cannot be made (error %lu)", path, GetLastError());
+    }
+
+    bool written = true;
+
+    while (written && done < data.size)
+    {
+        DWORD wrote = 0;
+        written = WriteFile(file, bytes + done, (DWORD)SDL_min(data.size - done, (usz)1 << 30), &wrote, nullptr) && wrote > 0;
+        done += wrote;
+    }
+
+    written = written && FlushFileBuffers(file);
+
+    if (!written)
+    {
+        SDL_SetError("%s cannot be written (error %lu)", path, GetLastError());
+    }
+
+    return CloseHandle(file) && written;
+#else
+    int file = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+
+    if (file < 0)
+    {
+        return SDL_SetError("%s cannot be made: %s", path, strerror(errno));
+    }
+
+    bool written = true;
+
+    while (written && done < data.size)
+    {
+        ssize_t wrote = write(file, bytes + done, data.size - done);
+        written = wrote > 0 || (wrote < 0 && errno == EINTR);
+        done += wrote > 0 ? (usz)wrote : 0;
+    }
+
+    written = written && fsync(file) == 0;
+
+    if (!written)
+    {
+        SDL_SetError("%s cannot be written: %s", path, strerror(errno));
+    }
+
+    return close(file) == 0 && written;
+#endif
+}
+
+/// @brief Writes a file whole: into a hidden file beside it, with a name that no other write has, which then takes its name, so a write that fails, or a
+/// program that stops while it writes, leaves the old file as it was, and two writes of one file at once never mix (DESIGN 10).
 static bool FsWriteFull(const char *fullPath, SHUSlice data)
 {
     if (!FsMakeParent(fullPath))
@@ -786,21 +849,43 @@ static bool FsWriteFull(const char *fullPath, SHUSlice data)
     const char *slash = SDL_strrchr(fullPath, '/');
     int folderLength = slash == nullptr ? 0 : (int)(slash - fullPath + 1);
     char *temporary = nullptr;
+#ifdef _WIN32
+    unsigned long process = GetCurrentProcessId();
+#else
+    unsigned long process = (unsigned long)getpid();
+#endif
 
-    if (SDL_asprintf(&temporary, "%.*s.%s.new", folderLength, fullPath, fullPath + folderLength) < 0)
+    if (SDL_asprintf(&temporary, "%.*s.%s.%lu-%d.new", folderLength, fullPath, fullPath + folderLength, process, SDL_AddAtomicInt(&FILESYSTEM.writes, 1)) < 0)
     {
         return SDL_SetError("out of memory");
     }
 
-    bool written = SDL_SaveFile(temporary, data.data, data.size) && SDL_RenamePath(temporary, fullPath);
+    bool written = FsSaveNew(temporary, data) && SDL_RenamePath(temporary, fullPath);
 
     if (!written)
     {
         char *why = SDL_strdup(SDL_GetError());
         (void)SDL_RemovePath(temporary);
+
         SDL_SetError("%s", why != nullptr ? why : "out of memory");
         SDL_free(why);
     }
+#ifndef _WIN32
+    // the folder's entry of the new name goes to the disk too, so a crash after the rename keeps it
+    else
+    {
+        char *folder = folderLength > 0 ? SDL_strndup(fullPath, (usz)folderLength) : nullptr;
+        int handle = folder == nullptr ? -1 : open(folder, O_RDONLY | O_CLOEXEC);
+
+        if (handle >= 0)
+        {
+            (void)fsync(handle);
+            (void)close(handle);
+        }
+
+        SDL_free(folder);
+    }
+#endif
 
     SDL_free(temporary);
     return written;
