@@ -299,9 +299,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/luals"
           curl -fsSL --retry 3 --retry-all-errors "https://github.com/LuaLS/lua-language-server/releases/download/$LUALS_VERSION/lua-language-server-$LUALS_VERSION-linux-x64.tar.gz" | tar -xz -C "$RUNNER_TEMP/luals"
 
-      # the check reads OpenECS's ecs.lua as a library, so it finds code that misuses the ecs module
+      # the check reads OpenECS's ecs.lua as a library, as .github/luarc.json names it, so it finds code that misuses the ecs module; check.sh reads the same file
       - name: Check the Lua files
         run: |
-          echo '{ "runtime.version": "LuaJIT", "runtime.enableLuaJITExtensions": true, "workspace.library": ["../include"] }' > std/.luarc.json
-          "$RUNNER_TEMP/luals/bin/lua-language-server" --check="$GITHUB_WORKSPACE/std" --checklevel=Warning --logpath="$RUNNER_TEMP/luals-log" | tee luals.log
+          "$RUNNER_TEMP/luals/bin/lua-language-server" --check="$GITHUB_WORKSPACE/std" --checklevel=Warning --configpath="$GITHUB_WORKSPACE/std/.github/luarc.json" --logpath="$RUNNER_TEMP/luals-log" | tee luals.log
           grep -q "no problems found" luals.log
