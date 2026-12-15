@@ -536,6 +536,17 @@ static long WebTimeout(void)
     return (long)(SDL_max(timeout, 0.0) * 1000.0);
 }
 
+/// @brief Sets a request's limits from web.timeout: how long it may take to connect, and how long its bytes may stop coming, so a large
+/// download on a slow line goes on for as long as bytes come, and one that stalls fails; 0 sets neither.
+static bool WebSetTimeouts(CURL *easy)
+{
+    long timeout = WebTimeout();
+    // curl counts the stall in whole seconds, under one byte a second
+    long stall = (timeout + 999) / 1000;
+    return curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, timeout) == CURLE_OK && curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, stall > 0 ? 1L : 0L) == CURLE_OK &&
+           curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, stall) == CURLE_OK;
+}
+
 /// @brief Makes a request or a WebSocket connection to a URL, with headers, a list of texts, and what every one of them sets: where its answer goes,
 /// its error, its user agent and the trusted certificates. The caller sets the rest, and queues it.
 /// @return The request, or nullptr if it cannot be made, with why in retError.
@@ -657,7 +668,7 @@ static void *WebNewRequest(const char *method, const char *url, const ECSValue *
     CURL *easy = request->easy;
     bool configured = curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L) == CURLE_OK && curl_easy_setopt(easy, CURLOPT_MAXREDIRS, (long)WEB_REDIRECTS) == CURLE_OK &&
                       curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https") == CURLE_OK && curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, "http,https") == CURLE_OK &&
-                      curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, WebTimeout()) == CURLE_OK && WebSetMethod(easy, method, body) &&
+                      WebSetTimeouts(easy) && WebSetMethod(easy, method, body) &&
                       curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "") == CURLE_OK &&
                       (Done == nullptr || WEB.timer != nullptr || ECSTimer_Start(WEB.plugin, &WEB.timer, WEB_DONE_INTERVAL, true, WebCallDone, nullptr) == SHUResult_Ok);
 
@@ -929,7 +940,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     const ECSSettingDesc timeout = {
         .name = "timeout",
         .type = ECSSettingType_Number,
-        .description = "Seconds a request may take before it fails; 0 for no limit",
+        .description = "Seconds a request may take to connect, or wait while no bytes come, before it fails; 0 for no limit of its own",
         .defaultNumber = 30.0,
     };
 

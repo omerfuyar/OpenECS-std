@@ -138,6 +138,7 @@ static struct
     FsGiven **extensions;           // stb_ds array: what plugins give other plugins' kinds, also before the kind is registered
     ECSSubscription pluginsChanged; // takes away what a plugin that stopped gave
     SDL_AtomicInt writes;           // counts the files that fs.write writes, so each temporary file has a name of its own, also between threads
+    char *current;                  // the working folder that fs.currentFolder last gave, kept until the next call
 } FILESYSTEM = {.inotify = -1};
 
 /// @brief The separator that a folder's path needs at its end: none if it has one, or /.
@@ -379,11 +380,19 @@ static bool FsIsSameEntry(const char *first, const char *second)
 #endif
 }
 
-/// @brief Whether a full path is a folder's own or inside it, so a folder is never copied or moved into itself.
+/// @brief Whether a full path is a full folder's own or inside it, so a folder is never copied or moved into itself: the folder itself,
+/// or a name after its own /, so /a/bc is not inside /a/b; on Windows, whose names do not tell case apart, in any case.
 static bool FsIsInside(const char *folder, const char *path)
 {
     usz length = SDL_strlen(folder);
-    return SDL_strncmp(folder, path, length) == 0 && (path[length] == '\0' || path[length] == '/');
+    // a root, such as / or C:/, ends with its own /; another folder's / at its end is left out
+    length -= length > 1 && folder[length - 1] == '/' && !(length == 3 && folder[1] == ':') ? 1 : 0;
+#if defined(SDL_PLATFORM_WINDOWS)
+    bool starts = SDL_strncasecmp(folder, path, length) == 0;
+#else
+    bool starts = SDL_strncmp(folder, path, length) == 0;
+#endif
+    return starts && (path[length] == '\0' || path[length] == '/' || (length > 0 && folder[length - 1] == '/'));
 }
 
 /// @brief Makes the folders above a full path that are missing.
@@ -571,7 +580,8 @@ static bool FsCanCopy(const char *source, const char *destination, bool move)
         return SDL_SetError("%s is there already", destination);
     }
 
-    if (FsIsInside(source, destination) && SDL_strcmp(source, destination) != 0)
+    // a path of the same length inside is the path itself, maybe in another case on Windows, as a move that renames a in A
+    if (FsIsInside(source, destination) && SDL_strlen(source) != SDL_strlen(destination))
     {
         return SDL_SetError("%s cannot go into itself", source);
     }
@@ -659,6 +669,45 @@ static bool FsCopy(const char *source, const char *destination, const char **ret
     char *fullSource = FsFullEntry(source);
     char *fullDestination = fullSource == nullptr ? nullptr : FsFullEntry(destination);
     return FsDone(fullDestination != nullptr && FsCopyFull(fullSource, fullDestination), fullSource, fullDestination, retError);
+}
+
+/// @brief Gives a file the mark that lets it run, or takes it away: on Linux and macOS, run for each of its owner, group and others
+/// who may read it; Windows has no such mark, so there it changes nothing.
+static bool FsSetExecutable(const char *path, bool executable, const char **retError)
+{
+    char *fullPath = nullptr;
+    *retError = nullptr;
+    SDL_ClearError();
+    bool set = ECSPath_GetFull(&fullPath, path) == SHUResult_Ok;
+#if defined(SDL_PLATFORM_WINDOWS)
+    (void)executable;
+
+    if (set && !FsIsThere(fullPath))
+    {
+        set = SDL_SetError("%s is not there", fullPath);
+    }
+#else
+    struct stat info = {0};
+
+    if (set && stat(fullPath, &info) != 0)
+    {
+        set = SDL_SetError("%s cannot be read: %s", fullPath, strerror(errno));
+    }
+
+    if (set)
+    {
+        mode_t mode = executable ? info.st_mode | ((info.st_mode & (mode_t)0444U) >> 2U) : info.st_mode & ~(mode_t)0111U;
+        set = chmod(fullPath, mode & (mode_t)07777U) == 0 || SDL_SetError("%s cannot be changed: %s", fullPath, strerror(errno));
+    }
+#endif
+
+    if (!set)
+    {
+        FsFail(retError);
+    }
+
+    ECSPath_Free(fullPath);
+    return set;
 }
 
 static bool FsRemove(const char *path, const char **retError)
@@ -1293,6 +1342,47 @@ static const char *FsFolder(const char *name)
     }
 
     return nullptr;
+}
+
+/// @brief The folder that the program was started in, its working folder, which a relative path does not start at (OpenECS DESIGN 16).
+static const char *FsCurrentFolder(void)
+{
+    SDL_free(FILESYSTEM.current);
+    FILESYSTEM.current = SDL_GetCurrentDirectory();
+
+    if (FILESYSTEM.current == nullptr)
+    {
+        return nullptr;
+    }
+
+    // / separates its folders on every system, as in a full path, and it ends with one
+    for (char *character = FILESYSTEM.current; *character != '\0'; character++)
+    {
+        *character = *character == '\\' ? '/' : *character;
+    }
+
+    usz length = SDL_strlen(FILESYSTEM.current);
+
+    if (length == 0 || FILESYSTEM.current[length - 1] != '/')
+    {
+        char *ended = nullptr;
+        bool made = SDL_asprintf(&ended, "%s/", FILESYSTEM.current) >= 0;
+        SDL_free(FILESYSTEM.current);
+        FILESYSTEM.current = made ? ended : nullptr;
+    }
+
+    return FILESYSTEM.current;
+}
+
+/// @brief Whether a path is a folder's or is inside it, by their full forms.
+static bool FsIsInsidePath(const char *path, const char *folder)
+{
+    char *fullPath = nullptr;
+    char *fullFolder = nullptr;
+    bool inside = ECSPath_GetFull(&fullPath, path) == SHUResult_Ok && ECSPath_GetFull(&fullFolder, folder) == SHUResult_Ok && FsIsInside(fullFolder, fullPath);
+    ECSPath_Free(fullPath);
+    ECSPath_Free(fullFolder);
+    return inside;
 }
 
 #pragma region Watches
@@ -2984,6 +3074,7 @@ static void FsFree(void *data)
 
     arrfree(FILESYSTEM.kinds);
     arrfree(FILESYSTEM.extensions);
+    SDL_free(FILESYSTEM.current);
     SDL_zero(FILESYSTEM);
     FILESYSTEM.inotify = -1;
 }
@@ -3117,6 +3208,20 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Give a folder by name: executable, home, desktop, documents, downloads, music, pictures, videos, screenshots or templates\n"
          "@param name The folder's name: executable, the executable's folder, or one of the user's folders: home, desktop, documents, downloads, music, pictures, videos, screenshots or templates\n"
          "@return The folder's path, ending with /; nothing if the system does not have it or the name is not one of these"},
+        {"setExecutable", (ECSFunction)FsSetExecutable, "bool(string path, bool executable, out string error)",
+         "Give a file the mark that lets it run, or take it away; Windows has no such mark, so there it changes nothing\n"
+         "@param path The file's path; a relative path starts at the executable's folder\n"
+         "@param executable True to let it run, as each who may read it; false to take the mark away\n"
+         "@param error Why it was not changed; nothing if it was\n"
+         "@return True if it was changed, or on Windows if it is there"},
+        {"currentFolder", (ECSFunction)FsCurrentFolder, "string()",
+         "Give the folder that the program was started in, its working folder; a relative path starts at the executable's folder, not at it\n"
+         "@return The folder's full path, with / between its folders and at its end; nothing if the system does not tell it"},
+        {"isInside", (ECSFunction)FsIsInsidePath, "bool(string path, string folder)",
+         "Tell whether a path is a folder or inside it, by their full forms, as ecs.path.full makes them; on Windows in any case\n"
+         "@param path The path\n"
+         "@param folder The folder\n"
+         "@return True if the path is the folder or inside it; /a/bc is not inside /a/b"},
     };
 
     for (usz i = 0; i < SDL_arraysize(functions); i++)
