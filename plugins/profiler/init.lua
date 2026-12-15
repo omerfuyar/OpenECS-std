@@ -256,7 +256,6 @@ function Profiler:view()
   local bar = ui.row({ style = STYLES.bar, gap = 12, align = "center" }, {
     ui.toggle(measuring, {
       id = "measure",
-      look = "switch",
       label = "Measure",
       tooltip = "Turns the setting ecs.profile on or off; measuring costs a little time",
       onChange = function(on)

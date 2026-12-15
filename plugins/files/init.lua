@@ -762,7 +762,7 @@ function Files:grid()
     end
     tiles[#tiles + 1] = ui.column({
       id = "tile:" .. id, width = TILE, padding = 4, gap = 4, align = "center", tooltip = id,
-      background = self.selected == id and "selected" or nil, hoverBackground = "tab",
+      background = self.selected == id and "selected" or nil, hoverBackground = "hover",
       onClick = function(clicks)
         self:activate(id, clicks)
       end,
