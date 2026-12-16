@@ -644,7 +644,8 @@ function services.panelType(desc)
     completed[key] = value
   end
 
-  local create, view, event, destroy, saveState, save = desc.create, desc.view, desc.event, desc.destroy, desc.saveState, desc.save
+  local create, view, event, destroy, saveState, save, testState = desc.create, desc.view, desc.event, desc.destroy, desc.saveState, desc.save,
+    desc.testState
   local afterShow, beforeEvent = desc.afterShow, desc.beforeEvent
   completed.view, completed.afterShow, completed.beforeEvent = nil, nil, nil
 
@@ -704,6 +705,11 @@ function services.panelType(desc)
 
   completed.save = save and function(made)
     return save(made.own)
+  end
+
+  -- what a test reads is the type's own alone, as ui's part is saved data that the session keeps
+  completed.testState = testState and function(made)
+    return testState(made.own)
   end
 
   return completed

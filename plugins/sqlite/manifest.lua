@@ -2,7 +2,7 @@
 return {
   name = "sqlite",
   version = "0.1.0",
-  api = 8,
+  api = 9,
   description = "SQLite databases: statements with parameters, whose rows are tables, in files or in memory",
   type = "native",
 }

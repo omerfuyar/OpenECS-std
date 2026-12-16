@@ -404,7 +404,13 @@ function Settings:destroy()
   windows[self.panel] = nil
 end
 
+-- what the panel reads back when it opens again
 function Settings:saveState()
+  return { selected = self.chosen }
+end
+
+-- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
+function Settings:testState()
   local chosen = self:chosenSetting()
 
   -- whether the chosen setting's row shows whole in the window, which a test reads
@@ -433,6 +439,7 @@ ecs.panel.registerType(ui.panelType({
   create = Settings.create,
   destroy = Settings.destroy,
   saveState = Settings.saveState,
+  testState = Settings.testState,
   view = Settings.view,
   event = Settings.event,
 }))

@@ -2,7 +2,7 @@
 return {
   name = "web",
   version = "0.1.0",
-  api = 8,
+  api = 9,
   description = "HTTP and HTTPS requests, and WebSocket connections, that never block the program; a standard plugin",
   type = "native",
 }

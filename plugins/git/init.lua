@@ -1023,8 +1023,13 @@ function Git.create(panel, saved, version)
   return state
 end
 
--- what a restored panel takes back, its tab, and what it shows, with its buttons' rectangles, which a test reads
+-- what the panel reads back when it opens again
 function Git:saveState()
+  return { tab = self.tab }
+end
+
+-- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
+function Git:testState()
   local changes, conflicts, branches, rects = {}, {}, {}, {}
   for _, change in ipairs(repo.changes or {}) do
     changes[#changes + 1] = { path = change.path, letter = change.letter, ticked = not unticked[change.path] }
@@ -1073,6 +1078,7 @@ ecs.panel.registerType(ui.panelType({
   create = Git.create,
   view = Git.view,
   saveState = Git.saveState,
+  testState = Git.testState,
 }))
 
 ecs.service.register({

@@ -15,7 +15,7 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 - A search (5) at the top shows only the settings whose name, description, owner or value matches it, with their sections open; Up and Down choose among them while it has the keys.
 - The window reads the settings again on `ecs.settingChanged` and `ecs.pluginsChanged`, so a value that another plugin sets, and the settings of a plugin that is enabled, show at once.
 - `settings.show(name)` opens the window as `settings.open` does, at the setting of that full name, such as `"console.show"`: it clears the search and opens the setting's section, so the setting shows, chooses it, scrolls the list to it and gives the list the keys. A tool links to a setting so, such as from a message that names it. A name that no plugin declared is a misuse. A new window has no layout before its first draw, so the list scrolls at its second, which the window asks for at once.
-- The panel's saved state is the chosen setting, and ui keeps which sections are closed beside it (5). It also says whether the chosen setting's row shows whole in the list, `inView`, which a test reads.
+- The panel's saved state is the chosen setting, and ui keeps which sections are closed beside it (5). Its test state, `testState` (OpenECS DESIGN 4.1), also says whether the chosen setting's row shows whole in the list, `inView`.
 
 ## 13. The launcher
 
