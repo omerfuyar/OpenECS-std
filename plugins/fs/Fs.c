@@ -2225,9 +2225,6 @@ static void FsUnwatch(void *watch)
 /// @brief The fields of a kind's table, as registerKind takes it.
 static const char *const FS_KIND_FIELDS[] = {"name", "label", "extensions", "names", "folder", "folders", "icon", "color", "view"};
 
-/// @brief The views of a kind: how a viewer shows its files.
-static const char *const FS_VIEWS[] = {"image", "sound", "text"};
-
 /// @brief Frees what a plugin gave a kind, and releases its callbacks, which fs no longer calls.
 static void FsFreeGiven(FsGiven *given)
 {
@@ -2325,11 +2322,6 @@ static bool FsReadFields(const ECSValue *table, FsGiven *given, bool *retMemory)
         if (type == ECSValueType_Nil)
         {
             continue;
-        }
-
-        if (i == FsField_View && !ECS_Check(FILESYSTEM.plugin, FsIsOneOf(text, FS_VIEWS, SDL_arraysize(FS_VIEWS)), "A kind's view is image, sound or text, not '%s'.", text))
-        {
-            return false;
         }
 
         given->fields[i] = SDL_strdup(text);

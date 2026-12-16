@@ -25,7 +25,7 @@
 ---@field label? string
 ---@field icon? string The name of one of ui's icons, such as "fileImage".
 ---@field color? string The icon's colour: a colour of the theme, such as "accent", or "#rrggbb".
----@field view? "image"|"sound"|"text" How a viewer shows its files.
+---@field view? string The view of the viewer's that shows its files, such as "image", "sound" or "text" (OpenECS-std DESIGN 30).
 
 ---A kind as fs.kindOf and fs.listKinds give it, with the fields that extensions give.
 ---@class fs.KindInfo: fs.Kind

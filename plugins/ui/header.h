@@ -687,6 +687,21 @@ static inline void Ui_Begin(Ui *ui, ECSPanel panel)
     ui->children[0] = ui->root;
 }
 
+/// @brief Ends a description: says when it failed, and frees what the Ui held.
+static inline void Ui__Finish(Ui *ui)
+{
+    if (ui->failed)
+    {
+        ECS_LogWarn(ui->plugin, "ui: the elements cannot be described, because memory ran out or containers are nested more than %d deep", UI_DEPTH);
+    }
+
+    ECSValue_Destroy(&ui->root);
+    ECSValue_Destroy(&ui->changed);
+    ECSValue_Destroy(&ui->submitted);
+    ECSValue_Destroy(&ui->kept);
+    Ui_current = nullptr;
+}
+
 /// @brief Builds the first element described since Ui_Begin, and shows it.
 static inline void Ui_End(ECSSurface *surface)
 {
@@ -703,16 +718,22 @@ static inline void Ui_End(ECSSurface *surface)
             ui->functions.showDescription(ui->panel, surface, ECSValue_GetListItem(ui->root, 0));
         }
     }
-    else if (ui->failed)
+
+    Ui__Finish(ui);
+}
+
+/// @brief Gives the first element described since Ui_Begin as a description, in place of showing it, for a plugin that gives its elements to
+/// another, such as a view of the viewer's; ui.build makes it an element.
+static inline void Ui_EndInto(ECSValue *retDescription)
+{
+    Ui *ui = Ui_current;
+
+    if (!ui->failed && ECSValue_GetListCount(ui->root) > 0)
     {
-        ECS_LogWarn(ui->plugin, "ui: the elements cannot be described, because memory ran out or containers are nested more than %d deep", UI_DEPTH);
+        ui->failed = ECSValue_Copy(retDescription, ECSValue_GetListItem(ui->root, 0)) != SHUResult_Ok;
     }
 
-    ECSValue_Destroy(&ui->root);
-    ECSValue_Destroy(&ui->changed);
-    ECSValue_Destroy(&ui->submitted);
-    ECSValue_Destroy(&ui->kept);
-    Ui_current = nullptr;
+    Ui__Finish(ui);
 }
 
 /// @brief Takes what a callback of the element with an id got since the last draw, or nullptr if it did not run. It is valid until the next take.
@@ -1705,6 +1726,11 @@ static inline const char *Ui_OpenedBlock(const char *id)
 
 /// @brief Describes a panel's elements in its block, and shows them after it: UI_SHOW(&ui, panel, surface) { UI_COLUMN() { ... } }. Call it from the panel's Draw.
 #define UI_SHOW(ui, panel, surface) for (int UI__LATCH = (Ui_Begin((ui), (panel)), 0); UI__LATCH < 1; UI__LATCH++, Ui_End(surface))
+
+/// @brief Describes elements of a panel in its block, as UI_SHOW does, and gives the first as a description in place of showing it:
+/// UI_DESCRIBE(&ui, panel, description) { UI_COLUMN() { ... } }. Their macros take what their callbacks got in the panel, so the plugin that shows
+/// the panel builds them with ui.build in its draw, such as the viewer for a view (OpenECS-std DESIGN 30).
+#define UI_DESCRIBE(ui, panel, description) for (int UI__LATCH = (Ui_Begin((ui), (panel)), 0); UI__LATCH < 1; UI__LATCH++, Ui_EndInto(description))
 
 /// @brief Containers: their blocks hold their children. The props are designated initializers of UiProps: UI_COLUMN(.padding = 8, .gap = 4) { ... }.
 #define UI_COLUMN(...) for (int UI__LATCH = (Ui_Open("column", &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
