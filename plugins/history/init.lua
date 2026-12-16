@@ -414,6 +414,7 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "list",
   title = "History",
+  category = "Debug",
   redrawOn = { "history.changed", "ecs.focusChanged" },
   create = List.create,
   view = List.view,

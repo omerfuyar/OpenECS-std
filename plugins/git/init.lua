@@ -1067,6 +1067,7 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "view",
   title = "Git",
+  category = "Project",
   stateVersion = STATE_VERSION,
   redrawOn = { "git.changed" },
   create = Git.create,

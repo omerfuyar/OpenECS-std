@@ -394,6 +394,7 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "list",
   title = "Keys",
+  category = "Tool",
   stateVersion = STATE_VERSION,
   create = Keys.create,
   destroy = Keys.destroy,

@@ -424,6 +424,7 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "window",
   title = "Settings",
+  category = "Tool",
   stateVersion = STATE_VERSION,
   create = Settings.create,
   destroy = Settings.destroy,
