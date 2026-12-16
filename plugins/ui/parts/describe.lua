@@ -2,7 +2,8 @@
 
 local shared = require("parts.shared")
 
-local ecs, panelState, shallowCopy, elements, services = shared.ecs, shared.panelState, shared.shallowCopy, shared.elements, shared.services
+local ecs, PROPS, panelState, shallowCopy = shared.ecs, shared.PROPS, shared.panelState, shared.shallowCopy
+local elements, services = shared.elements, shared.services
 
 -- the functions of plugins in C that call their C callbacks, by the number ui.dispatcher gave each, which their descriptions name
 services.callers = {}
@@ -101,23 +102,13 @@ local TAKES = {
   table = "table", tree = "tree", section = "section", property = "property", notice = "notice", separator = "none", space = "none", board = "board", block = "block",
 }
 
--- the props a description may have: those of ui.Props and of each element's, without the callbacks, and what asks for one
-local DESCRIBED = {}
-
-for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step digits smooth columns rows valid alpha secret disabled placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
-  .. "slot icon fold fill unit note marquee "
-  .. "side shape grid minZoom maxZoom onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
-  DESCRIBED[name] = true
-end
-
 -- an element from a description, built with the element functions, as Lua code builds it
 local function build(panel, description)
   local props = shallowCopy(description.props)
 
   -- a prop ui does not know is a mistake of the code that describes, such as a name that ui.h and ui no longer share
   for name in pairs(props) do
-    if not DESCRIBED[name] then
+    if not PROPS[name] or PROPS[name] == "lua" then
       ecs.check(false, ("A described '%s' has the prop '%s', which ui does not know."):format(tostring(description.type), tostring(name)))
     end
   end

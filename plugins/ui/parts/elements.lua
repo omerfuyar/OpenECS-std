@@ -1,8 +1,9 @@
 -- ui's numbers, and the element constructors and their props (DESIGN 5).
 
 local shared = require("parts.shared")
+local vars = shared.vars
 
-local ecs, newTable, clearTable, size, LOOK = shared.ecs, shared.newTable, shared.clearTable, shared.size, shared.LOOK
+local ecs, newTable, clearTable, size, PROPS = shared.ecs, shared.newTable, shared.clearTable, shared.size, shared.PROPS
 local styles, fontSize, fontOf, measureText, inside = shared.styles, shared.fontSize, shared.fontOf, shared.measureText, shared.inside
 local clamp, snap, shallowCopy = shared.clamp, shared.snap, shared.shallowCopy
 
@@ -33,17 +34,6 @@ function inside.numberText(node, number)
 end
 
 -- element constructors -------------------------------------------------------
-
--- every prop an element may have; one that is not here is a mistake, such as onchange for onChange
-local PROPS = {}
-
-for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
-  .. "sort ascending vertical wrap label look min max step digits smooth columns rows valid open up alpha secret disabled placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
-  .. "slot icon fold fill unit note marquee "
-  .. "anchor x y side shape wires grid minZoom maxZoom onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag "
-  .. "onMove"):gmatch("%S+") do
-  PROPS[name] = true
-end
 
 -- the tables of elements that a panel's next show left behind, cleared, which new elements are made from, as an arena is reused each
 -- frame: so each draw makes little garbage. An element lives until its panel's next show, which recycles it
@@ -96,16 +86,10 @@ local function element(elementType, props, children)
     node[name] = value
   end
 
-  -- a disabled container's elements are disabled with it, so none of them takes the pointer or the keys (DESIGN 5)
-  if node.disabled then
-    local function disable(list)
-      for _, child in ipairs(list or {}) do
-        child.disabled = true
-        disable(child.children)
-      end
-    end
-
-    disable(children)
+  -- an id that the props give, in ui.scope, starts with the scope's ids, so a component shown twice keeps its ids apart (DESIGN 5); a
+  -- disabled container's elements are disabled with it at the show, which passes disabled down the whole tree (inside.prepare)
+  if node.id ~= nil and props ~= nil and props.id ~= nil and vars.prefix ~= "" then
+    node.id = vars.prefix .. node.id
   end
 
   -- the element takes each prop of its style that it does not give itself; a style's own style comes after it, so the nearer one wins
@@ -117,7 +101,7 @@ local function element(elementType, props, children)
 
     for name, value in pairs(style) do
       if name ~= "style" then
-        if not LOOK[name] then
+        if PROPS[name] ~= "look" then
           ecs.check(false, ("A style gives only an element's look, not '%s'."):format(tostring(name)))
         end
 
@@ -148,6 +132,37 @@ local function element(elementType, props, children)
   end
 
   return node
+end
+
+-- ui's own clicks on the elements it makes, such as a list's items and a section's heading: each takes the element and the clicks, and an
+-- element whose onClick is one of them has acts = true, so no function is made for each element at each draw (DESIGN 5)
+local acts = {}
+
+-- a click on a list's item, which gives its number to the list's onClick
+function acts.item(node)
+  local list = node.list
+
+  if list.onItemClick then
+    list.onItemClick(node.itemIndex)
+  end
+end
+
+-- a click on a section's heading opens or closes it: one that ui keeps is kept as false while closed, and open, as at first, is not kept
+function acts.fold(heading)
+  local node, state = heading.foldOf, heading.foldState
+  local section = node.section
+
+  if section.open == nil then
+    if section.shownOpen then
+      state.folds[node.id] = false
+    else
+      state.folds[node.id] = nil
+    end
+
+    heading.foldPanel:redraw()
+  elseif section.onChange then
+    section.onChange(not section.shownOpen)
+  end
 end
 
 local elements = {}
@@ -228,12 +243,8 @@ function elements.list(props, children)
         child.hoverBackground = child.hoverBackground or "hover"
       end
 
-      if node.onItemClick or node.onOpen then
-        child.onClick = child.onClick or function()
-          if node.onItemClick then
-            node.onItemClick(index)
-          end
-        end
+      if (node.onItemClick or node.onOpen) and child.onClick == nil then
+        child.onClick, child.acts = acts.item, true
       end
     end
   end
@@ -397,6 +408,7 @@ function elements.tree(nodes, props)
     node = node,
     id = props.id,
     count = #ids,
+    prefix = vars.prefix,
     fill = function(first, last)
       local rows = {}
 
@@ -486,7 +498,8 @@ end
 -- a section: a box that folds, in the theme's card colour (DESIGN 5). Its heading is an arrow, an icon and its title, and the children with
 -- slot = "heading" at its right, such as a lock or a menu's button; the other children show under it while it is open. With open, the panel
 -- keeps whether it is open, and onChange(open) gets the new state, as a toggle's does; without, ui keeps it by the section's id in the panel's
--- saved state, open at first. fold = false makes a box with a heading that does not fold
+-- saved state, open at first. fold = false makes a box with a heading that does not fold. The children may be a function that gives them,
+-- which the show calls only while the section is open, in the scope it was made in (inside.prepare), so a closed section builds nothing
 function elements.section(title, props, children)
   props = props or {}
   local columnProps = shallowCopy(props)
@@ -502,6 +515,10 @@ function elements.section(title, props, children)
 
   node.section = { open = props.open, onChange = props.onChange, fold = props.fold ~= false, boxed = boxed }
   local heading, body = {}, {}
+
+  if type(children) == "function" then
+    node.section.body, node.section.prefix, children = children, vars.prefix, nil
+  end
 
   for place = 1, #(children or {}) do
     local child = children[place]
@@ -525,7 +542,7 @@ function elements.section(title, props, children)
     parts[#parts + 1] = child
   end
 
-  node.children[1] = elements.row({ id = node.id and node.id .. ":heading" or nil, gap = 4, align = "center", selectable = false, stretch = true }, parts)
+  node.children[1] = elements.row({ id = props.id and props.id .. ":heading" or nil, gap = 4, align = "center", selectable = false, stretch = true }, parts)
   node.children[1].place = 1
 
   for _, child in ipairs(body) do
@@ -535,13 +552,18 @@ function elements.section(title, props, children)
   return node
 end
 
--- opens or closes each section before a show: one whose panel keeps it is as its open says, and one that ui keeps is as the panel's saved
--- state says, open at first; a closed section shows only its heading, and a click on the heading turns it. A section of ui's look inside
--- another is framed, not filled, as the one around it has the same colour (DESIGN 5)
--- folds the sections, and marks a scroll element inside another, such as a list in a section of a scrolled window, which shows its whole
--- content, as the outer one scrolls it (DESIGN 5)
-function inside.foldSections(node, state, panel, inSection, inScroll)
+-- the pass over the elements before a show (DESIGN 5): it passes disabled down to every element inside a disabled one; it opens or closes
+-- each section, one that its panel keeps as its open says, and one that ui keeps as the panel's saved state says, open at first, and
+-- builds a section's body that is a function while it is open, in the scope it was made in, giving its elements their ids; a closed
+-- section shows only its heading, and gives what it does not show back to be made again. A section of ui's look inside another is framed,
+-- not filled, as the one around it has the same colour. It marks a scroll element inside another, such as a list in a section of a
+-- scrolled window, which shows its whole content, as the outer one scrolls it
+function inside.prepare(node, state, panel, inSection, inScroll, disabled)
   local section = node.section
+
+  if disabled then
+    node.disabled = true
+  end
 
   if node.type == "scroll" then
     node.nested = inScroll
@@ -556,34 +578,44 @@ function inside.foldSections(node, state, panel, inSection, inScroll)
     local open = not section.fold or (kept and state.folds[node.id] ~= false) or (not kept and section.open ~= false)
     local heading = node.children[1]
     heading.children[1] = heading.children[1] and heading.children[1].type == "disclosure" and element("disclosure", { open = open }) or heading.children[1]
+    section.shownOpen = open
 
     if section.fold then
       heading.hoverBackground = heading.hoverBackground or "hover"
-      heading.onClick = function()
-        if kept then
-          -- a closed section is kept as false, and an open one, as at first, is not kept
-          if open then
-            state.folds[node.id] = false
-          else
-            state.folds[node.id] = nil
-          end
-
-          panel:redraw()
-        elseif section.onChange then
-          section.onChange(not open)
-        end
-      end
+      heading.onClick, heading.acts, heading.foldOf, heading.foldState, heading.foldPanel = acts.fold, true, node, state, panel
     end
 
     if not open then
       for i = #node.children, 2, -1 do
+        spare.recycle(node.children[i])
         node.children[i] = nil
+      end
+    elseif section.body then
+      local prefix = vars.prefix
+      vars.prefix = section.prefix
+      local body = section.body()
+      vars.prefix = prefix
+      ecs.check(type(body) == "table", "A section's body function gives a list of its elements.")
+
+      for place = 1, #body do
+        local child = body[place]
+
+        if child then
+          child.place = place + 1
+          child.id = child.id or node.id .. "." .. child.place
+          inside.assignIds(child, state.ids)
+          node.children[#node.children + 1] = child
+        end
       end
     end
   end
 
-  for _, child in ipairs(node.children or {}) do
-    inside.foldSections(child, state, panel, inSection or section ~= nil, inScroll or node.type == "scroll")
+  local children = node.children
+
+  if children then
+    for i = 1, #children do
+      inside.prepare(children[i], state, panel, inSection or section ~= nil, inScroll or node.type == "scroll", node.disabled)
+    end
   end
 end
 
@@ -629,8 +661,8 @@ function elements.block(props, children)
     end
   end
 
-  node.children[1] = elements.row({ id = node.id .. ":title", padding = size.paddingY, gap = size.paddingY, align = "center", background = node.color or "tabRow" }, title)
-  node.children[2] = elements.column({ id = node.id .. ":body", padding = node.padding or styles.item.padding, gap = node.gap or styles.item.padding / 2 }, body)
+  node.children[1] = elements.row({ id = props.id .. ":title", padding = size.paddingY, gap = size.paddingY, align = "center", background = node.color or "tabRow" }, title)
+  node.children[2] = elements.column({ id = props.id .. ":body", padding = node.padding or styles.item.padding, gap = node.gap or styles.item.padding / 2 }, body)
   node.padding, node.gap = nil, nil
   return node
 end
@@ -741,6 +773,7 @@ end
 -- with false second
 function elements.slider(value, props)
   local node = element("slider", props)
+  node.fills = node.fills ~= false
   node.min, node.max = node.min or 0, node.max or 1
   node.value = clamp(tonumber(value) or node.min, node.min, node.max)
   return node
@@ -828,11 +861,14 @@ end
 
 -- one of a list of choices, which a click opens in a popup
 function elements.dropdown(selected, choices, props)
-  return choiceElement("dropdown", selected, choices, props)
+  local node = choiceElement("dropdown", selected, choices, props)
+  node.fills = node.fills ~= false
+  return node
 end
 
 function elements.field(text, props)
   local node = element("field", props)
+  node.fills = node.fills ~= false
   node.text = tostring(text or "")
   ecs.check(node.id, "A field needs an id, which keeps what is typed.")
   return node
@@ -907,7 +943,7 @@ function elements.path(text, props)
 
   -- the row takes the place the path has in its parent, and the field the rest of its props
   for name, value in pairs(props) do
-    if name == "width" or name == "grow" or name == "stretch" or name == "slot" then
+    if name == "width" or name == "grow" or name == "stretch" or name == "slot" or name == "disabled" or name == "fills" then
       rowProps[name] = value
     elseif name ~= "dialog" and name ~= "pattern" and name ~= "location" then
       fieldProps[name] = value
@@ -933,7 +969,7 @@ function elements.path(text, props)
   end })
 
   local node = elements.row(rowProps, { elements.field(text, fieldProps), browse })
-  node.isPath = true
+  node.fills = node.fills ~= false
   return node
 end
 
@@ -949,7 +985,7 @@ function elements.search(query, props)
 
   -- the row takes the place the search has in its parent, and the field the rest of its props
   for name, value in pairs(props) do
-    if name == "width" or name == "grow" or name == "stretch" then
+    if name == "width" or name == "grow" or name == "stretch" or name == "slot" or name == "disabled" then
       rowProps[name] = value
     elseif name ~= "id" then
       fieldProps[name] = value
@@ -1018,8 +1054,11 @@ function elements.property(label, props, children)
   local rowProps = shallowCopy(props)
   rowProps.tooltip, rowProps.note = nil, nil
 
+  -- with a note, the column of the row and the note is the property, which takes what is about the whole of it: data dropped anywhere on
+  -- it goes to its onDrop, as on its row without one
   if props.note then
     rowProps.id, rowProps.padding, rowProps.background, rowProps.hoverBackground, rowProps.border = nil, nil, nil, nil, nil
+    rowProps.disabled, rowProps.onDrop, rowProps.onDragOver, rowProps.onMenu = nil, nil, nil, nil
   end
 
   rowProps.gap = rowProps.gap or 6
@@ -1048,7 +1087,7 @@ function elements.property(label, props, children)
         local into = child.slot == "end" and finish or middle
 
         if into == middle and child.grow == nil and child.width == nil
-          and (child.type == "field" or child.type == "dropdown" or child.type == "slider" or child.isPath) then
+          and child.fills then
           child.grow = 1
         end
 
@@ -1079,7 +1118,8 @@ function elements.property(label, props, children)
 
   if props.note then
     return element("column", { id = props.id, padding = props.padding, background = props.background, hoverBackground = props.hoverBackground,
-      border = props.border, gap = 2, stretch = true, grow = props.grow }, { node, elements.text(props.note, { style = styles.note, wrap = true }) })
+      border = props.border, gap = 2, stretch = true, grow = props.grow, disabled = props.disabled, onDrop = props.onDrop, onDragOver = props.onDragOver,
+      onMenu = props.onMenu }, { node, elements.text(props.note, { style = styles.note, wrap = true }) })
   end
 
   return node

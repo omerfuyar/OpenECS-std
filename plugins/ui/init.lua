@@ -5,6 +5,7 @@
 
 -- the parts, in the order they build on each other: each takes what the parts before it share (parts/shared.lua)
 require("parts.base")
+require("parts.context")
 require("parts.record")
 require("parts.text")
 require("parts.elements")
@@ -21,9 +22,78 @@ require("parts.describe")
 local shared = require("parts.shared")
 
 local ecs, matchesQuery, inside, elements, handleEvent = shared.ecs, shared.matchesQuery, shared.inside, shared.elements, shared.handleEvent
-local services = shared.services
+local services, component, context = shared.services, shared.componentServices, shared.context
 
 ecs.service.register({
+  panel = {
+    sig = "value<ecs.Panel|ecs.Popup|nil>()",
+    doc = "Give the panel or popup whose elements are built now, in ui.panelType's view, a popup's view or a section's body, or whose event a callback "
+        .. "handles, so a component needs no panel passed to it\n"
+        .. "@return The panel or the popup, or nil outside a build and an event",
+    fn = component.panel,
+  },
+  redraw = {
+    sig = "void()",
+    doc = "Draw the panel or popup whose elements are built now, or whose event a callback handles, again at its next frame, as its redraw does",
+    fn = component.redraw,
+  },
+  scope = {
+    sig = "value(value<string|integer> id, value<fun(...): any> build)",
+    doc = "Build elements in a scope: the ids that their props give, and the keys of ui.state, start with the scope's id and a dot, after the scopes "
+        .. "around it, so a component shown twice in a panel keeps its ids apart\n"
+        .. "@param id The scope's id, such as the component's place or the thing it shows\n"
+        .. "@param build Makes the elements; it gets what follows build\n"
+        .. "@return What build gives",
+    fn = component.scope,
+  },
+  state = {
+    sig = "value<table>(value key, value<table|fun(): table> init, value<ui.StateOptions?> options)",
+    doc = "Give a component's state, a table that ui keeps in the panel under the scope and the key while a show asks for it, and drops at the first show that "
+        .. "does not, after options.onUnmount; call it while the elements are built, as a component builds them\n"
+        .. "@param key The state's key in its scope, such as \"open\"\n"
+        .. "@param init The state the first time: a table, or a function that gives one, which ui calls only then\n"
+        .. "@param options persist, so a panel of ui.panelType saves the state with its own and gives it back when it opens, and onUnmount(state) (ui.StateOptions)\n"
+        .. "@return The state, the same table at each build",
+    fn = component.state,
+  },
+  bytes = {
+    sig = "int64(handle<ecs.panel> panel, string key, int size, buffer init, bool persist)",
+    doc = "Give a C plugin's component its state: size bytes that ui keeps in the panel under the key, zero or a copy of init the first time, while a show "
+        .. "asks for them; ui.h's Ui_State calls it with the scoped key\n"
+        .. "@param panel The panel that UI_SHOW describes\n"
+        .. "@param key The state's key, after its scope\n"
+        .. "@param size How many bytes\n"
+        .. "@param init The bytes the first time, or none for zeros\n"
+        .. "@param persist Whether a panel of Ui_PanelType saves the bytes with its state and gives them back when it opens\n"
+        .. "@return The bytes' address, valid until the panel's next show",
+    fn = context.bytes,
+  },
+  popupBytes = {
+    sig = "int64(handle<ecs.popup> popup, string key, int size, buffer init, bool persist)",
+    doc = "Give a C plugin's component in a popup its state, as bytes does in a panel\n"
+        .. "@param popup The popup that its View describes\n"
+        .. "@param key The state's key, after its scope\n"
+        .. "@param size How many bytes\n"
+        .. "@param init The bytes the first time, or none for zeros\n"
+        .. "@param persist Unused, as a popup saves nothing\n"
+        .. "@return The bytes' address, valid until the popup's next show",
+    fn = context.bytes,
+  },
+  saved = {
+    sig = "value<ui.Saved?>(handle<ecs.panel> panel)",
+    doc = "Give ui's part of a panel's saved state: the sections it keeps closed and the components' states that persist; ui.panelType and ui.h's "
+        .. "Ui_PanelType save it beside the type's own\n"
+        .. "@param panel The panel\n"
+        .. "@return ui's part, or nil when there is nothing to save",
+    fn = services.saved,
+  },
+  restore = {
+    sig = "void(handle<ecs.panel> panel, value<ui.Saved?> saved)",
+    doc = "Give a panel back ui's part of its saved state, as saved gave it\n"
+        .. "@param panel The panel\n"
+        .. "@param saved What saved gave",
+    fn = services.restore,
+  },
   find = {
     sig = "void(handle<ecs.panel> panel)",
     doc = "Search in the focused panel: give the keys to its search field, the first if it has several\n@param panel The focused panel",
@@ -142,10 +212,12 @@ ecs.service.register({
   },
   panelType = {
     sig = "value<ecs.PanelTypeDesc>(value<ui.PanelTypeDesc> desc)",
-    doc = "Complete a panel type's description with ui's part, for ecs.panel.registerType: its draw shows what view gives, its event gives each event to ui first, "
-        .. "and its destroy forgets the panel; from C, Ui_PanelType of ui's header does the same\n"
+    doc = "Complete a panel type's description with ui's part, for ecs.panel.registerType: its draw shows what view gives, then runs afterShow, its event "
+        .. "gives each event to beforeEvent, then to ui, and its destroy forgets the panel; its saved state holds ui's part beside the type's own; from C, "
+        .. "Ui_PanelType of ui's header does the same\n"
         .. "@param desc The panel type, as ecs.panel.registerType takes it, with view in place of draw: view(state, surface) gives the panel's elements; "
-        .. "its event gets only the events that ui did not take, and its functions get the state that its create gives (ui.PanelTypeDesc)\n"
+        .. "afterShow(state) runs right after each show, when the layout is known; beforeEvent(state, event) gets each event first, and true takes it; "
+        .. "its event gets only the events that neither took, and its functions get the state that its create gives (ui.PanelTypeDesc)\n"
         .. "@return The description, with draw, event and destroy, and the functions that get each panel's state given it with its panel",
     fn = services.panelType,
   },
@@ -280,11 +352,12 @@ ecs.service.register({
     fn = elements.list,
   },
   section = {
-    sig = "value<ui.Element>(value<ui.Text> title, value<ui.SectionProps?> props, value<ui.Child[]?> children)",
+    sig = "value<ui.Element>(value<ui.Text> title, value<ui.SectionProps?> props, value<ui.SectionBody?> children)",
     doc = "A box that folds: a heading with an arrow, an icon and a title over elements, which a click on the heading shows and hides\n"
         .. "@param title The heading: a text, or spans, as a text takes\n"
         .. "@param props The section's properties (ui.SectionProps); with open, the panel keeps it and onChange gets the new state, else ui keeps it in the panel's saved state\n"
-        .. "@param children The elements, from the top, below the heading while it is open, and those with slot = \"heading\" at the heading's right; none if nil\n"
+        .. "@param children The elements, from the top, below the heading while it is open, and those with slot = \"heading\" at the heading's right; none if nil. "
+        .. "Or a function that gives the elements below the heading, which ui calls only while the section is open, in the scope the section was made in\n"
         .. "@return The section",
     fn = elements.section,
   },

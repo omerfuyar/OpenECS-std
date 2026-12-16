@@ -71,11 +71,21 @@ ecs.setting.declare({
 
 readSizes()
 
--- the props of an element's look, which a style gives (DESIGN 5)
-local LOOK = {}
+-- every prop an element may have, in one place (DESIGN 5): "look" for a prop of its look, which a style gives too; "lua" for one that only
+-- Lua's elements take, which a description of a plugin in C never holds, as C gets what they give with its macros; true for the others. A
+-- prop that is not here is a mistake, such as onchange for onChange
+local PROPS = {}
 
-for name in ("width height grow stretch padding gap align background hoverBackground border color size font"):gmatch("%S+") do
-  LOOK[name] = true
+for kind, names in pairs({
+  look = "width height grow stretch padding gap align background hoverBackground border color size font",
+  lua = "open up colors lines x y wires onChange onSubmit onSelect onToggle onLink onMove",
+  all = "id style tooltip tooltips keys selectable title selected sort ascending vertical wrap label look min max step digits smooth columns rows valid "
+    .. "alpha secret disabled placeholder dialog pattern results folders count first wrapMark maxLines gutter slot icon fold fill fills unit note "
+    .. "marquee anchor side shape grid minZoom maxZoom onClick onOpen onSort onMenu onDrop onDragOver onDrag",
+}) do
+  for name in names:gmatch("%S+") do
+    PROPS[name] = kind == "all" or kind
+  end
 end
 
 -- ui's own styles, which its views and the first-party views use so they look alike; ui.styles gives copies of them
@@ -204,7 +214,7 @@ end
 
 shared.ecs, shared.ffi, shared.newTable, shared.clearTable, shared.drawn, shared.draw = ecs, ffi, newTable, clearTable, drawn, draw
 shared.image, shared.triangle, shared.size, shared.NUMBER_DRAG_START = image, triangle, size, NUMBER_DRAG_START
-shared.GRAPH_HEIGHT, shared.readSizes, shared.LOOK, shared.styles = GRAPH_HEIGHT, readSizes, LOOK, styles
+shared.GRAPH_HEIGHT, shared.readSizes, shared.PROPS, shared.styles = GRAPH_HEIGHT, readSizes, PROPS, styles
 shared.TOOLTIP_DELAY, shared.INTERACTIVE, shared.TAKES_TYPING, shared.panels = TOOLTIP_DELAY, INTERACTIVE, TAKES_TYPING, panels
 shared.panelState, shared.MEASURED_MOST, shared.fontSize, shared.fontOf = panelState, MEASURED_MOST, fontSize, fontOf
 shared.measureKept, shared.measureText, shared.matchesQuery = measureKept, measureText, matchesQuery

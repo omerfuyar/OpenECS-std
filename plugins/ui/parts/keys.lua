@@ -37,7 +37,11 @@ local function activate(panel, state, node, x, y, clicks)
       call(node.onLink, link)
     end
   elseif node.type == "button" or CONTAINERS[node.type] then
-    call(node.onClick, clicks or 1)
+    if node.acts then
+      node.onClick(node, clicks or 1)
+    else
+      call(node.onClick, clicks or 1)
+    end
   elseif node.type == "toggle" then
     call(node.onChange, not node.on)
   elseif node.type == "selector" then
@@ -473,7 +477,11 @@ local function activateItem(list)
     list.onItemClick(list.selected)
     return true
   elseif item and item.onClick then
-    item.onClick(1)
+    if item.acts then
+      item.onClick(item, 1)
+    else
+      item.onClick(1)
+    end
     return true
   end
 

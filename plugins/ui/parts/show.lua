@@ -16,10 +16,10 @@ local scrollIntoView, rowParts, keyList, handleKeyDown = shared.scrollIntoView, 
 local hideTooltip, followTooltip, inspected = shared.hideTooltip, shared.followTooltip, shared.inspected
 local paintInspector, handlePointerMove, handlePointerDown = shared.paintInspector, shared.handlePointerMove, shared.handlePointerDown
 local handlePointerUp, handleMenuDown, handleMenuUp = shared.handlePointerUp, shared.handleMenuDown, shared.handleMenuUp
-local handleDrop = shared.handleDrop
+local handleDrop, context = shared.handleDrop, shared.context
 
 -- handles a panel's event: calls the callbacks of the elements it reaches
-local function handleEvent(panel, event)
+local function handleEventIn(panel, event)
   local state = panelState(panel)
 
   if not state.root then
@@ -106,6 +106,11 @@ local function handleEvent(panel, event)
   return false
 end
 
+-- the callbacks run in the panel's context, so a component's callback calls ui.redraw and ui.panel (DESIGN 5)
+local function handleEvent(panel, event)
+  return context.within(panel, handleEventIn, panel, event)
+end
+
 -- services -------------------------------------------------------------------
 
 local services = {}
@@ -153,6 +158,9 @@ do
       end
     end
   end
+
+  -- a section's body that is a function gets its ids when the show builds it (inside.prepare)
+  inside.assignIds = assignIds
 end
 
 -- A list with anchor keeps its place when its items change, as a browser's scroll anchoring does: at its anchor's edge, "start" or
@@ -260,7 +268,6 @@ local function keepScrollOffsets(node, state)
   end
 end
 
--- lays out the elements in the panel's surface and draws them; call it from the panel's draw
 -- what a show paints: the background, the elements, and the inspector over them
 function inside.show(root, surface, state, width, height)
   draw.fill(surface, 0, 0, width, height, "panel")
@@ -271,6 +278,7 @@ function inside.show(root, surface, state, width, height)
   end
 end
 
+-- lays out the elements in the panel's surface and draws them; call it from the panel's draw
 function services.show(panel, surface, root)
   local state = panelState(panel)
 
@@ -300,10 +308,13 @@ function services.show(panel, surface, root)
     readSizes()
   end
 
-  -- each tree made for this show builds its rows in view, which ui.range gives for its panel
+  -- each tree made for this show builds its rows in view, which ui.range gives for its panel, in the scope it was made in
   for _, tree in ipairs(spare.trees) do
     local first, last = services.range(panel, tree.id, tree.count)
+    local prefix = vars.prefix
+    vars.prefix = tree.prefix
     tree.fill(first, last)
+    vars.prefix = prefix
   end
 
   clearTable(spare.trees)
@@ -311,7 +322,12 @@ function services.show(panel, surface, root)
   state.ids = state.ids or {}
   clearTable(state.ids)
   assignIds(root, state.ids)
-  inside.foldSections(root, state, panel)
+
+  -- a section's body builds in the panel's context, as its view does
+  local host = vars.host
+  vars.host = panel
+  inside.prepare(root, state, panel)
+  vars.host = host
   state.anchored = state.anchored or {}
   clearTable(state.anchored)
   measure(root, state, width)
@@ -468,6 +484,9 @@ function services.show(panel, surface, root)
   if previous then
     spare.recycle(previous)
   end
+
+  -- the components that this show's build did not ask for are no longer shown, so their states go
+  context.sweep(state)
 end
 
 -- a setting may change a size or a font, so the next show reads them again
@@ -475,7 +494,6 @@ ecs.event.subscribe("ecs.settingChanged", function()
   vars.settingsChanged = true
 end)
 
--- turns the inspector on or off, for every panel that ui shows
 -- gives copies of ui's own styles, so a plugin that changes one changes only its own
 function services.styles()
   local copies = {}
@@ -487,6 +505,7 @@ function services.styles()
   return copies
 end
 
+-- turns the inspector on or off, for every panel that ui shows
 function services.inspect()
   vars.inspecting = not vars.inspecting
 
@@ -508,7 +527,6 @@ function services.inspected(panel)
   return { type = node.type, id = node.id, x = box.x, y = box.y, width = box.width, height = box.height }
 end
 
--- forgets a panel's state; call it from the panel's destroy
 -- the sections of a panel that ui keeps closed, by id, which a panel that does not use ui.panelType saves and gives back itself (DESIGN 5)
 function services.folds(panel)
   return panelState(panel).folds
@@ -519,15 +537,17 @@ function services.setFolds(panel, folds)
   panel:redraw()
 end
 
+-- forgets a panel's state; call it from the panel's destroy
 function services.forget(panel)
   -- the core closes a closing panel's tooltip, so its timer only stops
   if panels[panel] and panels[panel].tooltipTimer then
     panels[panel].tooltipTimer:stop()
   end
 
-  -- the textures of the images that only this panel showed are freed
+  -- the textures of the images that only this panel showed are freed, and its components' states go
   if panels[panel] then
     onGpu.keep(panels[panel].textures, nil)
+    context.unmountAll(panels[panel])
   end
 
   panels[panel] = nil
@@ -547,7 +567,7 @@ function services.popup(panel, desc)
     width = desc.width,
     height = desc.height,
     draw = function(surface)
-      services.show(popup, surface, desc.view(surface))
+      services.show(popup, surface, context.within(popup, desc.view, surface))
     end,
     event = function(event)
       if not handleEvent(popup, event) and desc.event then
@@ -584,15 +604,37 @@ function services.hostPopup(popup, look)
   end
 end
 
--- completes a panel type's description with ui's part: its draw shows what view gives, its event gives each event to ui first and the
--- type's own event the events ui did not take, and its destroy forgets the panel before the type's own destroy. Each panel's state is the
--- type's own, which its create gives, kept with the panel, so the type's functions get their own state, as C's Ui_PanelType does. The plugin
--- registers what it gives with ecs.panel.registerType, so the type is the plugin's own.
 -- the surface that ui.panelType gives its panels now: "gpu" when the setting ui.gpu is on and gpu can draw, else "pixels"
 function services.surfaceType()
   return ecs.setting.get("ui.gpu") and onGpu.available() and "gpu" or "pixels"
 end
 
+-- ui's part of a panel's saved state: the sections it keeps closed and the components' states that persist, or nil when it has none
+function services.saved(panel)
+  local state = panelState(panel)
+  local states = context.saved(state)
+
+  if next(state.folds) == nil and states == nil then
+    return nil
+  end
+
+  return { folds = next(state.folds) ~= nil and state.folds or nil, states = states }
+end
+
+-- gives a panel ui's part of its saved state back, as saved gave it
+function services.restore(panel, saved)
+  local state = panelState(panel)
+  saved = type(saved) == "table" and saved or {}
+  state.folds = type(saved.folds) == "table" and saved.folds or {}
+  context.restore(state, saved.states)
+end
+
+-- completes a panel type's description with ui's part: its draw shows what view gives, then runs the type's afterShow, its event gives each
+-- event to the type's beforeEvent, then to ui, then to the type's own event, the events that neither took, and its destroy forgets the
+-- panel before the type's own destroy. Each panel's state is the type's own, which its create gives, kept with the panel, so the type's
+-- functions get their own state, as C's Ui_PanelType does; its saved state holds ui's part, the closed sections and the components' states
+-- that persist, beside the type's own, once there is one (DESIGN 5). The plugin registers what it gives with ecs.panel.registerType, so
+-- the type is the plugin's own
 function services.panelType(desc)
   ecs.check(type(desc) == "table" and type(desc.view) == "function", "ui.panelType needs view, a function that gives the panel's elements.")
   ecs.check(desc.draw == nil, "ui.panelType draws the panel itself; a panel type built with it gives view, not draw.")
@@ -603,17 +645,17 @@ function services.panelType(desc)
   end
 
   local create, view, event, destroy, saveState, save = desc.create, desc.view, desc.event, desc.destroy, desc.saveState, desc.save
-  completed.view = nil
+  local afterShow, beforeEvent = desc.afterShow, desc.beforeEvent
+  completed.view, completed.afterShow, completed.beforeEvent = nil, nil, nil
 
   -- the setting ui.gpu puts the panels on the GPU, where gpu can draw; a type that asks for the GPU itself is on it either way
   if services.surfaceType() == "gpu" then
     completed.surface = "gpu"
   end
 
-  -- the panel's saved state holds ui's part, which sections are closed, beside the type's own, once a section is closed (DESIGN 5)
   function completed.create(panel, saved, version)
     if type(saved) == "table" and type(saved.ui) == "table" then
-      panelState(panel).folds = type(saved.ui.folds) == "table" and saved.ui.folds or {}
+      services.restore(panel, saved.ui)
       saved = saved.own
     end
 
@@ -621,12 +663,23 @@ function services.panelType(desc)
   end
 
   function completed.draw(made, surface)
-    services.show(made.panel, surface, view(made.own, surface))
+    local panel = made.panel
+    services.show(panel, surface, context.within(panel, view, made.own, surface))
+
+    if afterShow then
+      context.within(panel, afterShow, made.own)
+    end
   end
 
   function completed.event(made, panelEvent)
-    if not handleEvent(made.panel, panelEvent) and event then
-      event(made.own, panelEvent)
+    local panel = made.panel
+
+    if beforeEvent and context.within(panel, beforeEvent, made.own, panelEvent) then
+      return
+    end
+
+    if not handleEvent(panel, panelEvent) and event then
+      context.within(panel, event, made.own, panelEvent)
     end
   end
 
@@ -640,13 +693,13 @@ function services.panelType(desc)
 
   function completed.saveState(made)
     local own = saveState and saveState(made.own)
-    local folds = panelState(made.panel).folds
+    local kept = services.saved(made.panel)
 
-    if next(folds) == nil then
+    if kept == nil then
       return own
     end
 
-    return { ui = { folds = folds }, own = own }
+    return { ui = kept, own = own }
   end
 
   completed.save = save and function(made)
