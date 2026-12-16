@@ -3,6 +3,6 @@ return {
   name = "web",
   version = "0.1.0",
   api = 8,
-  description = "HTTP and HTTPS requests, and WebSocket connections, that never block the program; a standard plugin",
+  description = "Non-blocking HTTP/HTTPS client and WebSockets",
   type = "native",
 }

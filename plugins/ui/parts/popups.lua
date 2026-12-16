@@ -617,7 +617,7 @@ local function openColorPicker(panel, state, node)
         alphas,
         -- the colour's text, as onChange will get it, which takes a typed colour too: #RRGGBB, #RRGGBBAA or #RGB, with or without #
         elements.field(text(), { id = "hex", stretch = true, size = node.size, font = node.font, valid = typedValid,
-          tooltip = "The colour as #RRGGBB" .. (node.alpha and " or #RRGGBBAA" or "") .. "; Return takes a typed one",
+          tooltip = "Hex colour (#RRGGBB" .. (node.alpha and " or #RRGGBBAA" or "") .. "); press Enter to apply",
           onChange = function(typed)
             typedValid = inside.typedColor(typed, node.alpha) ~= nil
           end,

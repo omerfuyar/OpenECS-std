@@ -3,7 +3,7 @@ return {
   name = "markdown",
   version = "0.1.0",
   api = 8,
-  description = "Markdown, as GitHub writes it, read into a tree of nodes, or into ui's elements for notes and help panels",
+  description = "GitHub-flavored Markdown parser and UI renderer",
   depends = { fs = "0.1" },
   type = "native",
 }

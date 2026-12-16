@@ -267,7 +267,7 @@ function Settings:settingRow(setting)
   local reset = changed and ui.button({ ui.icon("reset") }, {
     id = "reset:" .. setting.name,
     slot = "end",
-    tooltip = "Reset: back to " .. show(valueBelowUser(setting)),
+    tooltip = "Reset to " .. show(valueBelowUser(setting)),
     onClick = function()
       self:set(setting, nil)
     end,
@@ -337,7 +337,7 @@ function Settings:view()
   end
 
   if #sections == 0 then
-    sections[1] = ui.text("No setting matches the search.", { style = STYLES.note })
+    sections[1] = ui.text("No matching settings.", { style = STYLES.note })
   end
 
   -- a setting that settings.show named is scrolled to once the list has a layout: the first draw of a new window lays it out, and the next scrolls

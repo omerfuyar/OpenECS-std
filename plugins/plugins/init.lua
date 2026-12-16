@@ -133,8 +133,7 @@ local function buttons(entry)
     toggle = ui.button("Disable", {
       id = "disable:" .. entry.name,
       disabled = blocked,
-      tooltip = blocked and ("Needed by %s, which %s enabled: disable %s first"):format(names(entry.neededBy), #entry.neededBy == 1 and "is" or "are",
-        #entry.neededBy == 1 and "it" or "them") or ("Disable " .. entry.name .. ", and close its panels"),
+      tooltip = blocked and ("Required by enabled plugin(s): %s"):format(names(entry.neededBy)) or ("Disable " .. entry.name .. " and close its panels"),
       onClick = function()
         ecs.plugins.disable(entry.name)
       end,
@@ -142,7 +141,7 @@ local function buttons(entry)
   else
     toggle = ui.button("Enable", {
       id = "enable:" .. entry.name,
-      tooltip = #(entry.depends or {}) > 0 and ("Enable " .. entry.name .. ", and " .. names(entry.depends) .. ", which it needs") or ("Enable " .. entry.name),
+      tooltip = #(entry.depends or {}) > 0 and ("Enable " .. entry.name .. " and dependencies (" .. names(entry.depends) .. ")") or ("Enable " .. entry.name),
       onClick = function()
         ecs.plugins.enable(entry.name)
       end,
@@ -153,7 +152,7 @@ local function buttons(entry)
   local reload = ui.button("Reload", {
     id = "reload:" .. entry.name,
     disabled = not reloads,
-    tooltip = reloads and ("Read " .. entry.name .. "'s files again, and the plugins that need it") or "Only an enabled plugin reloads: enable it first",
+    tooltip = reloads and ("Reload " .. entry.name .. " and dependent plugins") or "Enable this plugin first to reload it",
     onClick = function()
       ecs.plugins.reload(entry.name)
     end,

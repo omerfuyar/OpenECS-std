@@ -3,7 +3,7 @@ return {
   name = "syntax",
   version = "0.1.0",
   api = 8,
-  description = "Syntax highlighting of C, Lua, JSON and GLSL with tree-sitter: highlighted ranges, or ui's spans for each line",
+  description = "Syntax highlighting for C, Lua, JSON, and GLSL",
   depends = { fs = "0.1" },
   type = "native",
 }
