@@ -191,6 +191,8 @@ static void BuildPlugin(const char *path, const char *name);
 
 #pragma endregion Declarations
 
+#pragma region Main
+
 int main(int argc, char **argv)
 {
     // the help stops the build here
@@ -210,6 +212,10 @@ int main(int argc, char **argv)
 
     return 0;
 }
+
+#pragma endregion Main
+
+#pragma region Arguments
 
 /// @brief Reads every flag into CONFIG. Returns false when the flags ask for the help, which it prints.
 static bool ReadArguments(int argc, char **argv)
@@ -312,6 +318,10 @@ static void SetBuildFlags(bool ownCode)
     }
 }
 
+#pragma endregion Arguments
+
+#pragma region Folders
+
 /// @brief A folder that ForEachFolder lists, and the function it calls.
 typedef struct FolderVisit
 {
@@ -350,6 +360,10 @@ static bool HasCode(const char *path)
     SHU_UtilListDirectory(path, false, FindCode, &code);
     return code;
 }
+
+#pragma endregion Folders
+
+#pragma region Libraries
 
 /// @brief Compiles a library of dependencies/ into a static archive in a folder. Like OpenECS's dependencies, it gets neither the warnings, nor the static analyzer, nor the sanitizers (OpenECS DESIGN 17.3).
 static void BuildLibrary(const Library *library, const char *folder)
@@ -467,6 +481,10 @@ static char *CppLibrary(void)
 
     return path;
 }
+
+#pragma endregion Libraries
+
+#pragma region Plugins
 
 /// @brief The needs of a plugin, by its name; a plugin that compiles in no code of std's dependencies needs nothing, and keeps the analyzer.
 static const PluginNeeds *FindNeeds(const char *name)
@@ -670,3 +688,5 @@ static void BuildPlugin(const char *path, const char *name)
 
     BuildNative(name, root, output);
 }
+
+#pragma endregion Plugins
