@@ -940,7 +940,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     const ECSSettingDesc timeout = {
         .name = "timeout",
         .type = ECSSettingType_Number,
-        .description = "Seconds a request may take to connect, or wait while no bytes come, before it fails; 0 for no limit of its own",
+        .description = "Timeout in seconds for connecting and stalled transfers (0 for no timeout)",
         .defaultNumber = 30.0,
     };
 

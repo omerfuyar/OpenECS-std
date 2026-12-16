@@ -4,6 +4,6 @@ return {
   version = "0.1.0",
   api = 8,
   type = "lua",
-  description = "A log whose lines may name a file and a line, which a click opens in a code editor",
+  description = "Log panel with clickable file and line links",
   depends = { ui = "0.1", process = "0.1", fs = "0.1", settings = "0.1" },
 }

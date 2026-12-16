@@ -3,6 +3,6 @@ return {
   name = "regex",
   version = "0.1.0",
   api = 8,
-  description = "Regular expressions on UTF-8 text with PCRE2: test, match, find every match, replace and split",
+  description = "UTF-8 regular expressions (PCRE2)",
   type = "native",
 }

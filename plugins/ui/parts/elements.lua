@@ -950,7 +950,7 @@ function elements.path(text, props)
     end
   end
 
-  local browse = elements.button("…", { id = props.id .. ":browse", tooltip = "Choose with the file dialog", onClick = function()
+  local browse = elements.button("…", { id = props.id .. ":browse", tooltip = "Browse", onClick = function()
     local filters = props.pattern and { { name = props.pattern, pattern = props.pattern } } or nil
     local location = props.location or (text ~= nil and text ~= "" and text) or nil
     local ok, message = ecs.dialog.show({ type = props.dialog or "openFile", filters = filters, location = location }, function(files)
@@ -981,7 +981,7 @@ function elements.search(query, props)
   local id = props.id or "search"
   query = tostring(query or "")
   local rowProps = { id = id .. ":search", gap = 4 }
-  local fieldProps = { id = id, grow = 1, placeholder = "Search", tooltip = "Shows only what holds each word typed", keys = "Ctrl+F" }
+  local fieldProps = { id = id, grow = 1, placeholder = "Search", tooltip = "Filter by typed words", keys = "Ctrl+F" }
 
   -- the row takes the place the search has in its parent, and the field the rest of its props
   for name, value in pairs(props) do

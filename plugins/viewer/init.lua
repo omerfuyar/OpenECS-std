@@ -94,7 +94,7 @@ end
 
 function Viewer:show(surface)
   if not self.path then
-    return ui.column({ padding = 8, gap = 6 }, { ui.text("No file is open.", { style = STYLES.note }) })
+    return ui.column({ padding = 8, gap = 6 }, { ui.text("No file open.", { style = STYLES.note }) })
   end
   local view = self.view
   local shown
@@ -104,7 +104,7 @@ function Viewer:show(surface)
     -- a view in C gives a description of its elements, which ui builds; one in Lua gives the elements
     shown = ui.build(self.panel, view.view(self.data, self.panel, surface))
   else
-    shown = ui.text("No view shows this file.", { style = STYLES.note, wrap = true })
+    shown = ui.text("No preview available for this file type.", { style = STYLES.note, wrap = true })
   end
   -- the caption after the view, which may have changed what it shows, as a click does
   local header = ("%s, %d bytes"):format(self.path, self.size or 0)

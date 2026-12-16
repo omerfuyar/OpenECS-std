@@ -3,6 +3,6 @@ return {
   name = "notify",
   version = "0.1.0",
   api = 8,
-  description = "Desktop notifications with buttons, and tray icons with menus, whose clicks come back as events",
+  description = "Desktop notifications and system tray icons",
   type = "native",
 }

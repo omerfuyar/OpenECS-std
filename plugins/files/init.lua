@@ -942,7 +942,7 @@ function Files:tree()
   local nodes = { { id = "", label = folder:match("([^/\\]+)[/\\]$") or "/", children = #top > 0 and top or nil } }
   return ui.tree(nodes, {
     id = "tree", open = open, selected = self.treeChosen or (self.dir == "" and "" or self.dir:sub(1, -2)), width = self.treeWidth, grow = 0, stretch = true,
-    tooltip = "A right click opens a menu",
+    tooltip = "Right-click for options",
     -- as in every tree (OpenECS-std DESIGN 5): a press, or Up and Down, chooses a folder, for its menu and keys, and the grid stays where it is;
     -- a double click, or Return, shows it in the grid; its arrow, or Right and Left, opens or closes it
     onSelect = function(id)
@@ -986,7 +986,7 @@ end
 function Files:grid()
   local dir = self.dir
   -- a file dropped on a folder of the path moves there, so a file leaves the shown folder without the tree
-  local crumbs = { ui.button(folder:match("([^/\\]+)[/\\]$") or "/", { id = "crumb:", tooltip = "Show this folder", onClick = function()
+  local crumbs = { ui.button(folder:match("([^/\\]+)[/\\]$") or "/", { id = "crumb:", tooltip = "Open this folder", onClick = function()
     self:showFolder("")
   end, onDragOver = function()
     self.dropTarget = "crumb:"
@@ -1000,7 +1000,7 @@ function Files:grid()
     walked ..= part .. "/"
     local at = walked
     crumbs[#crumbs + 1] = ui.text("›", { style = STYLES.note })
-    crumbs[#crumbs + 1] = ui.button(part, { id = "crumb:" .. at, tooltip = "Show this folder", onClick = function()
+    crumbs[#crumbs + 1] = ui.button(part, { id = "crumb:" .. at, tooltip = "Open this folder", onClick = function()
       self:showFolder(at)
     end, onDragOver = function()
       self.dropTarget = "crumb:" .. at
@@ -1079,7 +1079,7 @@ function Files:grid()
       self:drop(dataType, value, dir)
     end }, {
       #tiles > 0 and ui.row({ gap = 4, wrap = true }, tiles)
-        or ui.text(self.search and "No file's name holds the text." or "The folder is empty.", { style = STYLES.note }),
+        or ui.text(self.search and "No matching files." or "Empty folder.", { style = STYLES.note }),
     }),
   })
 end
@@ -1088,7 +1088,7 @@ function Files:draw(surface)
   self.scale = surface.scale
   local children = {}
   if folder == "" then
-    children[1] = ui.text("No folder is open.", { style = STYLES.note })
+    children[1] = ui.text("No folder open.", { style = STYLES.note })
   else
     -- the grid's folder goes up to the nearest that is there, after a delete or a move outside the tool
     while self.dir ~= "" and not isFolder(self.dir:sub(1, -2)) do
@@ -1099,13 +1099,13 @@ function Files:draw(surface)
     if asking then
       children[#children + 1] = ui.row({ gap = 4, align = "center" }, {
         ui.text(asking.label),
-        ui.field(asking.text, { id = "name", grow = 1, tooltip = "Return takes the name; a name with folders moves the file", onChange = function(text)
+        ui.field(asking.text, { id = "name", grow = 1, tooltip = "Press Enter to confirm; include slashes to move into folders", onChange = function(text)
           asking.text = text
         end, onSubmit = function(text)
           self.asking = nil
           self:finish(asking, text)
         end }),
-        ui.button("Cancel", { id = "cancel", tooltip = "Close the field", onClick = function()
+        ui.button("Cancel", { id = "cancel", tooltip = "Cancel", onClick = function()
           self.asking = nil
         end }),
       })
@@ -1114,10 +1114,10 @@ function Files:draw(surface)
       children[#children + 1] = ui.text(tostring(self.message), { color = "error", wrap = true })
     end
     children[#children + 1] = ui.row({ gap = 6, align = "center" }, {
-      ui.toggle(self.treeShown, { id = "folders", label = "Folders", tooltip = "Show the tree of folders beside the grid", onChange = function(on)
+      ui.toggle(self.treeShown, { id = "folders", label = "Folders", tooltip = "Show folder tree", onChange = function(on)
         self.treeShown = on
       end }),
-      ui.toggle(self.locked, { id = "lock", label = "Lock", tooltip = "Stay where it is when the tool shows another file", onChange = function(on)
+      ui.toggle(self.locked, { id = "lock", label = "Lock", tooltip = "Keep current folder when other panels select a file", onChange = function(on)
         self.locked = on
       end }),
       ui.search(self.search or "", { grow = 1, placeholder = "Search files", onChange = function(text)
@@ -1136,7 +1136,7 @@ function Files:draw(surface)
       body[1] = self:tree()
       -- the divider is clickable, so it lights up under the pointer; Files.event takes its drag
       body[2] = ui.row({ id = "divider", width = DIVIDER, stretch = true, align = "center", hoverBackground = "hover",
-        tooltip = "Drag to change the tree's width", onClick = function() end }, { ui.separator({ id = "dividerLine", vertical = true, stretch = true }) })
+        tooltip = "Drag to resize folder tree", onClick = function() end }, { ui.separator({ id = "dividerLine", vertical = true, stretch = true }) })
     end
     body[#body + 1] = self:grid()
     children[#children + 1] = ui.row({ id = "body", grow = 1, stretch = true, gap = 2 }, body)

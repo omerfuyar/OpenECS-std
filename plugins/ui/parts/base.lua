@@ -31,15 +31,15 @@ end
 
 -- sizes in layout units, which the user can change as settings of the plugin
 local SIZES = {
-  { "paddingX",       8,  "Room left and right of the text of buttons, fields and lists" },
-  { "paddingY",       3,  "Room above and below the text of buttons, fields and lists" },
-  { "checkSize",      14, "Size of a toggle's box, and of a slider's knob" },
-  { "fieldWidth",     120, "Width of a field or slider that is not stretched" },
-  { "numberWidth",    64, "Width of a number field that is not stretched" },
-  { "scrollbarWidth", 8,  "Width of a scroll bar" },
-  { "radius",         3,  "Radius of the corners of buttons, fields, check boxes and popups; 0 makes them square" },
-  { "thumbMin",       24, "Shortest length of a scroll bar's thumb" },
-  { "wheelStep",      48, "Distance a wheel step scrolls" },
+  { "paddingX",       8,  "Horizontal padding inside buttons, fields, and lists" },
+  { "paddingY",       3,  "Vertical padding inside buttons, fields, and lists" },
+  { "checkSize",      14, "Size of checkboxes and slider knobs" },
+  { "fieldWidth",     120, "Default width of text fields and sliders" },
+  { "numberWidth",    64, "Default width of number fields" },
+  { "scrollbarWidth", 8,  "Width of scrollbars" },
+  { "radius",         3,  "Corner radius for widgets and popups (0 for square)" },
+  { "thumbMin",       24, "Minimum length of scrollbar thumbs" },
+  { "wheelStep",      48, "Scroll distance per mouse wheel step" },
 }
 
 local size = {}
@@ -66,7 +66,7 @@ ecs.setting.declare({
   name = "gpu",
   type = "bool",
   default = true,
-  description = "Draw ui's panels on the GPU, where there is one, else into pixels; panels take it when their plugin loads, so at the next start",
+  description = "Render UI panels on the GPU when available (takes effect on restart)",
 })
 
 readSizes()

@@ -475,7 +475,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 
     const ECSSettingDesc background = {.name = "background",
                                        .type = ECSSettingType_Bool,
-                                       .description = "Read the gamepads while another program has the keyboard's focus",
+                                       .description = "Read gamepads even when the window is not focused",
                                        .Changed = GamepadBackgroundChanged};
     SHU_ReturnResult(ECSSetting_Declare(plugin, &background));
     GamepadBackgroundChanged(nullptr);

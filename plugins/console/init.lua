@@ -39,13 +39,13 @@ local DEFAULT_SOURCE = "output" -- the source of an entry whose adder names none
 ecs.setting.declare({
   name = "editor",
   type = "string",
-  description = "The command that opens a file at a line in a code editor; {file} and {line} stand for them",
+  description = "Command template to open a file at a line in an editor ({file} and {line} placeholders)",
   default = "code --goto {file}:{line}",
 })
 ecs.setting.declare({
   name = "show",
   type = "choice",
-  description = "The level that a new console's Show dropdown shows the entries from, with the levels above it; a console keeps its own choice",
+  description = "Default minimum log level shown when opening a new Console",
   choices = NAMES,
   default = "Warning",
 })
@@ -53,7 +53,7 @@ ecs.setting.declare({
 ecs.setting.declare({
   name = "sort",
   type = "choice",
-  description = "The order that a new console's Sort dropdown shows the entries in; a console keeps its own choice",
+  description = "Default entry sort order when opening a new Console",
   choices = SORT_NAMES,
   default = "Newest first",
 })
@@ -188,7 +188,7 @@ local function linksOfText(text, given)
     if ecs.setting.explain(name) then
       local label = "Open the setting " .. name
       if not texts[label] then
-        out[#out + 1] = { text = label, tooltip = "Open the Settings window at " .. name, onClick = function()
+        out[#out + 1] = { text = label, tooltip = "Open Settings at " .. name, onClick = function()
           settings.show(name)
         end }
       end
@@ -280,9 +280,9 @@ local function entryBox(entry, chosen)
   return ui.column({ id = "entry" .. entry.serial, padding = 4, gap = 2, background = chosen and "selected" or "tabRow", border = color or "frame" }, {
     ui.row({ gap = 8 }, {
       ui.text(entry.time, { style = STYLES.note }),
-      ui.text(entry.source, { style = STYLES.note, tooltip = "Where it comes from" }),
+      ui.text(entry.source, { style = STYLES.note, tooltip = "Source" }),
       entry.file and ui.text({ { text = entry.file .. ":" .. (entry.line or 1), link = "open" } }, {
-        style = STYLES.note, tooltip = "Open the file at the line in the code editor", onLink = function()
+        style = STYLES.note, tooltip = "Open in code editor", onLink = function()
           openFile(entry.file, entry.line)
         end,
       }) or false,
@@ -290,7 +290,7 @@ local function entryBox(entry, chosen)
       ui.space(),
       -- the count of an entry added again in a row, bold, larger, in its level's colour or the accent, so it stands out
       entry.count > 1 and ui.text({ { text = "×" .. entry.count, bold = true, color = color or "accent" } },
-        { id = "count" .. entry.serial, size = (ecs.setting.get("ecs.fontSize") or 14) * COUNT_SIZE, tooltip = "Added this many times in a row" }) or false,
+        { id = "count" .. entry.serial, size = (ecs.setting.get("ecs.fontSize") or 14) * COUNT_SIZE, tooltip = "Repeated this many times" }) or false,
     }),
     ui.text(entry.text, { font = "mono", color = color, wrap = true }),
   })
@@ -425,7 +425,7 @@ function Console:draw(surface)
   end
   self.shown, self.built = #shown, #items
   if #shown == 0 then
-    items[1] = ui.text(#entries == 0 and "Nothing was printed yet." or "The filters hide every entry.", { style = STYLES.note, selectable = false })
+    items[1] = ui.text(#entries == 0 and "No log entries yet." or "All entries are hidden by the filters.", { style = STYLES.note, selectable = false })
   end
   -- the search shows only the entries that hold each word typed
   local header = {}
@@ -448,18 +448,18 @@ function Console:draw(surface)
   header[#header + 1] = ui.text("Show", { style = STYLES.note })
   -- each dropdown is as wide as its longest choice
   header[#header + 1] = ui.dropdown(chosen, choices, {
-    id = "show", tooltip = "Show the entries of this level and the levels above it: Error shows errors, Warning warnings and errors, Info info too, and Debug every entry; a level without entries is left out", onChange = function(choice)
+    id = "show", tooltip = "Minimum log level to show (empty levels are hidden)", onChange = function(choice)
       self.show = levels[choice]
     end,
   })
   -- the Sort dropdown orders the entries; a change shows the edge where new ones come
   header[#header + 1] = ui.text("Sort", { style = STYLES.note })
   header[#header + 1] = ui.dropdown(SORT_RANKS[self.sort], SORT_NAMES, {
-    id = "sort", tooltip = "The order of the entries: the newest first, the oldest first, the errors first, or by where they come from, each the newest first", onChange = function(choice)
+    id = "sort", tooltip = "Sort order for log entries", onChange = function(choice)
       self.sort, self.follow = SORTS[choice], true
     end,
   })
-  header[#header + 1] = ui.button("Clear", { id = "clear", tooltip = "Take out every entry", onClick = function()
+  header[#header + 1] = ui.button("Clear", { id = "clear", tooltip = "Clear all log entries", onClick = function()
     entries = {}
     redraw()
   end })
@@ -467,7 +467,7 @@ function Console:draw(surface)
   local sources = { ui.text("Sources", { style = STYLES.note }) }
   for _, source in ipairs(filtered.sources) do
     sources[#sources + 1] = ui.toggle(not self.hiddenSources[source], {
-      id = "source:" .. source, look = "check", label = source, tooltip = "Show the entries from here",
+      id = "source:" .. source, look = "check", label = source, tooltip = "Filter entries from this source",
       onChange = function(on)
         self.hiddenSources[source] = not on or nil
       end,
