@@ -1354,7 +1354,9 @@ function Files:event(event)
     end
   elseif event.type == "pointerMove" and self.pressed then
     -- files are dragged out of the grid as a list of paths, as another application's files come
-    if math.abs(event.x - self.pressX) + math.abs(event.y - self.pressY) > 8 then
+    -- as far as a tab's drag goes before it moves, ecs.dragThreshold in layout units, which are scale pixels of the surface
+    local threshold = (tonumber(ecs.setting.get("ecs.dragThreshold")) or 8) * (self.scale or 1)
+    if math.abs(event.x - self.pressX) + math.abs(event.y - self.pressY) > threshold then
       local paths = {}
       local chosen = (self.chosen and self.chosen[self.pressed]) and self:selectedList() or { self.pressed }
       for _, id in ipairs(chosen) do
@@ -1389,6 +1391,15 @@ function Files:event(event)
     return
   end
   ui.event(self.panel, event)
+  -- over the divider, and while it drags, the pointer shows two arrows across, as over a divider between side-by-side panels (OpenECS
+  -- DESIGN 4); ui changes the shape only when what it wants changes, so it keeps this one
+  if event.type == "pointerMove" then
+    local over = self.resizing ~= nil or (self.treeShown and self:within("divider", event))
+    if over ~= (self.overDivider == true) then
+      self.overDivider = over
+      self.panel.cursor = over and "resizeX" or "default"
+    end
+  end
 end
 
 -- what a restored panel takes back, and the pictures, marks, chosen files, navigation state and drop hover which a test reads
@@ -1403,7 +1414,7 @@ function Files:testState()
   return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, chosen = self:selectedList(),
     treeShown = self.treeShown, treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = self.icons, marks = self.marks,
     message = self.message, canBack = self:canBack(), canForward = self:canForward(), dropTarget = self.dropTarget,
-    marquee = self.marquee and self.marquee.active or nil }
+    marquee = self.marquee and self.marquee.active or nil, cursor = self.panel.cursor }
 end
 
 function Files:destroy()

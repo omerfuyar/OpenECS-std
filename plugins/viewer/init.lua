@@ -112,7 +112,7 @@ function Viewer:show(surface)
   if caption and caption ~= "" then
     header = header .. ", " .. caption
   end
-  return ui.column({ padding = 8, gap = 6 }, { ui.text(header, { style = STYLES.note, wrap = true }), shown })
+  return ui.column({ padding = 8, gap = 6 }, { ui.text(header, { id = "header", style = STYLES.note, wrap = true }), shown })
 end
 
 function Viewer.create(panel, saved, version)
@@ -169,10 +169,13 @@ ecs.event.subscribe("ecs.pluginsChanged", function()
   refresh()
 end)
 
--- The standard views (DESIGN 30). An image fills the panel: a big one whole, and a small one by a whole number of times, at most 16.
-local function fit(data, surface)
+-- The standard views (DESIGN 30). An image fills the panel below its header: a big one whole, and a small one by a whole number of times,
+-- at most 16. The header's height is the last show's, as a long path wraps, a line's before the first.
+local function fit(data, surface, panel)
   local w, h = data.width, data.height
-  local roomW, roomH = surface.width / surface.scale - 16, surface.height / surface.scale - 48
+  local header = panel and ui.rect(panel, "header")
+  local roomW = surface.width / surface.scale - 16
+  local roomH = surface.height / surface.scale - 16 - 6 - (header and header.height or 26)
   if w > 0 and h > 0 and roomW > 0 and roomH > 0 then
     local scale = math.min(roomW / w, roomH / h)
     return scale >= 1 and math.min(16, math.floor(scale)) or scale
@@ -188,11 +191,13 @@ registerView("viewer", "image", function(path)
     loaded:free()
   end
   return data
-end, function(data, _, surface)
-  local scale = fit(data, surface)
+end, function(data, panel, surface)
+  local scale = fit(data, surface, panel)
+  -- the caption, which the header shows after the view is made, says the scale that the view took
+  data.shown = scale
   return ui.image(data.path, scale and { width = data.width * scale, height = data.height * scale } or {})
 end, nil, function(data, surface)
-  local scale = fit(data, surface)
+  local scale = data.shown or fit(data, surface)
   return scale and ("%d × %d, shown at %d%%"):format(data.width, data.height, math.floor(scale * 100 + 0.5)) or ""
 end)
 

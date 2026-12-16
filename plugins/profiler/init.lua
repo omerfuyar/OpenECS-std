@@ -252,8 +252,8 @@ end
 
 function Profiler:view()
   local measuring = ecs.setting.get("ecs.profile") == true
-  -- its switches and buttons are a bar along the top, over what it shows
-  local bar = ui.row({ style = STYLES.bar, gap = 12, align = "center" }, {
+  -- its switches and buttons are a bar along the top, over what it shows, which wraps in a narrow panel
+  local bar = ui.row({ style = STYLES.bar, gap = 12, align = "center", wrap = true }, {
     ui.toggle(measuring, {
       id = "measure",
       label = "Measure",

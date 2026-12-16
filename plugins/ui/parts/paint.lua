@@ -118,8 +118,10 @@ local function paintSelector(node, surface, state, hover)
     local choice = node.choices[i]
     local over = hover and (state.pointerX or 0) >= rect.x and (state.pointerX or 0) < rect.x + rect.width
 
+    -- the choice under the pointer lights, and takes the accent while it is pressed, as a button does
     if choice == node.value or over then
-      draw.rounded(surface, rect.x, box.y, rect.width, box.height, size.radius, choice == node.value and "selected" or "buttonHover")
+      local pressed = over and state.pressed == node
+      draw.rounded(surface, rect.x, box.y, rect.width, box.height, size.radius, pressed and "accent" or choice == node.value and "selected" or "buttonHover")
     end
 
     if node.labels and node.labels[i] then
@@ -145,8 +147,9 @@ function inside.tabs()
     local choice = node.choices[i]
     local over = hover and (state.pointerX or 0) >= rect.x and (state.pointerX or 0) < rect.x + rect.width
 
+    -- the tab under the pointer lights, more while it is pressed, as a list's row does
     if over and choice ~= node.value then
-      draw.rounded(surface, rect.x, box.y, rect.width, box.height - 1, size.radius, "hover")
+      draw.rounded(surface, rect.x, box.y, rect.width, box.height - 1, size.radius, state.pressed == node and "selected" or "hover")
     end
 
     if choice == node.value then
@@ -170,7 +173,7 @@ local function paintTabs(node, surface, state)
   inside.clip(surface, box.x, box.y, box.width, box.height, inside.tabs, node, state)
 end
 
-local function paintToggle(node, surface, hover)
+local function paintToggle(node, surface, hover, pressed)
   local box = node.layout
   local font, textSize = fontOf(node), node.size or fontSize()
   local check = size.checkSize
@@ -178,12 +181,12 @@ local function paintToggle(node, surface, hover)
   local labelX = box.x + check
 
   if node.look == "switch" then
-    draw.rounded(surface, box.x, checkY, 2 * check, check, check / 2, node.on and "accent" or "field")
+    draw.rounded(surface, box.x, checkY, 2 * check, check, check / 2, node.on and "accent" or pressed and "selected" or "field")
     draw.roundedOutline(surface, box.x, checkY, 2 * check, check, check / 2, 1, hover and "accent" or "frame")
     draw.circle(surface, box.x + (node.on and check or 0) + check / 2, checkY + check / 2, check / 2 - 3, 0, "text")
     labelX = box.x + 2 * check
   else
-    draw.rounded(surface, box.x, checkY, check, check, size.radius, node.on and "accent" or "field")
+    draw.rounded(surface, box.x, checkY, check, check, size.radius, node.on and "accent" or pressed and "selected" or "field")
     draw.roundedOutline(surface, box.x, checkY, check, check, size.radius, 1, hover and "accent" or "frame")
 
     -- a check mark, in the colour of the box when off, so it reads on the accent in both themes; it is triangles, which a show records
@@ -786,7 +789,7 @@ function paint(node, surface, state)
   elseif node.type == "selector" then
     paintSelector(node, surface, state, hover)
   elseif node.type == "toggle" then
-    paintToggle(node, surface, hover)
+    paintToggle(node, surface, hover, state.pressed == node)
   elseif node.type == "curve" then
     inside.paintCurve(node, surface, state, hover)
   elseif node.type == "gradient" then

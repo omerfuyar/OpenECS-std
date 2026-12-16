@@ -304,11 +304,12 @@ function elements.tree(nodes, props)
     local folder = item.children ~= nil
     local shown = folders[index] == "open"
 
-    -- the arrow is a row with onClick, so a press on it toggles, and a press beside it only chooses
+    -- the arrow is a row with onClick, so a press on it toggles, and a press beside it only chooses; it lights under the pointer and while
+    -- pressed, as a clickable row does
     local arrow = elements.space({ width = size.checkSize, grow = 0 })
 
     if folder then
-      arrow = elements.row({ onClick = function()
+      arrow = elements.row({ id = props.id .. ":" .. tostring(item.id) .. ":arrow", hoverBackground = "hover", onClick = function()
         if props.onToggle then
           props.onToggle(item.id, not shown)
         end
@@ -321,7 +322,7 @@ function elements.tree(nodes, props)
       elements.text(item.label or tostring(item.id), { color = item.color }),
     }
 
-    -- the marks are rows with onClick, as the arrow is, so a press on one turns it and does not choose the node
+    -- the marks are rows with onClick, as the arrow is, so a press on one turns it and does not choose the node, and they light as it does
     if item.marks and #item.marks > 0 then
       cells[#cells + 1] = elements.space({ grow = 1 })
 
@@ -330,6 +331,7 @@ function elements.tree(nodes, props)
           id = props.id .. ":" .. tostring(item.id) .. ":" .. tostring(mark.id),
           tooltip = mark.tooltip,
           keys = mark.keys,
+          hoverBackground = "hover",
           onClick = function()
             if props.onMark then
               props.onMark(item.id, mark.id, not mark.on)

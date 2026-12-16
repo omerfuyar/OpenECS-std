@@ -111,6 +111,15 @@ typedef void (*UiClickFunction)(void *user);
 
 /// @brief The props of an element, in the manner of ui.Props. A number left 0, a flag left unset or a text left nullptr is left to ui. Each element uses the ones it knows.
 typedef struct UiProps UiProps;
+
+/// @brief A rectangle in layout units, such as a scroll's marquee.
+typedef struct UiArea
+{
+    f64 x;
+    f64 y;
+    f64 width;
+    f64 height;
+} UiArea;
 typedef struct UiSpan UiSpan;
 
 struct UiProps
@@ -177,6 +186,7 @@ struct UiProps
     bool onSort;                   // a table whose titles are clicked to sort; UI_SORTED takes the column
     const char *dialog;            // a path's file dialog: "openFile", "saveFile" or "openFolder"
     const char *pattern;           // the extensions a path's file dialog shows, such as "ttf;otf"
+    const char *location;          // where a path's file dialog starts, a folder or a file; the field's path if nullptr
     const char *results;           // a search's list that shows what matches, which Up and Down choose in while the search has the keys
     const char *folders;           // a dropdown's separator of folders, such as ".": its choices are paths, in the core's menu by folder, or a folder at a time in a popup
     const char *side;              // a pin's side, which its wires leave it to: "out", to the right, or "in", to the left
@@ -184,6 +194,7 @@ struct UiProps
     f64 grid;                      // a board's grid step, which a drag puts moved blocks on and an arrow moves them by; 16 if 0, none for UI_ZERO
     f64 minZoom;                   // a board's least zoom, 0.25 if 0
     f64 maxZoom;                   // a board's greatest zoom, 2 if 0
+    UiArea marquee;                // a rectangle painted over a scroll's content, such as a drag's choice of a grid's items, in layout units; none while its width or height is 0
     void *user;                    // what onDrag, onDragOver, onDrop and onMenu get first
     UiDragFunction onDrag;         // a list's, a table's or a tree's items are dragged, or another element, such as a pin, with its id as the item
     UiDragOverFunction onDragOver; // says where dropped data may land; it needs onDrop
@@ -200,7 +211,7 @@ typedef struct UiStyles
     UiProps heading; // a heading among items, in the accent
     UiProps note;    // a note, dimmed and small
     UiProps bar;     // a row of tools along a panel's top, a header of its own controls
-    UiProps section; // a section's box: room inside it and between its parts, on the theme's hover colour
+    UiProps section; // a section's box: room inside it and between its parts, on the card's colour
 } UiStyles;
 
 /// @brief How many texts, such as colours, ui's own styles hold, and how long each may be; the Ui keeps copies of them.
@@ -483,6 +494,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetString(table, "sort", props->sort);
     Ui_SetString(table, "dialog", props->dialog);
     Ui_SetString(table, "pattern", props->pattern);
+    Ui_SetString(table, "location", props->location);
     Ui_SetString(table, "results", props->results);
     Ui_SetString(table, "folders", props->folders);
     Ui_SetString(table, "side", props->side);
@@ -493,6 +505,14 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetString(table, "icon", props->icon);
     Ui_SetString(table, "unit", props->unit);
     Ui_SetString(table, "note", props->note);
+    if (props->marquee.width > 0.0 && props->marquee.height > 0.0)
+    {
+        ECSValue *marquee = Ui_SetTable(table, "marquee");
+        Ui_SetNumber(marquee, "x", props->marquee.x);
+        Ui_SetNumber(marquee, "y", props->marquee.y);
+        Ui_SetNumber(marquee, "width", props->marquee.width);
+        Ui_SetNumber(marquee, "height", props->marquee.height);
+    }
 
     const struct
     {

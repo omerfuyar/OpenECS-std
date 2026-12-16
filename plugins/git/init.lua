@@ -46,8 +46,13 @@ local function changed()
   ecs.event.emit("git.changed")
 end
 
+-- a URL's user and password, such as https://me:token@example.com/, which a notice never shows: only what follows the @ is kept
+local function redact(text)
+  return (text:gsub("(%a[%w+.-]*://)[^/@%s]+@", "%1"))
+end
+
 local function say(kind, text)
-  notice = text and { kind = kind, text = (text:gsub("^%s+", ""):gsub("%s+$", "")) } or nil
+  notice = text and { kind = kind, text = redact(text:gsub("^%s+", ""):gsub("%s+$", "")) } or nil
   changed()
 end
 
@@ -569,7 +574,7 @@ local function switch(name)
       local _, last = git({ "stash", "list", "-n", "1", "--format=%gs" })
       local stashed = ok and last:find(STASH .. from, 1, true) ~= nil
       if ok then
-        ok, out, err = git({ "switch", "-q", name })
+        ok, out, err = git({ "switch", "-q", "--", name })
         if not ok and stashed then
           git({ "stash", "pop", "-q" })
         elseif ok and stashed then
@@ -583,7 +588,7 @@ local function switch(name)
         end
       end
     else
-      ok, out, err = git({ "switch", "-q", name })
+      ok, out, err = git({ "switch", "-q", "--", name })
     end
     if ok then
       say("done", "Switched to " .. name .. ".")
@@ -619,7 +624,7 @@ local function setRemote(url)
   end
   queue(function()
     local has = git({ "remote", "get-url", "origin" })
-    local ok, out, err = git({ "remote", has and "set-url" or "add", "origin", url })
+    local ok, out, err = git({ "remote", has and "set-url" or "add", "--", "origin", url })
     if ok then
       say("done", "The remote origin is " .. url .. ".")
     else
@@ -636,7 +641,7 @@ local function makeRepository(url)
     -- git init makes no files beside .git, so a .gitignore that the tool keeps in the folder stays as it is
     local ok, out, err = git({ "init", "-q" })
     if ok and url ~= "" then
-      ok, out, err = git({ "remote", "add", "origin", url })
+      ok, out, err = git({ "remote", "add", "--", "origin", url })
     end
     if ok then
       say("done", "Made a repository.")
@@ -705,7 +710,7 @@ local function abort()
     if switching then
       ok, out, err = git({ "reset", "-q", "--hard" })
       if ok then
-        ok, out, err = git({ "switch", "-q", switching })
+        ok, out, err = git({ "switch", "-q", "--", switching })
       end
       if ok then
         ok, out, err = git({ "stash", "pop", "-q" })
@@ -927,7 +932,8 @@ function Git:conflicts()
       { style = STYLES.note, wrap = true }),
   }
   for _, conflict in ipairs(repo.conflicts) do
-    rows[#rows + 1] = ui.row({ id = "conflict:" .. conflict.path, gap = 6, align = "center" }, {
+    -- the buttons wrap below the path in a narrow panel, as a bar's do
+    rows[#rows + 1] = ui.row({ id = "conflict:" .. conflict.path, gap = 6, align = "center", wrap = true }, {
       ui.text({ letterText("U"), "  ", conflict.path }, { grow = 1 }),
       ui.button("Keep mine", { id = "mine:" .. conflict.path, onClick = function()
         resolve(conflict, true)

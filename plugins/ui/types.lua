@@ -43,6 +43,7 @@
 ---@field heading ui.Style A heading among items, in the accent.
 ---@field note ui.Style A note, dimmed and small.
 ---@field bar ui.Style A row of tools along a panel's top, a header of the panel's own controls, on the tab row's colour.
+---@field section ui.Style A section's box: room inside it and between its parts, on the card's colour.
 
 ---The properties every element takes.
 ---@class ui.Props
@@ -344,6 +345,7 @@
 ---@class ui.PathProps: ui.FieldProps
 ---@field dialog? "openFile"|"saveFile"|"openFolder" The file dialog its button opens; "openFile" if missing.
 ---@field pattern? string The extensions the dialog shows, such as "ttf;otf"; every file if missing.
+---@field location? string Where the dialog starts, a folder or a file; the field's path if missing.
 
 ---A panel type built with ui, which ui.panelType completes for ecs.panel.registerType: view in place of draw, and ui's part in event and destroy.
 ---Each panel's state holds its panel as panel.
