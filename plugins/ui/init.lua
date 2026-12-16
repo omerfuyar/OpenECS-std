@@ -7773,6 +7773,12 @@ end
 function services.show(panel, surface, root)
   local state = panelState(panel)
 
+  -- what the callbacks of described elements got and no one took is forgotten, so each draw takes only what came since the last: their
+  -- macros took it while they described, before the show
+  if next(state.taken) then
+    state.taken = {}
+  end
+
   -- a popup's elements are inside its background and its border, which its host chose: overlay and frame unless it gave others, as ui's
   -- other popups have, and none for false
   if state.popup then
@@ -8528,11 +8534,18 @@ local function build(panel, description)
   return make(description.value, props)
 end
 
--- builds the elements of a description and shows them; what the callbacks got and no one took is forgotten, so each draw takes only what came since the last
+-- builds the elements of a description and shows them
 function services.showDescription(panel, surface, description)
-  local root = build(panel, description)
-  panelState(panel).taken = {}
-  services.show(panel, surface, root)
+  services.show(panel, surface, build(panel, description))
+end
+
+-- the element of a description, which UI_DESCRIBE gives, so another plugin places it among its own elements, as the viewer places a view's;
+-- an element is given as it is, as a description always has props and an element never has
+function services.build(panel, root)
+  if type(root) == "table" and root.props ~= nil then
+    return build(panel, root)
+  end
+  return root
 end
 
 -- takes what a callback of a described element got since the last draw, or nil if it did not run
@@ -9067,6 +9080,14 @@ ecs.service.register({
         .. "@param props The space's properties (ui.Props); it grows unless grow says otherwise\n"
         .. "@return The space",
     fn = elements.space,
+  },
+  build = {
+    sig = "value<ui.Element>(handle<ecs.panel> panel, value root)",
+    doc = "Build the element of a description, as UI_DESCRIBE of ui.h gives it, for a plugin that places it among its own elements; an element is given as it is\n"
+        .. "@param panel The panel that shows it, whose callbacks keep what they get, for take\n"
+        .. "@param root A description (ui.Description), or an element (ui.Element)\n"
+        .. "@return The element",
+    fn = services.build,
   },
   showDescription = {
     sig = "void(handle<ecs.panel> panel, handle<ecs.surface> surface, value<ui.Description> root)",
