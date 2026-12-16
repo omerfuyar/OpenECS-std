@@ -44,6 +44,9 @@ typedef enum UiFlag
 /// @brief How deep containers may be nested.
 #define UI_DEPTH 32
 
+/// @brief The most bytes of the ids of the UI_SCOPEs open at once, with their dots; deeper scopes make the description fail.
+#define UI_SCOPE_TEXT 256
+
 /// @brief How many panel types Ui_PanelType completes in one C file at most; a file may define another number before it includes ui.h.
 #ifndef UI_PANEL_TYPES
 #define UI_PANEL_TYPES 16
@@ -158,7 +161,8 @@ struct UiProps
     i32 rows;                      // how many equal parts a curve's lines divide its field into up, 4 if 0
     UiFlag fill;                   // an image as wide as its column's room or widest child, as tall as its shape gives
     UiFlag secret;                 // a field for a secret, such as a password, which shows a dot for each character and copies nothing
-    UiFlag disabled;               // dimmed, and takes neither the pointer nor the keys, with its children; its tooltip still shows
+    UiFlag disabled;               // dimmed, and takes neither the pointer nor the keys, with every element inside it; its tooltip still shows
+    UiFlag fills;                  // grows to fill a property's controls' part, as a field, a number, a path, a dropdown and a slider do; UI_FALSE keeps one of them at its width
     const UiSpan *spans;           // a button's or a section's label as spans, in place of its text, which stays its id: UI_LABEL(...)
     const UiSpan *const *labels;   // a selector's or tabs' choices as labels of spans, one UI_LABEL(...) for each choice, in place of its text; nullptr for a text
     const char *sort;              // the id of the column a table is sorted by
@@ -257,6 +261,8 @@ typedef struct Ui
     ECSValue *kept;               // copies of what boards took in this UI_SHOW, which their blocks read after other takes
     ECSValue *children[UI_DEPTH]; // the children of each open container, the innermost last
     usz depth;
+    char scope[UI_SCOPE_TEXT]; // the ids of the UI_SCOPEs open now, each with a dot after it, which the ids of the props and the states' keys start with
+    usz scopeLength;
     i32 caller;                                // the number that ui.dispatcher gave, which names the plugin's callbacks in descriptions
     bool failed;                               // memory ran out, or containers are nested too deeply; nothing shows
     UiStyles styles;                           // ui's own styles, for .style
@@ -265,6 +271,53 @@ typedef struct Ui
 
 /// @brief The Ui that the current UI_SHOW describes into; the macros use it.
 [[maybe_unused]] static Ui *Ui_current = nullptr;
+
+/// @brief An id as ui knows it, after the ids of the UI_SCOPEs open now, as Lua's ui.scope gives it; the id itself outside a scope, and
+/// nullptr and "" as they are. It is valid until seven more ids are scoped.
+static inline const char *Ui__Scoped(const char *id)
+{
+    static char scoped[8][UI_SCOPE_TEXT * 2];
+    static usz next = 0;
+    Ui *ui = Ui_current;
+
+    if (id == nullptr || id[0] == '\0' || ui == nullptr || ui->scopeLength == 0)
+    {
+        return id;
+    }
+
+    char *text = scoped[next++ % UI__COUNT(scoped)];
+
+    if ((usz)snprintf(text, sizeof(scoped[0]), "%s%s", ui->scope, id) >= sizeof(scoped[0]))
+    {
+        ui->failed = true;
+    }
+
+    return text;
+}
+
+/// @brief Opens a scope of an id, until Ui__LeaveScope; gives the scope's length before it.
+static inline usz Ui__EnterScope(const char *id)
+{
+    Ui *ui = Ui_current;
+    usz was = ui->scopeLength;
+    int written = snprintf(ui->scope + was, sizeof(ui->scope) - was, "%s.", id != nullptr ? id : "");
+
+    if (written < 0 || (usz)written >= sizeof(ui->scope) - was)
+    {
+        ui->failed = true;
+        ui->scope[was] = '\0';
+        return was;
+    }
+
+    ui->scopeLength += (usz)written;
+    return was;
+}
+
+static inline void Ui__LeaveScope(usz was)
+{
+    Ui_current->scopeLength = was;
+    Ui_current->scope[was] = '\0';
+}
 
 /// @brief Gives a field of a table that is made now, or nullptr if memory runs out.
 static inline ECSValue *Ui_NewField(ECSValue *table, const char *name)
@@ -413,7 +466,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
         Ui_WriteProps(Ui_SetTable(table, "style"), props->style, depth + 1);
     }
 
-    Ui_SetString(table, "id", props->id);
+    Ui_SetString(table, "id", depth == 0 ? Ui__Scoped(props->id) : props->id);
     Ui_SetString(table, "align", props->align);
     Ui_SetString(table, "background", props->background);
     Ui_SetString(table, "hoverBackground", props->hoverBackground);
@@ -470,7 +523,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"ascending", props->ascending}, {"fold", props->fold}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
@@ -683,6 +736,8 @@ static inline void Ui_Begin(Ui *ui, ECSPanel panel)
     ui->panel = panel;
     ui->popup = nullptr;
     ui->depth = 1;
+    ui->scopeLength = 0;
+    ui->scope[0] = '\0';
     ui->failed = !Ui__NewTable(&ui->root) || !Ui__NewTable(&ui->changed) || !Ui__NewTable(&ui->submitted) || !Ui__NewTable(&ui->kept);
     ui->children[0] = ui->root;
 }
@@ -736,6 +791,25 @@ static inline void Ui_EndInto(ECSValue *retDescription)
     Ui__Finish(ui);
 }
 
+/// @brief A component's state: size bytes that ui keeps in the panel or popup of the description under the scope and the key, a copy of init the
+/// first time, or zeros for nullptr, while each show asks for them, and drops at the first show that does not. With persist, a panel of
+/// Ui_PanelType saves them with its state. UI_STATE takes the size and the first bytes from a type.
+/// @return The bytes, valid until the next draw; nullptr outside a description, or when ui cannot keep them.
+static inline void *Ui_State(const char *key, usz size, const void *init, bool persist)
+{
+    Ui *ui = Ui_current;
+
+    if (ui == nullptr || key == nullptr || size == 0 || size > INT32_MAX)
+    {
+        return nullptr;
+    }
+
+    const char *scoped = Ui__Scoped(key);
+    SHUSlice first = {.data = (void *)init, .size = init != nullptr ? size : 0};
+    i64 address = ui->popup != nullptr ? ui->functions.popupBytes(ui->popup, scoped, (i32)size, first, persist) : ui->functions.bytes(ui->panel, scoped, (i32)size, first, persist);
+    return (void *)(uintptr_t)address;
+}
+
 /// @brief Takes what a callback of the element with an id got since the last draw, or nullptr if it did not run. It is valid until the next take.
 static inline const ECSValue *Ui_Take(const char *id, const char *callback)
 {
@@ -744,6 +818,7 @@ static inline const ECSValue *Ui_Take(const char *id, const char *callback)
         return nullptr;
     }
 
+    id = Ui__Scoped(id);
     const ECSValue *taken = Ui_current->popup != nullptr ? Ui_current->functions.popupTake(Ui_current->popup, id, callback) : Ui_current->functions.take(Ui_current->panel, id, callback);
     return ECSValue_GetType(taken) == ECSValueType_Table ? taken : nullptr;
 }
@@ -753,7 +828,7 @@ static inline bool Ui__Note(ECSValue *table, const char *id, bool noted)
 {
     if (noted && id != nullptr && table != nullptr && !Ui_current->failed)
     {
-        Ui_SetBool(table, id, true);
+        Ui_SetBool(table, Ui__Scoped(id), true);
     }
 
     return noted;
@@ -762,7 +837,7 @@ static inline bool Ui__Note(ECSValue *table, const char *id, bool noted)
 /// @brief Whether the element with an id is noted in one of the Ui's tables.
 static inline bool Ui__Noted(const ECSValue *table, const char *id)
 {
-    return id != nullptr && table != nullptr && ECSValue_GetBool(ECSValue_GetTableField(table, id), false);
+    return id != nullptr && table != nullptr && ECSValue_GetBool(ECSValue_GetTableField(table, Ui__Scoped(id)), false);
 }
 
 /// @brief Takes the onSubmit of the element with an id, notes it for UI_SUBMITTED, and gives what it got, or nullptr.
@@ -1743,6 +1818,19 @@ static inline const char *Ui_OpenedBlock(const char *id)
 #define UI_SECTION(open, title, ...) for (int UI__LATCH = (Ui_OpenSection((open), (title), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 #define UI_BOARD(wires, ...) for (int UI__LATCH = (Ui_OpenBoard((wires), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 #define UI_BLOCK(x, y, chosen, ...) for (int UI__LATCH = (Ui_OpenBlock((x), (y), (chosen), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
+/// @brief Describes its block in a scope of an id, as Lua's ui.scope: the ids of the props and the keys of UI_STATE in it start with the id and a
+/// dot, after the scopes around it, so a component that a helper function describes twice in a panel keeps its ids apart. The macros that take
+/// an id, such as UI_CHANGED, take it as the block gave it. A break or return in the block leaves the scope open, as for the containers.
+#define UI_SCOPE(id) for (usz UI__LATCH = Ui__EnterScope(id) + 1; UI__LATCH != 0; Ui__LeaveScope(UI__LATCH - 1), UI__LATCH = 0)
+
+/// @brief A component's state, as Lua's ui.state: a Type that ui keeps in the panel or popup under the scope and the key while each show asks for it,
+/// made of the designated initializers after the key the first time, and dropped at the first show that does not ask. It is valid until the next
+/// draw, so a helper takes it again at each draw.
+#define UI_STATE(type, key, ...) ((type *)Ui_State((key), sizeof(type), &(type){__VA_ARGS__}, false))
+
+/// @brief UI_STATE whose bytes a panel of Ui_PanelType saves with its state and gives back when it opens.
+#define UI_SAVED_STATE(type, key, ...) ((type *)Ui_State((key), sizeof(type), &(type){__VA_ARGS__}, true))
+
 #define UI_LIST(selected, ...) for (int UI__LATCH = (Ui_OpenList((selected), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 
 /// @brief Elements without children. Those that take a pointer write what the user changed into it, and give whether it changed.
@@ -1815,8 +1903,10 @@ static inline const char *Ui_OpenedBlock(const char *id)
 /// @brief A panel type built with ui, which Ui_PanelType completes for ECSPanelType_Register, as Lua's ui.panelType does.
 typedef struct UiPanelTypeDesc
 {
-    ECSPanelTypeDesc type;                          // as ECSPanelType_Register takes it, without Draw: its Event gets only the events that ui did not take, and its Destroy runs after ui forgets the panel
-    void (*View)(void *state, ECSSurface *surface); // describes the panel's elements with the macros, as the block of UI_SHOW, at each draw
+    ECSPanelTypeDesc type;                                        // as ECSPanelType_Register takes it, without Draw: its Event gets only the events that BeforeEvent and ui did not take, and its Destroy runs after ui forgets the panel
+    void (*View)(void *state, ECSSurface *surface);               // describes the panel's elements with the macros, as the block of UI_SHOW, at each draw
+    void (*AfterShow)(void *state);                               // runs right after each show, when the layout is known, such as for ui's rect and reveal; may be nullptr
+    bool (*BeforeEvent)(void *state, const ECSPanelEvent *event); // gets each event before ui, and true takes it, such as a drag that the panel starts itself; may be nullptr
 } UiPanelTypeDesc;
 
 /// @brief A panel type that Ui_PanelType completed: the plugin's description, the Ui it shows with, and what it registers.
@@ -1867,13 +1957,14 @@ static inline SHUResult Ui__PanelCreate(ECSPanel panel, const ECSValue *savedSta
     }
 
     *made = (Ui__Panel){.panel = panel, .type = type};
-    // the saved state holds ui's part, which sections are closed, beside the type's own, once a section is closed, as Lua's ui.panelType saves it
+    // the saved state holds ui's part, the closed sections and the components' states that persist, beside the type's own, once there is
+    // one, as Lua's ui.panelType saves it
     const ECSValue *own = savedState;
     const ECSValue *kept = savedState != nullptr ? ECSValue_GetTableField(savedState, "ui") : nullptr;
 
     if (kept != nullptr && ECSValue_GetType(kept) == ECSValueType_Table)
     {
-        type->ui->functions.setFolds(panel, ECSValue_GetTableField(kept, "folds"));
+        type->ui->functions.restore(panel, kept);
         own = ECSValue_GetTableField(savedState, "own");
     }
 
@@ -1911,11 +2002,21 @@ static inline void Ui__PanelDraw(void *data, ECSSurface *surface, f64 seconds)
     {
         made->type->desc.View(made->state, surface);
     }
+
+    if (made->type->desc.AfterShow != nullptr)
+    {
+        made->type->desc.AfterShow(made->state);
+    }
 }
 
 static inline void Ui__PanelEvent(void *data, const ECSPanelEvent *event)
 {
     Ui__Panel *made = data;
+
+    if (made->type->desc.BeforeEvent != nullptr && made->type->desc.BeforeEvent(made->state, event))
+    {
+        return;
+    }
 
     if (!Ui_Event(made->type->ui, made->panel, event) && made->type->desc.type.Event != nullptr)
     {
@@ -1927,21 +2028,18 @@ static inline SHUResult Ui__PanelSaveState(void *data, ECSValue *retSavedState)
 {
     Ui__Panel *made = data;
     SHUResult (*saveOwn)(void *state, ECSValue *retSavedState) = made->type->desc.type.SaveState;
-    const ECSValue *folds = made->type->ui->functions.folds(made->panel);
+    const ECSValue *saved = made->type->ui->functions.saved(made->panel);
 
-    if (folds == nullptr || ECSValue_GetTableFieldCount(folds) == 0)
+    if (saved == nullptr || ECSValue_GetType(saved) != ECSValueType_Table)
     {
         return saveOwn != nullptr ? saveOwn(made->state, retSavedState) : SHUResult_Ok;
     }
 
     ECSValue *kept = nullptr;
-    ECSValue *copy = nullptr;
     ECSValue *own = nullptr;
     ECSValue_SetTable(retSavedState);
     SHU_ReturnResult(ECSValue_SetTableField(retSavedState, "ui", &kept));
-    ECSValue_SetTable(kept);
-    SHU_ReturnResult(ECSValue_SetTableField(kept, "folds", &copy));
-    SHU_ReturnResult(ECSValue_Copy(copy, folds));
+    SHU_ReturnResult(ECSValue_Copy(kept, saved));
 
     if (saveOwn == nullptr)
     {
@@ -1959,7 +2057,8 @@ static inline SHUResult Ui__PanelSave(void *data)
 }
 
 /// @brief Completes a panel type's description with ui's part, for ECSPanelType_Register, as Lua's ui.panelType does: its Draw shows what View
-/// describes, its Event gives each event to ui first, and its Destroy forgets the panel. Its surface is the GPU when ui.surfaceType says so. The type's own functions get the plugin's own state, which its
+/// describes, then runs AfterShow, its Event gives each event to BeforeEvent, then to ui, and its Destroy forgets the panel; its SaveState saves
+/// ui's part beside the type's own. Its surface is the GPU when ui.surfaceType says so. The type's own functions get the plugin's own state, which its
 /// Create gives. ECSPanelType_Register(plugin, Ui_PanelType(&ui, &desc)) registers it, so the type is the plugin's own.
 /// @param ui The plugin's Ui, which Ui_Init prepared; it must live as long as the type, as a static one does.
 /// @return What ECSPanelType_Register takes; an empty description, which it refuses, when the description has no View, or has a Draw, or this file

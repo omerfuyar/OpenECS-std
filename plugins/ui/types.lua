@@ -62,7 +62,8 @@
 ---@field size? number The font size of its text, in layout units.
 ---@field font? string A font name of draw, such as "ui" or "mono".
 ---@field tooltip? string A text that shows when the pointer rests on it.
----@field disabled? boolean Dimmed, and takes neither the pointer nor the keys, with its children, such as a field whose check box is off; its tooltip still shows.
+---@field disabled? boolean Dimmed, and takes neither the pointer nor the keys, with every element inside it, such as a field whose check box is off; its tooltip still shows.
+---@field fills? boolean Grows to fill a property's controls' part, as a field, a number, a path, a dropdown and a slider do; false keeps one of them at its width.
 ---@field keys? string The key combination that does what it does, such as "Ctrl+S", which its tooltip names after its text, dimmed.
 ---@field onMenu? fun(x: number, y: number) A release of the right button on it gives the place, in layout units, such as to open panel:openMenu there.
 ---@field onDrag? fun(): string?, any A press on it and a move of the drag threshold drag the type and the value that it gives as the core's data; nil drags nothing.
@@ -104,6 +105,19 @@
 ---@field onChange? fun(open: boolean) A click on the heading gives the new state, when the panel keeps it.
 ---@field icon? string An icon before the title, as ui.icon names it, in the accent.
 ---@field fold? boolean false: a box whose heading does not fold, always open.
+
+---A section's body: its elements, or a function that gives them, which ui calls only while the section is open, so a closed section builds nothing.
+---@alias ui.SectionBody ui.Child[]|fun(): ui.Child[]
+
+---What ui.state takes besides its key and init.
+---@class ui.StateOptions
+---@field persist? boolean A panel of ui.panelType saves the state with its own and gives it back when it opens, so it must be saved data.
+---@field onUnmount? fun(state: table) Runs when a show no longer asks for the state, or its panel goes, before ui drops it.
+
+---ui's part of a panel's saved state, which ui.saved gives and ui.restore takes.
+---@class ui.Saved
+---@field folds? table<string, false> The sections that ui keeps closed, by id.
+---@field states? table<string, any> The components' states that persist, by their scoped key; a C state's bytes are a text.
 
 ---A colour element; a click opens a picker.
 ---@class ui.ColorProps: ui.Props
@@ -335,7 +349,9 @@
 ---Each panel's state holds its panel as panel.
 ---@class ui.PanelTypeDesc: ecs.PanelTypeDesc
 ---@field view fun(state: any, surface: ecs.Surface): ui.Element Gives the panel's elements, which ui shows, at each draw.
----@field event? fun(state: any, event: ecs.PanelEvent) Gets the events that ui did not take.
+---@field event? fun(state: any, event: ecs.PanelEvent) Gets the events that beforeEvent and ui did not take.
+---@field beforeEvent? fun(state: any, event: ecs.PanelEvent): boolean? Gets each event before ui; true takes it, so ui does not see it, such as a drag that the panel starts itself.
+---@field afterShow? fun(state: any) Runs right after each show, when the layout is known, such as for ui.rect, ui.reveal and ui.revealItem.
 ---@field destroy? fun(state: any) Runs after ui forgets the panel.
 
 ---A popup that shows ui's elements, which ui.popup opens below an anchor of a panel.

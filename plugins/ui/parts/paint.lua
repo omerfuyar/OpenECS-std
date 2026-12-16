@@ -1,0 +1,1012 @@
+-- ui's drawing the elements, and the icons (DESIGN 5).
+
+local shared = require("parts.shared")
+local vars = shared.vars
+
+local ecs, ffi, clearTable, drawn, draw, image = shared.ecs, shared.ffi, shared.clearTable, shared.drawn, shared.draw, shared.image
+local triangle, size, INTERACTIVE, TAKES_TYPING = shared.triangle, shared.size, shared.INTERACTIVE, shared.TAKES_TYPING
+local fontSize, fontOf, measureText, board, inside = shared.fontSize, shared.fontOf, shared.measureText, shared.board, shared.inside
+local lineHeight, clamp, ellipsize, spanFont = shared.lineHeight, shared.clamp, shared.ellipsize, shared.spanFont
+local loadImageCached, snapNumber, readNumber, CONTAINERS = shared.loadImageCached, shared.snapNumber, shared.readNumber, shared.CONTAINERS
+local choiceWidths = shared.choiceWidths
+
+local function contains(node, x, y)
+  local box = node.layout
+
+  -- a block and what it holds are placed on their board, whose view moves and zooms them
+  if box.board then
+    x, y = board.point(box.board, x, y)
+  end
+
+  return x >= box.x and x < box.x + box.width and y >= box.y and y < box.y + box.height
+end
+
+-- whether a scroll element's content is taller than it, so it scrolls
+local function overflows(node)
+  return node.layout.contentHeight > node.layout.height
+end
+
+-- the top and the length of a scroll element's thumb, along its height
+local function thumb(node)
+  local box = node.layout
+  local length = math.max(math.min(size.thumbMin, box.height), box.height * box.height / box.contentHeight)
+  local travel = box.contentHeight - box.height
+  local start = travel > 0 and (box.height - length) * box.offset / travel or 0
+  return box.y + start, length
+end
+
+-- the first and the last byte positions of the selection of the edited field, or nil when nothing is selected; last is the position after it
+local function selection(state)
+  if state.anchor and state.anchor ~= state.cursorPosition then
+    return math.min(state.anchor, state.cursorPosition), math.max(state.anchor, state.cursorPosition)
+  end
+end
+
+-- the left edges and widths of a selector's choices, shared out over its width
+local function choiceRects(node)
+  local widths = choiceWidths(node, fontOf(node), node.size or fontSize())
+  local total = 0
+
+  for _, width in ipairs(widths) do
+    total += width
+  end
+
+  local rects, x = {}, node.layout.x
+
+  for i, width in ipairs(widths) do
+    local shared = node.look == "tabs" and width or total > 0 and width * node.layout.width / total or 0
+    rects[i] = { x = x, width = shared }
+    x += shared
+  end
+
+  return rects
+end
+
+-- the slider's value at a position across it
+local function sliderValue(node, x)
+  local box = node.layout
+  local radius = size.checkSize / 2
+  local travel = box.width - 2 * radius
+  local progress = travel > 0 and clamp((x - box.x - radius) / travel, 0, 1) or 0
+  return snapNumber(node, node.min + progress * (node.max - node.min))
+end
+
+-- what a field shows of a text: a secret's is a dot for each character, so its widths and its cursor's places are the dots'
+function inside.shown(node, text)
+  return node.secret and (text:gsub("[^\128-\191][\128-\191]*", "•")) or text
+end
+
+-- the text an edited field shows, where it starts, and the width before the cursor: the text moves left when the cursor would leave the field,
+-- so the cursor stays in view
+local function fieldText(node, state)
+  local font, textSize = fontOf(node), node.size or fontSize()
+  local room = node.layout.width - 2 * size.paddingX
+  local before = measureText(font, inside.shown(node, state.typed:sub(1, state.cursorPosition - 1)), textSize)
+  local textX = node.layout.x + size.paddingX - (before > room and before - room or 0)
+  return textX, before
+end
+
+-- the rectangle of an edited field's cursor, in layout units
+local function cursorRect(node, state)
+  local line = lineHeight(fontOf(node), node.size or fontSize())
+  local textX, before = fieldText(node, state)
+  return { x = textX + before, y = node.layout.y + (node.layout.height - line) / 2, width = 2, height = line }
+end
+
+-- a small triangle that points down, centred on a point
+local function arrow(surface, x, y, half, color)
+  triangle(surface, x - half, y - half / 2, x + half, y - half / 2, x, y + half / 2, color)
+end
+
+-- draws a choice's label of spans in its rectangle, in the middle and cut at its padding, as a button's label is drawn
+function inside.choiceLabel(node, index, rect, surface, state, color)
+  local label = node.labels[index]
+  local box = label.layout
+  box.x, box.y, box.width, box.height = rect.x, node.layout.y, rect.width, node.layout.height
+  label.color = color
+  inside.clip(surface, rect.x + size.paddingX, box.y, rect.width - 2 * size.paddingX, box.height, inside.label, label, state)
+end
+
+local function paintSelector(node, surface, state, hover)
+  local box = node.layout
+  local font, textSize = fontOf(node), node.size or fontSize()
+  local textY = box.y + (box.height - lineHeight(font, textSize)) / 2
+
+  draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, "button")
+
+  for i, rect in ipairs(choiceRects(node)) do
+    local choice = node.choices[i]
+    local over = hover and (state.pointerX or 0) >= rect.x and (state.pointerX or 0) < rect.x + rect.width
+
+    if choice == node.value or over then
+      draw.rounded(surface, rect.x, box.y, rect.width, box.height, size.radius, choice == node.value and "selected" or "buttonHover")
+    end
+
+    if node.labels and node.labels[i] then
+      inside.choiceLabel(node, i, rect, surface, state, node.color)
+    else
+      local shown = ellipsize(font, tostring(choice), textSize, rect.width - 2 * size.paddingX)
+      local width = measureText(font, shown, textSize)
+      draw.text(surface, font, shown, rect.x + (rect.width - width) / 2, textY, textSize, node.color or "text")
+    end
+  end
+end
+
+-- what paintTabs clips: a line under the whole row, and a thicker one in the accent colour under the chosen tab
+function inside.tabs()
+  local node, surface, state = inside.arguments()
+  local box = node.layout
+  local font, textSize = fontOf(node), node.size or fontSize()
+  local textY = box.y + (box.height - lineHeight(font, textSize)) / 2
+  local hover = state.hover == node
+  draw.fill(surface, box.x, box.y + box.height - 1, box.width, 1, "frame")
+
+  for i, rect in ipairs(choiceRects(node)) do
+    local choice = node.choices[i]
+    local over = hover and (state.pointerX or 0) >= rect.x and (state.pointerX or 0) < rect.x + rect.width
+
+    if over and choice ~= node.value then
+      draw.rounded(surface, rect.x, box.y, rect.width, box.height - 1, size.radius, "hover")
+    end
+
+    if choice == node.value then
+      draw.fill(surface, rect.x, box.y + box.height - 3, rect.width, 3, "accent")
+    end
+
+    local color = choice == node.value and (node.color or "text") or "textDim"
+
+    if node.labels and node.labels[i] then
+      inside.choiceLabel(node, i, rect, surface, state, color)
+    else
+      local shown = ellipsize(font, tostring(choice), textSize, rect.width - 2 * size.paddingX)
+      draw.text(surface, font, shown, rect.x + size.paddingX, textY, textSize, color)
+    end
+  end
+end
+
+-- tabs past the element's width are cut at its edge
+local function paintTabs(node, surface, state)
+  local box = node.layout
+  inside.clip(surface, box.x, box.y, box.width, box.height, inside.tabs, node, state)
+end
+
+local function paintToggle(node, surface, hover)
+  local box = node.layout
+  local font, textSize = fontOf(node), node.size or fontSize()
+  local check = size.checkSize
+  local checkY = box.y + (box.height - check) / 2
+  local labelX = box.x + check
+
+  if node.look == "switch" then
+    draw.rounded(surface, box.x, checkY, 2 * check, check, check / 2, node.on and "accent" or "field")
+    draw.roundedOutline(surface, box.x, checkY, 2 * check, check, check / 2, 1, hover and "accent" or "frame")
+    draw.circle(surface, box.x + (node.on and check or 0) + check / 2, checkY + check / 2, check / 2 - 3, 0, "text")
+    labelX = box.x + 2 * check
+  else
+    draw.rounded(surface, box.x, checkY, check, check, size.radius, node.on and "accent" or "field")
+    draw.roundedOutline(surface, box.x, checkY, check, check, size.radius, 1, hover and "accent" or "frame")
+
+    -- a check mark, in the colour of the box when off, so it reads on the accent in both themes; it is triangles, which a show records
+    if node.on then
+      local half = math.max(0.75, check / 16)
+      local x1, y1 = box.x + check * 0.22, checkY + check * 0.5
+      local x2, y2 = box.x + check * 0.42, checkY + check * 0.72
+      local x3, y3 = box.x + check * 0.8, checkY + check * 0.28
+
+      -- each stroke is two triangles, offset by half its thickness across it
+      local length = math.sqrt((x2 - x1) ^ 2 + (y2 - y1) ^ 2)
+      local nx, ny = -(y2 - y1) / length * half, (x2 - x1) / length * half
+      triangle(surface, x1 + nx, y1 + ny, x2 + nx, y2 + ny, x2 - nx, y2 - ny, "field")
+      triangle(surface, x1 + nx, y1 + ny, x2 - nx, y2 - ny, x1 - nx, y1 - ny, "field")
+      length = math.sqrt((x3 - x2) ^ 2 + (y3 - y2) ^ 2)
+      nx, ny = -(y3 - y2) / length * half, (x3 - x2) / length * half
+      triangle(surface, x2 + nx, y2 + ny, x3 + nx, y3 + ny, x3 - nx, y3 - ny, "field")
+      triangle(surface, x2 + nx, y2 + ny, x3 - nx, y3 - ny, x2 - nx, y2 - ny, "field")
+    end
+  end
+
+  if node.label then
+    local textY = box.y + (box.height - lineHeight(font, textSize)) / 2
+    draw.text(surface, font, ellipsize(font, node.label, textSize, box.x + box.width - labelX - size.paddingX), labelX + size.paddingX, textY, textSize, node.color or "text")
+  end
+end
+
+-- what paintTyped clips: the edited one's text, selection and cursor, a key element's request for a key, or the text or placeholder
+function inside.typed()
+  local node, surface, state = inside.arguments()
+  local box = node.layout
+  local font, textSize = fontOf(node), node.size or fontSize()
+  local line = lineHeight(font, textSize)
+  local textY = box.y + (box.height - line) / 2
+  local editing = state.editing == node.id
+  local room = box.width - 2 * size.paddingX
+
+  if editing and node.type == "field" then
+    local textX, before = fieldText(node, state)
+    local first, last = selection(state)
+
+    if first then
+      local left = textX + measureText(font, inside.shown(node, state.typed:sub(1, first - 1)), textSize)
+      draw.fill(surface, left, textY, textX + measureText(font, inside.shown(node, state.typed:sub(1, last - 1)), textSize) - left, line, "selected")
+    end
+
+    draw.text(surface, font, inside.shown(node, state.typed), textX, textY, textSize, node.color or "text")
+    draw.fill(surface, textX + before, textY, 2, line, "accent")
+  elseif editing then
+    draw.text(surface, font, "Press a key", box.x + size.paddingX, textY, textSize, "textDim")
+  else
+    -- a dragged number shows the number the drag gives, before the panel has taken it
+    local drag = state.numberDrag
+    local shown = drag and drag.id == node.id and drag.shown and inside.numberText(node, drag.shown) or node.isNumber and inside.numberText(node, node.value) or node.text
+    -- an empty field shows its placeholder, dimmed, until it is typed in
+    if shown == "" and node.placeholder then
+      draw.text(surface, font, ellipsize(font, tostring(node.placeholder), textSize, room), box.x + size.paddingX, textY, textSize, "textDim")
+    else
+      -- a number's unit, dimmed, at the field's right end, and the number before it
+      local unitWidth = 0
+
+      if node.unit then
+        unitWidth = measureText(font, node.unit, textSize) + size.paddingX / 2
+        draw.text(surface, font, node.unit, box.x + box.width - size.paddingX - unitWidth + size.paddingX / 2, textY, textSize, "textDim")
+      end
+
+      -- with align "end", the text that is not typed in stands at the field's right
+      local text = ellipsize(font, inside.shown(node, shown), textSize, room - unitWidth)
+      local x = node.align == "end" and box.x + box.width - size.paddingX - unitWidth - measureText(font, text, textSize) or box.x + size.paddingX
+      draw.text(surface, font, text, x, textY, textSize, node.color or "text")
+    end
+  end
+end
+
+-- a field or a key element; the edited one shows what is typed, its selection and its cursor, and a key element asks for a key
+local function paintTyped(node, surface, state)
+  local box = node.layout
+  local editing = state.editing == node.id
+  draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, "field")
+
+  inside.clip(surface, box.x + 1, box.y + 1, box.width - 2, box.height - 2, inside.typed, node, state)
+
+  -- a number field marks a typed text that is not a number
+  local valid = node.valid ~= false and not (editing and node.isNumber and readNumber(state.typed) == nil)
+  draw.roundedOutline(surface, box.x, box.y, box.width, box.height, size.radius, 1, not valid and "error" or editing and "accent" or "frame")
+end
+
+-- down when open, right when closed, and up with up
+-- the sum of a graph's value: a number, or the parts of a stacked bar
+local function graphTotal(value)
+  if type(value) == "number" then
+    return value
+  end
+
+  local total = 0
+
+  for _, part in ipairs(value) do
+    total += part
+  end
+
+  return total
+end
+
+-- a graph's bars fill its width, the oldest value on the left, each part stacked on the one before it in its colour; a line across it marks each
+-- of its lines' values; what goes above the top of its scale is cut there
+local function paintGraph(node, surface)
+  local box, values = node.layout, node.values
+  local top = node.max
+
+  if not top then
+    top = 0
+
+    for _, value in ipairs(values) do
+      top = math.max(top, graphTotal(value))
+    end
+  end
+
+  if top <= 0 or #values == 0 then
+    return
+  end
+
+  local bar, bottom = box.width / #values, box.y + box.height
+
+  for i, value in ipairs(values) do
+    local x, height = box.x + (i - 1) * bar, 0
+
+    for j, part in ipairs(type(value) == "number" and { value } or value) do
+      local partHeight = math.min(part / top * box.height, box.height - height)
+
+      if partHeight > 0 then
+        draw.fill(surface, x, bottom - height - partHeight, bar, partHeight, node.colors[(j - 1) % #node.colors + 1])
+        height += partHeight
+      end
+    end
+  end
+
+  for _, line in ipairs(node.lines) do
+    if line.value >= 0 and line.value <= top then
+      draw.fill(surface, box.x, bottom - line.value / top * box.height, box.width, 1, line.color or "textDim")
+    end
+  end
+end
+
+-- icons: grids of characters registered by name, ui's own and other plugins' alike (DESIGN 5). Each is drawn as an image of one colour, a
+-- whole number of pixels a cell, on whole pixels, so its edges stay sharp, and kept for the next draw. The registry is a field of
+-- inside, and draw.icon a function of ui's draw
+do
+  -- each icon by its name: side, the cells across and down, and cells, 1 for a covered cell and 0 for an empty one, row after row
+  inside.icons = {}
+
+  -- the images made, by the icon's name, its side in pixels and its colour; they are dropped together when there are too many, or when an
+  -- icon is registered again, and made again as they are drawn
+  local made, madeCount = {}, 0
+  local MADE = 512
+
+  -- reads a grid: a row a line, '#' a covered cell and '.' an empty one; spaces and tabs are left out, so the rows can be indented; gives
+  -- nil and why when it is not a square of 4 to 64 cells a side
+  local function readIcon(rows)
+    local cells, side, count = {}, nil, 0
+
+    for line in rows:gsub("[ \t\r]", ""):gmatch("[^\n]+") do
+      count = count + 1
+
+      if line:find("[^#.]") then
+        return nil, ("row %d has a character other than # and ."):format(count)
+      end
+
+      side = side or #line
+
+      if #line ~= side then
+        return nil, ("row %d has %d cells, not %d as the first"):format(count, #line, side)
+      end
+
+      for i = 1, side do
+        local cell = line:byte(i)
+        cells[#cells + 1] = cell == 35 and 1 or 0
+      end
+    end
+
+    if not side or count ~= side or side < 4 or side > 64 then
+      return nil, ("it has %d rows of %d cells, not a square of 4 to 64"):format(count, side or 0)
+    end
+
+    return { side = side, cells = cells }
+  end
+
+  -- an SVG icon: its text, and the side of its square, from its width or else its viewBox, which image's decode scales from (DESIGN 5)
+  local function readSvgIcon(text)
+    local tag = text:match("<svg[^>]*>")
+    local x, y, w, h = (tag or ""):match('viewBox="%s*([%d.%-]+)[%s,]+([%d.%-]+)[%s,]+([%d.]+)[%s,]+([%d.]+)%s*"')
+    if not tag or not w then
+      return nil, "an SVG icon needs a viewBox"
+    end
+
+    if tonumber(w) ~= tonumber(h) or tonumber(w) <= 0 then
+      return nil, ("its viewBox is %s by %s, not a square"):format(w, h)
+    end
+
+    local width = tonumber(tag:match('%swidth="([%d.]+)"') or w)
+    return { svg = text, side = width, x = tonumber(x), y = tonumber(y) }
+  end
+
+  -- registers an icon, or replaces the one of its name, as a plugin that reloads does
+  function inside.registerIcon(name, rows)
+    ecs.check(type(name) == "string" and name ~= "", "An icon needs a name.")
+    ecs.check(type(rows) == "string", ("The icon '%s' needs its rows as a text."):format(name))
+    local icon, message
+    if rows:match("^%s*<svg") then
+      icon, message = readSvgIcon(rows)
+    else
+      icon, message = readIcon(rows)
+    end
+    ecs.check(icon ~= nil, ("The icon '%s' cannot be read: %s."):format(name, message))
+    inside.icons[name] = icon
+    clearTable(made)
+    madeCount = 0
+  end
+
+  -- the names of the icons, for a misuse's message
+  function inside.iconNames()
+    local names = {}
+
+    for name in pairs(inside.icons) do
+      names[#names + 1] = name
+    end
+
+    table.sort(names)
+    return table.concat(names, ", ")
+  end
+
+  -- the pixels of an SVG icon of pixels a side, in a colour of #RRGGBB and its alpha: currentColor is the colour, and the alpha a group's
+  -- opacity around it all, which image's decode draws smooth at the scale that makes it pixels a side
+  local function svgImage(icon, pixels, hex, alpha)
+    local text = icon.svg:gsub("currentColor", hex)
+
+    if alpha < 255 then
+      text = text:gsub("(<svg[^>]*>)", ('%%1<g opacity="%.3f">'):format(alpha / 255), 1):gsub("</svg>%s*$", "</g></svg>")
+    end
+
+    return image.decode(text, pixels / icon.side)
+  end
+
+  -- the pixels of an icon of pixels a side, in a colour of #RRGGBB and its alpha: each pixel takes the cell under its middle, so it is
+  -- covered or empty, and a side that is a whole number of cells' pixels gives every cell the same square
+  local function iconImage(icon, pixels, red, green, blue, alpha)
+    local side, cells = icon.side, icon.cells
+    local bytes = ffi.new("uint8_t[?]", pixels * pixels * 4)
+    local step = side / pixels
+
+    for py = 0, pixels - 1 do
+      local top, bottom = py * step, (py + 1) * step
+
+      for px = 0, pixels - 1 do
+        local cx, cy = math.min(side - 1, math.floor((px + 0.5) * step)), math.min(side - 1, math.floor((top + bottom) / 2))
+        local covered = cells[cy * side + cx + 1]
+
+        -- ARGB in the native byte order, which is little-endian on every platform OpenECS builds for
+        local at = (py * pixels + px) * 4
+        bytes[at], bytes[at + 1], bytes[at + 2] = blue, green, red
+        bytes[at + 3] = covered * alpha
+      end
+    end
+
+    return drawn.newImage(pixels, pixels, ffi.string(bytes, pixels * pixels * 4))
+  end
+
+  -- an icon by its name, in a square of side s whose top left is at x, y; a name that is not registered draws nothing. An SVG icon fills
+  -- the square's whole pixels, at any scale. A grid takes the most pixels that are a whole number of them a cell and fit, centred on whole
+  -- pixels, so every cell is a sharp square; a square smaller than the grid takes a pixel for each cell that its middle falls on
+  function draw.icon(surface, name, x, y, s, color)
+    local icon = inside.icons[name]
+    local zoom = board.view and board.view.zoom or 1
+    local scale = (surface.scale or 1) * zoom
+    local room = math.floor(s * scale + 0.5)
+
+    if not icon or room < 1 then
+      return
+    end
+
+    local pixels = (icon.svg or room < icon.side) and room or icon.side * math.floor(room / icon.side)
+    local shown = pixels / scale
+    x, y = x + (s - shown) / 2, y + (s - shown) / 2
+
+    -- on whole pixels of the surface, where no board's view moves it
+    if zoom == 1 then
+      local unit = surface.scale or 1
+      x, y = math.floor(x * unit + 0.5) / unit, math.floor(y * unit + 0.5) / unit
+    end
+
+    -- a theme colour's name is looked up, as draw looks it up, and a disabled element's is faded
+    local hex = draw.disabled.color(color)
+
+    if type(hex) == "string" and hex:sub(1, 1) ~= "#" then
+      hex = ecs.setting.get("ecs.color" .. hex:sub(1, 1):upper() .. hex:sub(2))
+    end
+
+    if type(hex) ~= "string" or not hex:match("^#%x%x%x%x%x%x") then
+      hex = "#FFFFFF"
+    end
+
+    local key = name .. "@" .. pixels .. hex
+    local picture = made[key]
+
+    if not picture then
+      if madeCount >= MADE then
+        clearTable(made)
+        madeCount = 0
+      end
+
+      local alpha = #hex >= 9 and tonumber(hex:sub(8, 9), 16) or 255
+      if icon.svg then
+        picture = svgImage(icon, pixels, hex:sub(1, 7), alpha)
+      else
+        picture = iconImage(icon, pixels, tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16), tonumber(hex:sub(6, 7), 16), alpha)
+      end
+      made[key], madeCount = picture or false, madeCount + 1
+    end
+
+    if picture then
+      draw.image(surface, picture, x, y, shown, shown)
+    end
+  end
+end
+
+-- ui's own icons, from the file beside this one, registered as another plugin's are
+for name, rows in pairs(dofile(ecs.plugin.folder .. "icons.lua")) do
+  inside.registerIcon(name, rows)
+end
+
+local function paintDisclosure(node, surface)
+  local box = node.layout
+  local half, x, y = size.checkSize / 4, box.x + box.width / 2, box.y + box.height / 2
+
+  if node.up then
+    triangle(surface, x - half, y + half / 2, x + half, y + half / 2, x, y - half / 2, "textDim")
+  elseif node.left then
+    triangle(surface, x + half / 2, y - half, x + half / 2, y + half, x - half / 2, y, "textDim")
+  elseif node.open then
+    arrow(surface, x, y, half, "textDim")
+  else
+    triangle(surface, x - half / 2, y - half, x - half / 2, y + half, x + half / 2, y, "textDim")
+  end
+end
+
+local paint
+
+-- what paintScroll clips: the children in view
+function inside.scroll()
+  local node, surface, state = inside.arguments()
+  local box = node.layout
+  local outer = vars.recordScroll
+  vars.recordScroll = vars.recording and { id = node.id, outer = outer }
+
+  for _, child in ipairs(node.children) do
+    if child.layout.y + child.layout.height > box.y and child.layout.y < box.y + box.height then
+      paint(child, surface, state)
+    end
+  end
+
+  if type(node.marquee) == "table" and (node.marquee.width or 0) > 0 and (node.marquee.height or 0) > 0 then
+    local accent = ecs.setting.get("ecs.colorAccent")
+    local fill = type(accent) == "string" and accent:match("^#%x%x%x%x%x%x") and (accent:sub(1, 7) .. "33") or "#88C0D033"
+    draw.fill(surface, node.marquee.x, node.marquee.y, node.marquee.width, node.marquee.height, fill)
+    draw.outline(surface, node.marquee.x, node.marquee.y, node.marquee.width, node.marquee.height, 1, "accent")
+  end
+
+  vars.recordScroll = outer
+end
+
+-- the children of a scroll element draw inside it only, and its scroll bar over them
+local function paintScroll(node, surface, state)
+  local box = node.layout
+  inside.clip(surface, box.x, box.y, box.width, box.height, inside.scroll, node, state)
+
+  if overflows(node) then
+    -- no track: a pill in the bar's width, as editors draw it
+    local start, length = thumb(node)
+    local x = box.x + box.width - size.scrollbarWidth
+    local width = size.scrollbarWidth - 2
+    local over = state.hover == node and (state.pointerX or 0) >= x
+    local color = state.dragging == node.id and "accent" or over and "buttonHover" or "button"
+    draw.rounded(surface, x + 1, start + 1, width, length - 2, width / 2, color)
+  end
+end
+
+-- the spans of a text that have a link, in their order; Tab stops at each
+local function linkSpans(node)
+  local spans, seen = {}, {}
+
+  for _, spanLine in ipairs(node.layout.spanLines or {}) do
+    for _, run in ipairs(spanLine.runs) do
+      local span = node.spans[run.index]
+
+      if span.link and not seen[span] then
+        seen[span] = true
+        spans[#spans + 1] = span
+      end
+    end
+  end
+
+  return spans
+end
+
+-- what a text of spans clips: its runs, line after line
+function inside.spans()
+  local node, surface = inside.arguments()
+  inside.runs(node, surface, node.layout.x, node.layout.y)
+end
+
+-- what a button whose label is spans clips: its label in the middle, or from its padding when it is wider
+function inside.label()
+  local node, surface = inside.arguments()
+  local box = node.layout
+  local line = lineHeight(fontOf(node), node.size or fontSize())
+  local x = box.x + math.max(size.paddingX, (box.width - box.spanLines[1].width) / 2)
+  inside.runs(node, surface, x, box.y + (box.height - line) / 2)
+end
+
+-- the runs of a text of spans, or of a button's label, from x, y: words, and icons and images a line high
+function inside.runs(node, surface, x, y)
+  local textSize = node.size or fontSize()
+  local line = lineHeight(fontOf(node), textSize)
+
+  for i, spanLine in ipairs(node.layout.spanLines) do
+    -- the first line starts with the text's gutter, dimmed, and a line after a break with its wrapMark: at the gutter's end when it has
+    -- one, so the mark stands where the gutter's text would
+    if i == 1 and node.gutter then
+      draw.text(surface, fontOf(node), node.gutter, x, y, textSize, "textDim")
+    elseif spanLine.wrapped then
+      local markX = node.gutter and math.max(0, measureText(fontOf(node), node.gutter, textSize) - measureText(fontOf(node), node.wrapMark, textSize)) or 0
+      draw.text(surface, fontOf(node), node.wrapMark, x + markX, y + (i - 1) * line, textSize, "textDim")
+    end
+
+    -- the last line that a text with maxLines shows of more ends with an ellipsis: its runs stop where one still fits, and a word that
+    -- crosses there is cut with it
+    local stop = spanLine.cut and math.min(spanLine.cut, node.layout.width - measureText(fontOf(node), "…", textSize))
+    local dotsX = spanLine.cut
+
+    for _, run in ipairs(spanLine.runs) do
+      local span = node.spans[run.index]
+      local color = span.color or (span.link and "accent") or node.color or "text"
+      local runX, runY = x + run.x, y + (i - 1) * line
+
+      if stop and run.x + run.width > stop then
+        if not run.picture and run.x < stop then
+          draw.text(surface, spanFont(node, span), ellipsize(spanFont(node, span), (run.text:gsub("%s+$", "")), textSize, node.layout.width - run.x, true), runX, runY,
+            textSize, color)
+          dotsX = nil
+        else
+          dotsX = math.min(dotsX, run.x)
+        end
+
+        break
+      elseif span.icon then
+        draw.icon(surface, span.icon, runX, runY, run.width, color)
+      elseif span.image then
+        local picture = loadImageCached(span.image, vars.textScale)
+
+        if picture then
+          local imageWidth, imageHeight = draw.imageSize(picture)
+          local fit = math.min(run.width / imageWidth, line / imageHeight)
+          draw.image(surface, picture, runX + (run.width - imageWidth * fit) / 2, runY + (line - imageHeight * fit) / 2, imageWidth * fit, imageHeight * fit)
+        end
+      else
+        draw.text(surface, spanFont(node, span), run.text, runX, runY, textSize, color)
+      end
+    end
+
+    if dotsX then
+      draw.text(surface, fontOf(node), "…", x + dotsX, y + (i - 1) * line, textSize, node.color or "text")
+    end
+  end
+end
+
+-- the corners of an element's background, border and ring: those of controls, but an element as wide as its surface, such as a bar or a view's
+-- root, meets the panel's edges and stays square; a popup's are round, as its window is see-through
+local function cornerOf(node, state)
+  return (state.root and node.layout.width >= state.root.layout.width and not state.popup) and 0 or size.radius
+end
+
+-- a colour's text read as red, green, blue and alpha from 0 to 255, or nil for a text that is not "#RRGGBB" or "#RRGGBBAA"
+local function readColor(text)
+  local hex = type(text) == "string" and (text:match("^#(%x%x%x%x%x%x%x%x)$") or text:match("^#(%x%x%x%x%x%x)$"))
+
+  if not hex then
+    return nil
+  end
+
+  return tonumber(hex:sub(1, 2), 16), tonumber(hex:sub(3, 4), 16), tonumber(hex:sub(5, 6), 16), #hex == 8 and tonumber(hex:sub(7, 8), 16) or 255
+end
+
+-- draws an element and its children; it reads the interaction state, and changes none of it
+function paint(node, surface, state)
+  if node.disabled then
+    draw.disabled.depth += 1
+  end
+
+  local box = node.layout
+  local font, textSize = fontOf(node), node.size or fontSize()
+  local line = lineHeight(font, textSize)
+  local textY = box.y + (box.height - line) / 2
+  local hover = state.hover == node
+  local pressed = state.pressed == node
+  local clickable = pressed and (node.hoverBackground ~= nil or node.onClick ~= nil or node.itemIndex ~= nil)
+  local background = clickable and ((node.chosen or node.background == "selected") and "accent" or "selected")
+    or (hover and node.hoverBackground)
+    or node.background
+
+  local corner = cornerOf(node, state)
+
+  if background then
+    draw.rounded(surface, box.x, box.y, box.width, box.height, corner, background)
+  end
+
+  if node.border then
+    draw.roundedOutline(surface, box.x, box.y, box.width, box.height, corner, 1, node.border)
+  end
+
+  -- the element that Tab gave the keys shows a ring, which fields and key elements show as their outline; a list shows it on its chosen item
+  if state.showRing and state.keyTarget == node.id and node.type == "text" and box.spanLines then
+    -- a text shows it on the link that Tab stopped at
+    local span = linkSpans(node)[state.keyLink or 1]
+
+    for i, spanLine in ipairs(box.spanLines) do
+      for _, run in ipairs(spanLine.runs) do
+        if node.spans[run.index] == span then
+          draw.roundedOutline(surface, box.x + run.x - 1, box.y + (i - 1) * line - 1, run.width + 2, line + 2, size.radius, 1, "accent")
+        end
+      end
+    end
+  elseif state.showRing and state.keyTarget == node.id and not TAKES_TYPING[node.type] and not (node.items and node.items[node.selected]) then
+    draw.roundedOutline(surface, box.x - 2, box.y - 2, box.width + 4, box.height + 4, corner > 0 and corner + 2 or 0, 2, "accent")
+  elseif state.showRing and state.keyPart == node.id then
+    -- inside the part, as the list's edge would cut a ring around one at the end of a row
+    draw.roundedOutline(surface, box.x, box.y, box.width, box.height, corner, 2, "accent")
+  elseif state.showRing and not state.keyPart and node.list and state.keyTarget == node.list.id and node.itemIndex == node.list.selected then
+    draw.roundedOutline(surface, box.x, box.y, box.width, box.height, corner, 2, "accent")
+  end
+
+  if node.type == "text" and box.spanLines then
+    -- runs past the box are cut at its edge
+    inside.clip(surface, box.x, box.y, box.width, box.height, inside.spans, node, state)
+  elseif node.type == "text" and box.lines then
+    for i, text in ipairs(box.lines) do
+      draw.text(surface, font, ellipsize(font, text, textSize, box.width), box.x, box.y + (i - 1) * line, textSize, node.color or "text")
+    end
+  elseif node.type == "text" then
+    draw.text(surface, font, ellipsize(font, node.text, textSize, box.width), box.x, textY, textSize, node.color or "text")
+  elseif node.type == "button" then
+    draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, pressed and "accent" or hover and "buttonHover" or "button")
+
+    if box.spanLines then
+      -- a label of spans, in the middle, cut at the button's padding
+      inside.clip(surface, box.x + size.paddingX, box.y, box.width - 2 * size.paddingX, box.height, inside.label, node, state)
+    else
+      local shown = ellipsize(font, node.label, textSize, box.width - 2 * size.paddingX)
+      local width = measureText(font, shown, textSize)
+      draw.text(surface, font, shown, box.x + (box.width - width) / 2, textY, textSize, node.color or "text")
+    end
+  elseif node.type == "color" then
+    -- the swatch shows a colour with alpha over a light and a dark half, so its alpha shows
+    draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, pressed and "accent" or hover and "buttonHover" or "button")
+    local inset = size.paddingY
+    local width, height = box.width - 2 * inset, box.height - 2 * inset
+    if readColor(node.value) then
+      draw.fill(surface, box.x + inset, box.y + inset, width / 2, height, "#FFFFFF")
+      draw.fill(surface, box.x + inset + width / 2, box.y + inset, width / 2, height, "#000000")
+      draw.fill(surface, box.x + inset, box.y + inset, width, height, node.value)
+    end
+    draw.outline(surface, box.x + inset, box.y + inset, width, height, 1, "textDim")
+  elseif node.type == "dropdown" then
+    draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, pressed and "accent" or hover and "buttonHover" or "button")
+    local room = box.width - 3 * size.paddingX - line / 2
+    -- with nothing chosen, it shows its placeholder, dimmed, as a field does
+    local shown, color = tostring(node.value or ""), node.color or "text"
+
+    if node.value == nil and node.placeholder then
+      shown, color = tostring(node.placeholder), "textDim"
+    end
+
+    -- with folders, the chosen path's folders are dimmed before its name, so the eye finds the name, and two of one name still differ;
+    -- a path too long cuts its folders first (DESIGN 5)
+    local separator = node.value ~= nil and type(node.folders) == "string" and node.folders ~= "" and node.folders or nil
+    local last = separator and select(2, shown:find(".*" .. separator:gsub("%p", "%%%0")))
+
+    if last and last < #shown then
+      local name = shown:sub(last + 1)
+      local nameWidth = measureText(font, name, textSize)
+      local folders = room > nameWidth and ellipsize(font, shown:sub(1, last), textSize, room - nameWidth) or ""
+      local foldersWidth = folders ~= "" and measureText(font, folders, textSize) or 0
+      draw.text(surface, font, folders, box.x + size.paddingX, textY, textSize, "textDim")
+      draw.text(surface, font, ellipsize(font, name, textSize, room - foldersWidth), box.x + size.paddingX + foldersWidth, textY, textSize, color)
+    else
+      draw.text(surface, font, ellipsize(font, shown, textSize, room), box.x + size.paddingX, textY, textSize, color)
+    end
+
+    arrow(surface, box.x + box.width - size.paddingX - line / 4, box.y + box.height / 2, line / 4, "textDim")
+  elseif node.type == "selector" and node.look == "tabs" then
+    paintTabs(node, surface, state)
+  elseif node.type == "selector" then
+    paintSelector(node, surface, state, hover)
+  elseif node.type == "toggle" then
+    paintToggle(node, surface, hover)
+  elseif node.type == "curve" then
+    inside.paintCurve(node, surface, state, hover)
+  elseif node.type == "gradient" then
+    inside.paintGradient(node, surface, state, hover)
+  elseif node.type == "slider" then
+    local radius = size.checkSize / 2
+    local centerY = box.y + box.height / 2
+    local span = node.max - node.min
+    local value = state.sliding == node.id and state.slid or node.value
+    local knobX = box.x + radius + (span > 0 and (value - node.min) / span or 0) * (box.width - 2 * radius)
+    draw.rounded(surface, box.x + radius, centerY - 2, box.width - 2 * radius, 4, 2, "field")
+    draw.rounded(surface, box.x + radius, centerY - 2, knobX - box.x - radius, 4, 2, "accent")
+    draw.circle(surface, knobX, centerY, radius, 0, (hover or state.sliding == node.id) and "accent" or "text")
+  elseif TAKES_TYPING[node.type] then
+    paintTyped(node, surface, state)
+  elseif node.type == "image" and box.picture then
+    -- an image with a width or a height fits inside its box, keeping its shape, in the middle of it
+    local width, height = box.width, box.height
+
+    if node.width or node.height then
+      local imageWidth, imageHeight = draw.imageSize(box.picture)
+      local fit = math.min(box.width / imageWidth, box.height / imageHeight)
+      width, height = imageWidth * fit, imageHeight * fit
+    end
+
+    draw.image(surface, box.picture, box.x + (box.width - width) / 2, box.y + (box.height - height) / 2, width, height)
+  elseif node.type == "icon" then
+    local side = math.min(box.width, box.height)
+    local x, y = box.x + (box.width - side) / 2, box.y + (box.height - side) / 2
+    draw.icon(surface, node.name, x, y, side, node.color or "text")
+
+    -- a label is written small inside the picture, below its middle, as a file's ending on its page
+    if node.label and node.label ~= "" then
+      local font, textSize = fontOf(node), math.max(8, side * 0.2)
+      local shown = ellipsize(font, node.label, textSize, side * 0.56)
+      draw.text(surface, font, shown, x + (side - measureText(font, shown, textSize)) / 2, y + side * 0.6 - lineHeight(font, textSize) / 2, textSize,
+        node.color or "text")
+    end
+  elseif node.type == "disclosure" then
+    paintDisclosure(node, surface)
+  elseif node.type == "graph" then
+    paintGraph(node, surface)
+  elseif node.type == "separator" and box.vertical then
+    draw.fill(surface, box.x + box.width / 2 - 0.5, box.y, 1, box.height, node.color or "frame")
+  elseif node.type == "separator" then
+    draw.fill(surface, box.x, box.y + box.height / 2 - 0.5, box.width, 1, node.color or "frame")
+  elseif node.type == "scroll" then
+    paintScroll(node, surface, state)
+  elseif node.type == "board" then
+    board.paint(node, surface, state)
+  elseif node.type == "pin" then
+    board.paintPin(node, surface, state, hover)
+  end
+
+  if node.type ~= "scroll" and node.type ~= "board" then
+    for _, child in ipairs(node.children or {}) do
+      paint(child, surface, state)
+    end
+  end
+
+  -- where dragged data would land: a line along the top or the bottom of the item it lands before or after, or a box around what it goes into
+  local mark = state.dropMark
+
+  if mark and mark.id == node.id then
+    if mark.where == "before" then
+      draw.fill(surface, box.x, box.y, box.width, 2, "accent")
+    elseif mark.where == "after" then
+      draw.fill(surface, box.x, box.y + box.height - 2, box.width, 2, "accent")
+    else
+      draw.roundedOutline(surface, box.x, box.y, box.width, box.height, corner, 2, "accent")
+    end
+  end
+
+  if node.disabled then
+    draw.disabled.depth -= 1
+  end
+end
+
+-- the first element, in the order they are shown, that passes a test
+local function firstWhere(node, test)
+  if test(node) then
+    return node
+  end
+
+  for _, child in ipairs(node.children or {}) do
+    local found = firstWhere(child, test)
+
+    if found then
+      return found
+    end
+  end
+end
+
+-- the innermost element at a point that passes a test; scrolled content counts only where it shows
+local function find(node, x, y, test)
+  if not contains(node, x, y) then
+    return nil
+  end
+
+  for i = #(node.children or {}), 1, -1 do
+    local found = find(node.children[i], x, y, test)
+
+    if found then
+      return found
+    end
+  end
+
+  return test(node) and node or nil
+end
+
+-- Tells the core where the controls near the panel's top edge are, within ecs.gripZone, so its grip shows only beside them and a press on
+-- one works it (OpenECS's ECSPanel_SetControls; DESIGN 5). A board's blocks are its own, under its view, and are left out; the list goes to the
+-- core only when it changes.
+function inside.reportControls(panel, state, root, scale, isControl)
+  local band = ecs.setting.get("ecs.gripZone") or 24
+  local rects = {}
+
+  local function walk(node)
+    local box = node.layout
+
+    if not box or box.y >= band or box.y + box.height <= 0 then
+      return
+    end
+
+    if isControl(node) then
+      rects[#rects + 1] = { x = box.x * scale, y = box.y * scale, width = box.width * scale, height = box.height * scale }
+    elseif node.type ~= "board" then
+      for _, child in ipairs(node.children or {}) do
+        walk(child)
+      end
+    end
+  end
+
+  walk(root)
+  local last = state.controls or {}
+  local same = #last == #rects
+
+  for i = 1, same and #rects or 0 do
+    local a, b = rects[i], last[i]
+    same = same and a.x == b.x and a.y == b.y and a.width == b.width and a.height == b.height
+  end
+
+  if not same then
+    state.controls = rects
+    panel:setControls(rects)
+  end
+end
+
+-- the elements that take the pointer: buttons, fields and the like, and containers with onClick
+local function interactive(node)
+  -- a disabled element takes nothing, so the pointer and the keys pass it by (DESIGN 5)
+  if node.disabled then
+    return false
+  end
+
+  return INTERACTIVE[node.type] == true or (CONTAINERS[node.type] == true and (node.onClick ~= nil or (node.itemIndex ~= nil and node.hoverBackground ~= nil))) or (node.type == "text" and node.onLink ~= nil)
+end
+
+-- the link of a text's span at a place, or of its first link without one
+local function linkAt(node, x, y)
+  local box = node.layout
+  local lines = box.spanLines or {}
+  local line = #lines > 0 and box.height / #lines or 0
+
+  for i, spanLine in ipairs(lines) do
+    for _, run in ipairs(spanLine.runs) do
+      local inside = x and y and x >= box.x + run.x and x < box.x + run.x + run.width and y >= box.y + (i - 1) * line and y < box.y + i * line
+
+      local link = node.spans[run.index].link
+
+      if link and (inside or not x) then
+        return link
+      end
+    end
+  end
+end
+
+local function scrollable(node)
+  return node.type == "scroll" and overflows(node)
+end
+
+local function isListItem(node)
+  return node.itemIndex ~= nil
+end
+
+local function isList(node)
+  return node.items ~= nil
+end
+
+local function findById(node, id)
+  if node.id == id then
+    return node
+  end
+
+  for _, child in ipairs(node.children or {}) do
+    local found = findById(child, id)
+
+    if found then
+      return found
+    end
+  end
+end
+
+-- the innermost element that holds an element of an id and passes a test, or nil
+local function findAround(node, id, test, around)
+  if node.id == id then
+    return around
+  end
+
+  for _, child in ipairs(node.children or {}) do
+    local found = findAround(child, id, test, test(node) and node or around)
+
+    if found ~= nil then
+      return found
+    end
+  end
+end
+
+shared.contains, shared.overflows, shared.thumb, shared.selection, shared.choiceRects = contains, overflows, thumb, selection, choiceRects
+shared.sliderValue, shared.fieldText, shared.cursorRect, shared.paint = sliderValue, fieldText, cursorRect, paint
+shared.linkSpans, shared.readColor, shared.firstWhere, shared.find, shared.interactive = linkSpans, readColor, firstWhere, find, interactive
+shared.linkAt, shared.scrollable, shared.isListItem, shared.isList, shared.findById = linkAt, scrollable, isListItem, isList, findById
+shared.findAround = findAround

@@ -1,0 +1,781 @@
+-- ui's tooltips, the inspector, the pointer's presses and moves, and drops (DESIGN 5).
+
+local shared = require("parts.shared")
+local vars = shared.vars
+
+local ecs, draw, size, NUMBER_DRAG_START, styles = shared.ecs, shared.draw, shared.size, shared.NUMBER_DRAG_START, shared.styles
+local TOOLTIP_DELAY, TAKES_TYPING, measureText, board = shared.TOOLTIP_DELAY, shared.TAKES_TYPING, shared.measureText, shared.board
+local inside, lineHeight, clamp, snapNumber = shared.inside, shared.lineHeight, shared.clamp, shared.snapNumber
+local formatNumber, thumb, choiceRects, find = shared.formatNumber, shared.thumb, shared.choiceRects, shared.find
+local interactive, scrollable, isListItem, isList = shared.interactive, shared.scrollable, shared.isListItem, shared.isList
+local findById, call, leaveField, startEditing = shared.findById, shared.call, shared.leaveField, shared.startEditing
+local activate, positionAt, textStart, slide = shared.activate, shared.positionAt, shared.textStart, shared.slide
+
+-- Escape while a number or a slider is dragged ends the drag and puts the value back: onSubmit gets the value the press started from, so a
+-- panel that showed the drag's values shows the old one again; the release then gives nothing. Whether a drag was cancelled
+function inside.cancelDrag(panel, state)
+  local drag, sliding, curveDrag, gradientDrag = state.numberDrag, state.sliding, state.curveDrag, state.gradientDrag
+  local dragged = drag and findById(state.root, drag.id)
+  local slid = sliding and findById(state.root, sliding)
+  local curve = curveDrag and findById(state.root, curveDrag.id)
+  local ramp = gradientDrag and findById(state.root, gradientDrag.id)
+  state.curveDrag, state.gradientDrag = nil, nil
+
+  if ramp then
+    state.pressed = nil
+    inside.gradientGive(ramp, gradientDrag.start, false, true)
+    panel:redraw()
+    return true
+  end
+
+  if curve then
+    state.pressed = nil
+    inside.curveGive(curve, curveDrag.start, false, true)
+    panel:redraw()
+    return true
+  end
+
+  if not (dragged or slid) then
+    return false
+  end
+
+  state.pressed, state.numberDrag, state.sliding, state.slid = nil, nil, nil, nil
+
+  if dragged and drag.moved then
+    dragged.onSubmit(formatNumber(drag.value))
+  elseif slid and slid.type == "slider" then
+    slid.value = state.slideStart or slid.value
+    call(slid.onSubmit, slid.value)
+  end
+
+  state.slideStart = nil
+  panel:redraw()
+  return true
+end
+
+-- the inspector: whether ui outlines every element of every panel and names the one under the pointer, for the person who builds a panel
+vars.inspecting = false
+
+-- in a tree whose chosen node has the ring on itself, Right opens it when it is closed and Left closes it when it is open, through onToggle; whether it did
+function inside.foldWithKey(list, right)
+  local tree = list.tree
+  local index = list.selected
+
+  if not (tree and index and tree.onToggle and tree.folders[index] == (right and "closed" or "open")) then
+    return false
+  end
+
+  tree.onToggle(tree.ids[index], right)
+  return true
+end
+
+-- a click on a list's item itself, not on a part of it such as a tree's arrow or mark: a second one on the same item, whose press is the second
+-- of a row of quick presses as the system counts them (clicks), a double click, gives the item to the list's onOpen, as Return does (5)
+function inside.openOnSecondClick(state, node, clicks)
+  local list = node.list
+
+  if not (list and list.onOpen and node.itemIndex) then
+    return
+  end
+
+  local last = state.lastClick
+
+  if (clicks or 1) >= 2 and last and last.list == list.id and last.index == node.itemIndex then
+    state.lastClick = nil
+    list.onOpen(node.itemIndex)
+    return
+  end
+
+  state.lastClick = { list = list.id, index = node.itemIndex }
+end
+
+-- the text and the keys of an element's tooltip, or of its choice's: a selector's or tabs' tooltips and keys may be lists, one for each
+-- choice, and a choice's missing or empty text is the element's tooltip
+function inside.tooltipOf(node, choice)
+  local text = choice and node.tooltips and node.tooltips[choice]
+  local keys = node.keys
+
+  if type(keys) == "table" then
+    keys = choice and keys[choice]
+  end
+
+  text = (text ~= nil and text ~= "") and text or node.tooltip
+  keys = keys ~= "" and keys or nil
+  return text, keys
+end
+
+-- the number of a selector's choice at x, when its tooltips or keys are lists, one for each choice; nil for another element
+function inside.tooltipChoice(node, x)
+  if node.type ~= "selector" or not (node.tooltips or type(node.keys) == "table") then
+    return nil
+  end
+
+  for i, rect in ipairs(choiceRects(node)) do
+    if x >= rect.x and x < rect.x + rect.width then
+      return i
+    end
+  end
+end
+
+-- hides a tooltip, shown or waiting
+local function hideTooltip(state)
+  if state.tooltipTimer then
+    state.tooltipTimer:stop()
+  end
+
+  if state.tooltipShown and state.tooltipHost then
+    state.tooltipHost:hideTooltip()
+  end
+
+  state.tooltip, state.tooltipChoice, state.tooltipTimer, state.tooltipShown, state.tooltipHost = nil, nil, nil, false, nil
+end
+
+-- shows the tooltip of the element that the pointer rests on, as the core shows the tool's tooltip (OpenECS DESIGN 4.7), below and right of the
+-- pointer, or above it if there is no room below; in a popup too, which shows it over itself. The inspector shows no tooltip
+local function showTooltip(host, state)
+  local node = not vars.inspecting and findById(state.root, state.tooltip)
+
+  if not node then
+    return
+  end
+
+  -- the keys that do the same come last, dimmed
+  local text, keys = inside.tooltipOf(node, state.tooltipChoice)
+  text, keys = text and tostring(text), keys and tostring(keys)
+  local scale, pointerX, pointerY = state.scale, state.pointerX or 0, state.pointerY or 0
+
+  -- the anchor runs from 6 above the pointer to 18 below it, and starts 12 right of it
+  state.tooltipShown = host:showTooltip((pointerX + 12) * scale, (pointerY - 6) * scale, 24 * scale, text, keys)
+  state.tooltipHost = state.tooltipShown and host or nil
+end
+
+-- starts waiting to show the tooltip of the element under the pointer, unless it shows already;
+-- the pointer rests before a tooltip shows, so each move starts the wait again
+local function followTooltip(panel, state, x, y)
+  local node = find(state.root, x, y, function(candidate)
+    return candidate.tooltip ~= nil or candidate.keys ~= nil or candidate.tooltips ~= nil
+  end)
+  local choice = node and inside.tooltipChoice(node, x)
+
+  if node and node.id == state.tooltip and choice == state.tooltipChoice and state.tooltipShown then
+    return
+  end
+
+  hideTooltip(state)
+
+  -- a choice may have nothing to show, when its element has no tooltip of its own
+  local text, keys
+
+  if node then
+    text, keys = inside.tooltipOf(node, choice)
+  end
+
+  if not (text or keys) then
+    node = nil
+  end
+
+  if node then
+    state.tooltip, state.tooltipChoice = node.id, choice
+    state.tooltipTimer = ecs.timer.start(TOOLTIP_DELAY, false, function()
+      state.tooltipTimer = nil
+      showTooltip(panel, state)
+    end)
+  end
+end
+
+
+-- the element under the pointer, the innermost one; a scroll element's children outside it are not under the pointer
+local function inspected(state)
+  if not (state.root and state.pointerX) then
+    return nil
+  end
+
+  return find(state.root, state.pointerX, state.pointerY, function()
+    return true
+  end)
+end
+
+local paintOutlines
+
+-- what paintOutlines clips for a scroll element: its children in view
+function inside.outlines()
+  local node, surface = inside.arguments()
+  local box = node.layout
+
+  for _, child in ipairs(node.children) do
+    if child.layout.y + child.layout.height > box.y and child.layout.y < box.y + box.height then
+      paintOutlines(child, surface)
+    end
+  end
+end
+
+-- outlines an element and its children; those of a scroll element only inside it, as they are drawn
+function paintOutlines(node, surface)
+  local box = node.layout
+  draw.outline(surface, box.x, box.y, box.width, box.height, 1, "frame")
+
+  if node.type == "scroll" then
+    inside.clip(surface, box.x, box.y, box.width, box.height, inside.outlines, node, nil)
+  else
+    for _, child in ipairs(node.children or {}) do
+      paintOutlines(child, surface)
+    end
+  end
+end
+
+-- a number as the inspector shows it: whole, or with one decimal
+local function inspectNumber(number)
+  return number == math.floor(number) and ("%d"):format(number) or ("%.1f"):format(number)
+end
+
+-- draws the inspector over a panel's elements: every element's outline, and the type, id, place and size of the one under the pointer, in layout units
+local function paintInspector(surface, state, width, height)
+  paintOutlines(state.root, surface)
+  local node = inspected(state)
+
+  if not node then
+    return
+  end
+
+  local box = node.layout
+  draw.outline(surface, box.x, box.y, box.width, box.height, 2, "accent")
+
+  local lines = {
+    ("%s  id = %q"):format(node.type, node.id),
+    ("at %s, %s  size %s x %s"):format(inspectNumber(box.x), inspectNumber(box.y), inspectNumber(box.width), inspectNumber(box.height)),
+  }
+
+  local set = {}
+
+  for _, name in ipairs({ "width", "height", "grow", "stretch", "padding", "gap", "align" }) do
+    if node[name] ~= nil then
+      set[#set + 1] = name .. " = " .. tostring(node[name])
+    end
+  end
+
+  if #set > 0 then
+    lines[#lines + 1] = table.concat(set, ", ")
+  end
+
+  local font, textSize = draw.font("ui"), styles.note.size
+  local line = lineHeight(font, textSize)
+  local boxWidth, boxHeight = 0, #lines * line + 2 * size.paddingY
+
+  for _, text in ipairs(lines) do
+    boxWidth = math.max(boxWidth, measureText(font, text, textSize))
+  end
+
+  boxWidth += 2 * size.paddingX
+  local x = clamp(state.pointerX + 12, 0, math.max(0, width - boxWidth))
+  local y = state.pointerY + 18
+
+  -- a label that does not fit below the pointer goes above it
+  if y + boxHeight > height then
+    y = math.max(0, state.pointerY - 6 - boxHeight)
+  end
+
+  draw.rounded(surface, x, y, boxWidth, boxHeight, size.radius + 1, "overlay")
+  draw.roundedOutline(surface, x, y, boxWidth, boxHeight, size.radius + 1, 1, "accent")
+
+  for i, text in ipairs(lines) do
+    draw.text(surface, font, text, x + size.paddingX, y + size.paddingY + (i - 1) * line, textSize, "text")
+  end
+end
+
+-- a move of the pointer: a drag of a scroll bar, of a field's selection or of a slider goes on; otherwise the element under it is hovered
+-- the pointer's shape: two arrows across over a number that a drag changes and over a slider, and while either drags, as a divider's between
+-- side-by-side panels (DESIGN 5, OpenECS DESIGN 4); gives back what the event's handler gave
+function inside.cursor(panel, state, ...)
+  local over = state.numberDrag and findById(state.root, state.numberDrag.id) or state.sliding and findById(state.root, state.sliding) or state.hover
+  local wanted = over and ((over.isNumber and state.editing ~= over.id) or over.type == "slider") and "resizeX" or "default"
+
+  -- a popup of ui's has no shape of its own: the core keeps its panel's
+  if state.cursor ~= wanted and not state.popup then
+    state.cursor = wanted
+    panel.cursor = wanted
+  end
+
+  return ...
+end
+
+local function handlePointerMove(panel, state, x, y, shift)
+  local root = state.root
+  state.pointerX, state.pointerY = x, y
+
+  -- the inspector names the element under the pointer, which may be another now
+  if vars.inspecting then
+    panel:redraw()
+  end
+
+  -- the dragged scroll element may be gone since the press, when the view changed; the drag ends then
+  local dragged = state.dragging and findById(root, state.dragging)
+  state.dragging = dragged and state.dragging or nil
+
+  if dragged then
+    local node = dragged
+    x, y = board.into(node, x, y)
+    local _, length = thumb(node)
+    local travel = node.layout.height - length
+
+    if travel > 0 then
+      state.scroll[node.id] = (y - node.layout.y - state.grab) / travel * (node.layout.contentHeight - node.layout.height)
+    end
+
+    panel:redraw()
+    return true
+  end
+
+  -- a gradient's stop follows the pointer
+  if state.gradientDrag then
+    local node = findById(root, state.gradientDrag.id)
+
+    if node then
+      inside.gradientMove(state, node, board.into(node, x, y))
+      panel:redraw()
+    end
+
+    return true
+  end
+
+  -- a curve's point follows the pointer
+  if state.curveDrag then
+    local node = findById(root, state.curveDrag.id)
+
+    if node then
+      inside.curveMove(state, node, board.into(node, x, y))
+      panel:redraw()
+    end
+
+    return true
+  end
+
+  local drag = state.numberDrag
+
+  if drag then
+    local node = findById(root, drag.id)
+    local moved = node and board.into(node, x, y) - drag.x or 0
+
+    -- a drag of a few units, so a click that shakes is still a click; then each unit is a step, or a tenth of one with Shift
+    if node and (drag.moved or math.abs(moved) > NUMBER_DRAG_START) then
+      drag.moved = true
+      local step = (node.step and node.step > 0) and node.step or 1
+      local number = snapNumber(node, drag.value + moved * step * (shift and 0.1 or 1))
+
+      if number ~= drag.shown then
+        drag.shown = number
+        node.onChange(formatNumber(number), true)
+        panel:redraw()
+      end
+    end
+
+    return true
+  end
+
+  if state.selecting then
+    local node = findById(root, state.selecting)
+
+    if node and state.editing == node.id then
+      state.cursorPosition = positionAt(node, state.typed, textStart(node, state), (board.into(node, x, y)))
+    end
+
+    panel:redraw()
+    return true
+  end
+
+  if state.sliding then
+    local node = findById(root, state.sliding)
+
+    if node then
+      slide(state, node, (board.into(node, x, y)))
+    end
+
+    panel:redraw()
+    return true
+  end
+
+  if state.boardDrag then
+    return board.drag(panel, state, x, y)
+  end
+
+  -- a press on an item of a list with onDrag, or on another element with onDrag, and a move of the drag threshold, drag what onDrag gives as
+  -- the core's data; a pin's drag draws its wire to the pointer
+  local itemDrag = state.itemDrag
+
+  if itemDrag and math.abs(x - itemDrag.x) + math.abs(y - itemDrag.y) > (tonumber(ecs.setting.get("ecs.dragThreshold")) or 8) then
+    local source = findById(root, itemDrag.element or itemDrag.list)
+    state.itemDrag = nil
+    local dataType, value = nil, nil
+
+    if source and itemDrag.element then
+      dataType, value = source.onDrag()
+    elseif source and source.onDrag then
+      dataType, value = source.onDrag(itemDrag.index)
+    end
+
+    -- a popup's elements drag as a panel's do, from the popup (OpenECS DESIGN 4.6)
+    if dataType then
+      state.pressed = nil
+
+      if source.type == "pin" and source.layout.board then
+        board.startWire(state, source, dataType, value)
+      end
+
+      panel:startDrag(dataType, value)
+      return true
+    end
+  end
+
+  local hover = find(root, x, y, interactive)
+
+  if hover ~= state.hover or (hover and hover.type == "selector") then
+    state.hover = hover
+    panel:redraw()
+  end
+
+  return hover ~= nil
+end
+
+-- a press on a scroll bar grabs its thumb, or moves the thumb there first
+local function grabScrollbar(panel, state, scroll, y)
+  local box = scroll.layout
+  local start, length = thumb(scroll)
+
+  if y < start or y >= start + length then
+    local travel = box.height - length
+    state.scroll[scroll.id] = travel > 0 and (y - box.y - length / 2) / travel * (box.contentHeight - box.height) or 0
+    start = box.y + (y - box.y - length / 2)
+  end
+
+  state.dragging, state.grab = scroll.id, y - start
+  panel:redraw()
+  return true
+end
+
+-- gives a list's onSelect an item that a press chose, and how: "toggle" with Ctrl, to add it to the chosen ones or take it out,
+-- and "range" with Shift, with the items from the first chosen one to it, in the order shown
+local function selectItem(list, index, how)
+  local between = nil
+
+  if how == "range" then
+    local from = list.selected or index
+    between = {}
+
+    for other = from, index, from <= index and 1 or -1 do
+      between[#between + 1] = other
+    end
+  end
+
+  call(list.onSelect, index, how, between)
+end
+
+-- a press of the first button: a list's item under it is chosen and its list gets the keys, and the element under it is pressed and gets them
+local function handlePointerDown(panel, state, event, x, y)
+  local root = state.root
+  -- a press with Ctrl, Shift or Alt changes the choice, so its click is no part of a double click
+  state.pressModified = event.ctrl or event.shift or event.alt
+  -- the press's place in a row of quick presses, as the system counts them, which makes a double click: not a timer of ui's own, so a test's
+  -- clicks count alike on a slow computer
+  state.pressClicks = event.clicks or 1
+  local scroll = find(root, x, y, scrollable)
+  local scrollX, scrollY = x, y
+
+  if scroll then
+    scrollX, scrollY = board.into(scroll, x, y)
+  end
+
+  if scroll and scrollX >= scroll.layout.x + scroll.layout.width - size.scrollbarWidth then
+    return grabScrollbar(panel, state, scroll, scrollY)
+  end
+
+  -- a press on a board chooses and moves its blocks, but on an element in a block, which takes it as elsewhere
+  local onBoard = find(root, x, y, function(candidate)
+    return candidate.type == "board"
+  end)
+
+  if onBoard and board.press(panel, state, event, onBoard, x, y) then
+    return true
+  end
+
+  -- a press on a list's item chooses it; the element under the pointer still gets the press. A tree's mark keeps the choice.
+  local item = find(root, x, y, isListItem)
+  local keeps = find(root, x, y, function(node)
+    return node.keepsChoice == true
+  end)
+
+  local how = event.shift and "range" or event.ctrl and "toggle" or nil
+  -- a plain press on one of several chosen items that drag keeps them chosen, so a drag carries them all, as a board's blocks; its release
+  -- without a drag chooses it alone (DESIGN 5)
+  local among = item and not how and item.list.onDrag and item.chosen and (item.list.chosenCount or 1) > 1
+
+  if item and not keeps and not among and (how or item.itemIndex ~= item.list.selected or (item.list.chosenCount or 1) > 1) then
+    selectItem(item.list, item.itemIndex, how)
+  end
+
+  state.itemDrag = item and not keeps and item.list.onDrag and { list = item.list.id, index = item.itemIndex, x = x, y = y, alone = among or nil } or nil
+
+  -- another element with onDrag, such as a board's pin, drags as an item does
+  local source = not state.itemDrag and find(root, x, y, function(candidate)
+    return candidate.onDrag ~= nil and not isList(candidate)
+  end)
+
+  if source then
+    state.itemDrag = { element = source.id, x = x, y = y }
+  end
+
+  local node = find(root, x, y, interactive)
+
+  if not node or not TAKES_TYPING[node.type] then
+    leaveField(panel, state)
+  end
+
+  -- the pressed element gets the keys, without a ring, so Tab goes on from it; a press on an item gives the keys to its list
+  local target = (node and not isListItem(node)) and node or item and item.list or node or scroll
+  state.pressed = node
+  state.keyTarget, state.showRing, state.keyColumn = target and target.id, false, 0
+
+  if node and node.isNumber and state.editing ~= node.id then
+    -- a press on a number that is not typed in waits: a drag sideways changes the number, and a release without one types in it
+    leaveField(panel, state)
+    state.numberDrag = { id = node.id, x = (board.into(node, x, y)), value = node.value, moved = false }
+  elseif node and node.type == "field" then
+    -- the press puts the cursor where it is, with Shift it selects up to there, and a drag selects
+    local edited = state.editing == node.id
+    local textX = textStart(node, state)
+    startEditing(panel, state, node)
+    local to = positionAt(node, state.typed, textX, (board.into(node, x, y)))
+    state.anchor = (edited and event.shift) and (state.anchor or state.cursorPosition) or to
+    state.cursorPosition, state.selecting = to, node.id
+  elseif node and node.type == "key" then
+    startEditing(panel, state, node)
+  elseif node and node.type == "slider" then
+    state.sliding, state.slid, state.slideStart = node.id, nil, node.value
+    slide(state, node, (board.into(node, x, y)))
+  elseif node and node.type == "curve" then
+    local curveX, curveY = board.into(node, x, y)
+    inside.curvePress(state, node, curveX, curveY, state.pressClicks or 1)
+  elseif node and node.type == "gradient" then
+    inside.gradientPress(state, node, (board.into(node, x, y)))
+  end
+
+  if node or item then
+    panel:redraw()
+  end
+
+  return node ~= nil or item ~= nil
+end
+
+-- a release of the first button: a click is a press and a release on the same element
+local function handlePointerUp(panel, state, x, y)
+  local boardDrag = state.boardDrag
+  state.boardDrag, state.wire = nil, nil
+
+  if boardDrag then
+    board.release(state, boardDrag)
+    panel:redraw()
+    return true
+  end
+
+  local pressed = state.pressed
+  local drag = state.numberDrag
+  local slid = state.sliding and findById(state.root, state.sliding)
+  -- a curve's drag gives the points that it ends on to onSubmit
+  local curveDrag = state.curveDrag
+  local curve = curveDrag and findById(state.root, curveDrag.id)
+  state.curveDrag = nil
+
+  if curve and curveDrag.moved then
+    inside.curveGive(curve, curveDrag.points, false, true)
+  end
+  -- a gradient's drag gives the stops that it ends on, without the one dragged off the bar
+  local gradientDrag = state.gradientDrag
+  local ramp = gradientDrag and findById(state.root, gradientDrag.id)
+  state.gradientDrag = nil
+
+  if ramp and gradientDrag.moved then
+    inside.gradientGive(ramp, inside.gradientKept(gradientDrag), false, true)
+
+    if gradientDrag.off then
+      call(ramp.onSelect, nil)
+    end
+  end
+  -- a press on one of several chosen items that did not drag chooses it alone
+  local unmoved = state.itemDrag
+  state.pressed, state.dragging, state.sliding, state.selecting, state.numberDrag, state.itemDrag = nil, nil, nil, nil, nil, nil
+  local node = find(state.root, x, y, interactive)
+  local pressedList = unmoved and unmoved.alone and findById(state.root, unmoved.list)
+
+  if pressedList then
+    selectItem(pressedList, unmoved.index, nil)
+    panel:redraw()
+  end
+
+  -- a drag gives its last number to onSubmit; a press that did not drag types in the number, with the cursor where it was pressed
+  local dragged = drag and findById(state.root, drag.id)
+
+  -- a slider gives the value that its press ended on to onSubmit
+  if slid and slid.type == "slider" then
+    call(slid.onSubmit, state.slid or slid.value)
+  end
+
+  state.slid = nil
+
+  if dragged and drag.moved then
+    dragged.onSubmit(formatNumber(drag.shown or drag.value))
+  elseif dragged then
+    startEditing(panel, state, dragged)
+    state.cursorPosition = positionAt(dragged, state.typed, textStart(dragged, state), drag.x)
+  end
+
+  if pressed and node and node.id == pressed.id and node.type == pressed.type and not TAKES_TYPING[node.type] and node.type ~= "slider" and node.type ~= "curve" and node.type ~= "gradient" then
+    activate(panel, state, node, x, y, state.pressClicks)
+
+    if state.pressModified then
+      state.lastClick = nil
+    else
+      inside.openOnSecondClick(state, node, state.pressClicks)
+    end
+  end
+
+  panel:redraw()
+  return pressed ~= nil
+end
+
+-- a press of the right button on a list's item that is not chosen chooses it alone, so the menu that the release opens is about it
+local function handleMenuDown(panel, state, x, y)
+  local item = find(state.root, x, y, isListItem)
+  local onBoard = not item and find(state.root, x, y, function(node)
+    return node.type == "board"
+  end)
+
+  -- so does a press on a board's block
+  if onBoard then
+    local block = board.blockAt(onBoard, x, y)
+
+    if block and not onBoard.layout.chosen[block] then
+      call(onBoard.onSelect, block, nil, nil)
+      panel:redraw()
+      return true
+    end
+  end
+
+  if item and not item.chosen then
+    selectItem(item.list, item.itemIndex, nil)
+    panel:redraw()
+  end
+
+  return item ~= nil
+end
+
+-- a release of the right button on a curve's point opens ui's menu of the point; elsewhere it gives the place to the innermost element under
+-- it with onMenu, such as to open a menu there; a list gives its item under the place first, or nil beside its items
+local function handleMenuUp(panel, state, x, y)
+  if inside.curveMenu(panel, state, x, y) then
+    return true
+  end
+
+  local node = find(state.root, x, y, function(node)
+    return node.onMenu ~= nil or (isListItem(node) and node.list.onMenu ~= nil)
+  end)
+
+  if not node then
+    return false
+  end
+
+  if node.onMenu == nil then
+    node.list.onMenu(node.itemIndex, x, y)
+  elseif isList(node) then
+    node.onMenu(nil, x, y)
+  elseif node.type == "board" then
+    -- a board gives the block under the place too, or nil beside its blocks
+    node.onMenu(x, y, board.blockAt(node, x, y))
+  else
+    node.onMenu(x, y)
+  end
+
+  return true
+end
+
+-- data dropped on the panel goes to the innermost element under it with onDrop; a list gives its item under the place, or nil beside its
+-- items, and where on the item it landed: before it in its upper half and after it in its lower half, or for a tree before it in its upper
+-- quarter, after it in its lower quarter and into it between. The element's onDragOver, with what onDrop would get, refuses the landing with
+-- false, or gives an item another place. While data is dragged over the panel, the same element keeps the mark of where it would land, which
+-- paint draws, until the data leaves
+local function handleDrop(panel, state, x, y, event)
+  local node = event.type ~= "dragLeave" and find(state.root, x, y, function(node)
+    return node.onDrop ~= nil or (isListItem(node) and node.list.onDrop ~= nil)
+  end) or nil
+  local where = nil
+  -- a board gives the block under the place too, or nil beside its blocks
+  local block = node and node.type == "board" and board.blockAt(node, x, y) or nil
+
+  -- a pin's wire follows the pointer over its panel
+  if state.wire and event.type ~= "drop" then
+    state.wire.x, state.wire.y = event.type == "dragOver" and x or nil, y
+    panel:redraw()
+  end
+
+  -- the place in the element's own units, which are a board's for a board and what its blocks hold
+  if node then
+    x, y = board.into(node, x, y)
+  end
+
+  if node and node.onDrop == nil then
+    local box = node.layout
+    local part = box.height > 0 and (y - box.y) / box.height or 0.5
+    where = part < 0.5 and "before" or "after"
+
+    if node.list.dropInto then
+      where = part < 0.25 and "before" or part >= 0.75 and "after" or "into"
+    end
+  end
+
+  -- the tool's answer: nil or true takes the landing as it is, false refuses it, and an item takes another place
+  local answer = nil
+
+  if not node then
+    answer = false
+  elseif where then
+    answer = node.list.onDragOver and node.list.onDragOver(node.itemIndex, where, event.dataType, event.value)
+  elseif isList(node) then
+    answer = node.onDragOver and node.onDragOver(nil, nil, event.dataType, event.value)
+  else
+    answer = node.onDragOver and node.onDragOver(event.dataType, event.value, x, y, block)
+  end
+
+  ecs.check(answer == nil or answer == true or answer == false or answer == "before" or answer == "after" or answer == "into",
+    "onDragOver gives nothing, true, false, \"before\", \"after\" or \"into\".")
+
+  if answer == false then
+    node = nil
+  elseif where and type(answer) == "string" then
+    where = answer
+  end
+
+  if event.type ~= "drop" then
+    local mark = state.dropMark
+    local shown = where or "into"
+
+    if mark == nil and node or mark ~= nil and (node == nil or mark.id ~= node.id or mark.where ~= shown) then
+      state.dropMark = node and { id = node.id, where = shown } or nil
+      panel:redraw()
+    end
+
+    return node ~= nil
+  end
+
+  if not node then
+    return false
+  elseif where then
+    node.list.onDrop(node.itemIndex, where, event.dataType, event.value)
+  elseif isList(node) then
+    node.onDrop(nil, nil, event.dataType, event.value)
+  else
+    node.onDrop(event.dataType, event.value, x, y, block)
+  end
+
+  return true
+end
+
+shared.hideTooltip, shared.followTooltip, shared.inspected, shared.paintInspector = hideTooltip, followTooltip, inspected, paintInspector
+shared.handlePointerMove, shared.handlePointerDown, shared.handlePointerUp = handlePointerMove, handlePointerDown, handlePointerUp
+shared.handleMenuDown, shared.handleMenuUp, shared.handleDrop = handleMenuDown, handleMenuUp, handleDrop
