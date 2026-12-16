@@ -79,7 +79,7 @@ local styles = {
   heading = { color = "accent" },
   note = { size = 12, color = "textDim" },
   bar = { padding = 4, gap = 4, background = "tabRow", stretch = true },
-  section = { padding = 8, gap = 6, background = "hover", stretch = true },
+  section = { padding = 8, gap = 6, background = "card", stretch = true },
 }
 
 -- how long, in seconds, the pointer rests on an element before its tooltip shows; it stays until the pointer leaves the element, or a
@@ -1757,8 +1757,11 @@ function elements.list(props, children)
         child.background = "selected"
       end
 
-      if node.onItemClick or node.onOpen then
+      if node.onSelect or node.onItemClick or node.onOpen then
         child.hoverBackground = child.hoverBackground or "hover"
+      end
+
+      if node.onItemClick or node.onOpen then
         child.onClick = child.onClick or function()
           if node.onItemClick then
             node.onItemClick(index)
@@ -2013,7 +2016,7 @@ function elements.table(columns, rows, props)
   return elements.column({ width = props.width, height = props.height, grow = props.grow, stretch = props.stretch, border = props.border }, { header, list })
 end
 
--- a section: a box that folds, in the theme's hover colour (DESIGN 5). Its heading is an arrow, an icon and its title, and the children with
+-- a section: a box that folds, in the theme's card colour (DESIGN 5). Its heading is an arrow, an icon and its title, and the children with
 -- slot = "heading" at its right, such as a lock or a menu's button; the other children show under it while it is open. With open, the panel
 -- keeps whether it is open, and onChange(open) gets the new state, as a toggle's does; without, ui keeps it by the section's id in the panel's
 -- saved state, open at first. fold = false makes a box with a heading that does not fold
@@ -2088,6 +2091,7 @@ function inside.foldSections(node, state, panel, inSection, inScroll)
     heading.children[1] = heading.children[1] and heading.children[1].type == "disclosure" and element("disclosure", { open = open }) or heading.children[1]
 
     if section.fold then
+      heading.hoverBackground = heading.hoverBackground or "hover"
       heading.onClick = function()
         if kept then
           -- a closed section is kept as false, and an open one, as at first, is not kept
@@ -3939,7 +3943,10 @@ function paint(node, surface, state)
   local textY = box.y + (box.height - line) / 2
   local hover = state.hover == node
   local pressed = state.pressed == node
-  local background = hover and node.hoverBackground or node.background
+  local clickable = pressed and (node.hoverBackground ~= nil or node.onClick ~= nil or node.itemIndex ~= nil)
+  local background = clickable and ((node.chosen or node.background == "selected") and "accent" or "selected")
+    or (hover and node.hoverBackground)
+    or node.background
 
   local corner = cornerOf(node, state)
 
@@ -4191,7 +4198,7 @@ local function interactive(node)
     return false
   end
 
-  return INTERACTIVE[node.type] == true or (CONTAINERS[node.type] == true and node.onClick ~= nil) or (node.type == "text" and node.onLink ~= nil)
+  return INTERACTIVE[node.type] == true or (CONTAINERS[node.type] == true and (node.onClick ~= nil or (node.itemIndex ~= nil and node.hoverBackground ~= nil))) or (node.type == "text" and node.onLink ~= nil)
 end
 
 -- the link of a text's span at a place, or of its first link without one

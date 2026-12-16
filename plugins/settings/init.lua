@@ -185,7 +185,7 @@ function Settings:control(setting)
   local id = "value:" .. setting.name
 
   if setting.type == "bool" then
-    return ui.toggle(setting.value, { id = id, look = "switch", onChange = function(on) self:set(setting, on) end })
+    return ui.toggle(setting.value, { id = id, look = setting.name == "ecs.titleBar" and "switch" or nil, onChange = function(on) self:set(setting, on) end })
   elseif setting.type == "choice" then
     local selected = 0
 
