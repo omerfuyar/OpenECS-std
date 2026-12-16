@@ -2,8 +2,8 @@
 return {
   name = "image",
   version = "0.1.0",
-  api = 4,
-  description = "Reads image files, PNG, JPG, GIF, BMP, TGA, PSD, HDR, PNM and SVG, into images that draw draws, and writes PNG, JPG, BMP and TGA files; a standard plugin",
-  depends = { draw = "0.1" },
+  api = 9,
+  description = "Loads and saves PNG, JPG, BMP, TGA, GIF, PSD, HDR, PNM, and SVG images",
+  depends = { draw = "0.1", fs = "0.1" },
   type = "native",
 }

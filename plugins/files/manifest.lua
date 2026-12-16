@@ -2,8 +2,8 @@
 return {
   name = "files",
   version = "0.1.0",
-  api = 4,
+  api = 9,
   type = "lua",
-  description = "A folder's files: it makes, renames, moves and deletes them, and another plugin says how they open",
-  depends = { ui = "0.1", fs = "0.1", process = "0.1" },
+  description = "File browser with create, rename, move, trash, and undo",
+  depends = { ui = "0.1", fs = "0.1", process = "0.1", history = "0.1" },
 }

@@ -130,7 +130,7 @@ local function graph(profile)
       height = 90,
       colors = colors,
       lines = { { value = FRAME_BUDGET } },
-      tooltip = "Each pass of the main loop without its wait, the oldest on the left",
+      tooltip = "Frame times (oldest on the left)",
     }),
     ui.text(legend, { style = STYLES.note, wrap = true }),
   })
@@ -252,13 +252,12 @@ end
 
 function Profiler:view()
   local measuring = ecs.setting.get("ecs.profile") == true
-  -- its switches and buttons are a bar along the top, over what it shows
-  local bar = ui.row({ style = STYLES.bar, gap = 12, align = "center" }, {
+  -- its switches and buttons are a bar along the top, over what it shows, which wraps in a narrow panel
+  local bar = ui.row({ style = STYLES.bar, gap = 12, align = "center", wrap = true }, {
     ui.toggle(measuring, {
       id = "measure",
-      look = "switch",
       label = "Measure",
-      tooltip = "Turns the setting ecs.profile on or off; measuring costs a little time",
+      tooltip = "Toggle profiling (ecs.profile); adds small overhead",
       onChange = function(on)
         local ok, message = ecs.setting.set("ecs.profile", on)
 
@@ -270,14 +269,14 @@ function Profiler:view()
     ui.toggle(self.paused, {
       id = "pause",
       label = "Pause",
-      tooltip = "Keeps the numbers that show, to read or copy them",
+      tooltip = "Pause updating profiler numbers",
       onChange = function(on)
         self.paused = on
       end,
     }),
     ui.button("Copy report", {
       id = "copy",
-      tooltip = "Copies the whole profile as text",
+      tooltip = "Copy full profile report as text",
       onClick = function()
         if self.profile then
           ecs.clipboard.setText(report(self.profile))
@@ -352,6 +351,7 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "view",
   title = "Profiler",
+  category = "Debug",
   stateVersion = STATE_VERSION,
   create = Profiler.create,
   destroy = Profiler.destroy,
@@ -361,14 +361,8 @@ ecs.panel.registerType(ui.panelType({
 
 -- opens the profiler, or shows the one that is open, so a key can bring it up
 local function open()
-  local shown = next(views)
-
-  if shown then
-    ecs.layout.focus(shown)
-    return
-  end
-
-  local panel, message = ecs.layout.open("profiler.view")
+  -- the open one, in this workspace first, or a new one (OpenECS DESIGN 6.11)
+  local panel, message = ecs.layout.openOrFocus("profiler.view")
 
   if not panel then
     ecs.log.warn(message or "Cannot open the profiler.")
@@ -379,6 +373,5 @@ ecs.service.register({
   open = { sig = "void()", doc = "Open Profiler", fn = open },
 })
 
--- its key after the prefix, and its entry in the title bar's menu Tools
+-- its key after the prefix; its panel is in the menu Panel, as every panel type is
 ecs.key.bind("prefix", "F", "profiler.open")
-ecs.app.addMenuEntry("profiler.open")

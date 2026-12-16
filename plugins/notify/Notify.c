@@ -65,7 +65,12 @@ static void NotifyEmit(const char *event, const char *names[2], const char *text
     bool filled = NotifySetText(value, names[0], texts[0]) && (names[1] == nullptr || NotifySetText(value, names[1], texts[1]));
     ECSValue *field = nullptr;
 
-    if (filled && checked != nullptr && (filled = ECSValue_SetTableField(value, "checked", &field) == SHUResult_Ok))
+    if (filled && checked != nullptr)
+    {
+        filled = ECSValue_SetTableField(value, "checked", &field) == SHUResult_Ok;
+    }
+
+    if (filled && field != nullptr)
     {
         ECSValue_SetBool(field, *checked);
     }

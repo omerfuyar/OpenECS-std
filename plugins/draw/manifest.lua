@@ -2,7 +2,7 @@
 return {
   name = "draw",
   version = "0.1.0",
-  api = 4,
-  description = "Draws shapes, lines, images and text into the panels of other plugins; a standard plugin",
+  api = 9,
+  description = "2D software drawing for shapes, lines, images, and text",
   type = "native",
 }

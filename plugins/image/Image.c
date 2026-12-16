@@ -275,16 +275,16 @@ static void ImageGifAvoidPrevious(u8 *data, usz size)
         return;
     }
 
-    usz offset = 13 + ((data[10] & 0x80) != 0 ? 3 * ((usz)2 << (data[10] & 0x07)) : 0);
+    usz offset = 13 + (((unsigned)data[10] & 0x80U) != 0 ? 3 * ((usz)2U << ((unsigned)data[10] & 0x07U)) : 0);
 
     while (offset < size)
     {
         if (data[offset] == 0x21 && offset + 1 < size)
         {
             // a graphic control extension: its first sub-block has 4 bytes, and its first byte holds the disposal in bits 2 to 4
-            if (data[offset + 1] == 0xF9 && offset + 3 < size && data[offset + 2] == 4 && ((data[offset + 3] >> 2) & 0x07) == 3)
+            if (data[offset + 1] == 0xF9 && offset + 3 < size && data[offset + 2] == 4 && (((unsigned)data[offset + 3] >> 2U) & 0x07U) == 3)
             {
-                data[offset + 3] = (u8)((data[offset + 3] & ~0x1C) | (2 << 2));
+                data[offset + 3] = (u8)(((unsigned)data[offset + 3] & ~0x1CU) | (2U << 2U));
             }
 
             offset = ImageGifSkipBlocks(data, size, offset + 2);
@@ -292,8 +292,8 @@ static void ImageGifAvoidPrevious(u8 *data, usz size)
         else if (data[offset] == 0x2C && offset + 10 < size)
         {
             // an image: its descriptor, its local colour table if its flag is set, the size of its codes, then its data
-            u8 flags = data[offset + 9];
-            offset += 10 + ((flags & 0x80) != 0 ? 3 * ((usz)2 << (flags & 0x07)) : 0) + 1;
+            unsigned flags = data[offset + 9];
+            offset += 10 + ((flags & 0x80U) != 0 ? 3 * ((usz)2U << (flags & 0x07U)) : 0) + 1;
             offset = ImageGifSkipBlocks(data, size, offset);
         }
         else
@@ -452,11 +452,54 @@ static void ImageFree(void *data)
     SDL_zero(IMAGE);
 }
 
+/// @brief Registers a kind of file that the plugin reads with fs, so tools such as a files panel and a viewer know its files (OpenECS-std DESIGN 10).
+/// @param fields The kind's texts, each its field's name and its text, such as {"name", "image"}.
+/// @param extensions The endings of its files, in lower case and without the dot.
+static SHUResult ImageRegisterKind(ECSPlugin plugin, const char *const (*fields)[2], usz fieldCount, const char *const *extensions, usz extensionCount)
+{
+    void (*RegisterKind)(const ECSValue *kind, void (*open)(const char *path), bool (*make)(const char *path, const char **retError)) = nullptr;
+    SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&RegisterKind, "fs.registerKind",
+                                            "void(value<fs.Kind> kind, keep fn<void(string path)> open, keep fn<bool(string path, out string error)> make)"));
+    ECSValue *kind = nullptr;
+    SHU_ReturnResult(ECSValue_Create(&kind));
+    SHUResult result = SHUResult_Ok;
+
+    for (usz i = 0; !result && i < fieldCount; i++)
+    {
+        ECSValue *field = nullptr;
+        result = ECSValue_SetTableField(kind, fields[i][0], &field);
+        result = result ? result : ECSValue_SetString(field, fields[i][1]);
+    }
+
+    ECSValue *list = nullptr;
+    result = result ? result : ECSValue_SetTableField(kind, "extensions", &list);
+
+    for (usz i = 0; !result && i < extensionCount; i++)
+    {
+        ECSValue *item = nullptr;
+        result = ECSValue_AddListItem(list, &item);
+        result = result ? result : ECSValue_SetString(item, extensions[i]);
+    }
+
+    // a kind that is not valid is a misuse, which fails the plugin's Init
+    if (!result)
+    {
+        RegisterKind(kind, nullptr, nullptr);
+    }
+
+    ECSValue_Destroy(&kind);
+    return result;
+}
+
 #pragma endregion Source Only
 
 SHUResult ECSPlugin_Init(ECSPlugin plugin)
 {
     IMAGE.plugin = plugin;
+
+    const char *const kind[][2] = {{"name", "image"}, {"label", "Image"}, {"icon", "fileImage"}, {"view", "image"}};
+    const char *const extensions[] = {"png", "jpg", "jpeg", "gif", "bmp", "tga", "psd", "hdr", "pnm", "pgm", "ppm", "svg"};
+    SHU_ReturnResult(ImageRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, SDL_arraysize(extensions)));
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&IMAGE.NewImage, "draw.newImage", "handle<draw.image>(int width, int height, buffer pixels, out string error)"));
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&IMAGE.ImageSize, "draw.imageSize", "void(handle<draw.image> image, out int width, out int height)"));
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&IMAGE.ImagePixels, "draw.imagePixels", "buffer(handle<draw.image> image)"));

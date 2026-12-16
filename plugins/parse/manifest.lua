@@ -2,7 +2,8 @@
 return {
   name = "parse",
   version = "0.1.0",
-  api = 4,
-  description = "Reads and writes JSON, TOML, INI, .env and CSV texts as Lua tables; a standard plugin",
+  api = 9,
+  description = "Parsers and serializers for JSON, TOML, INI, .env, CSV, and XML",
+  depends = { fs = "0.1" },
   type = "native",
 }

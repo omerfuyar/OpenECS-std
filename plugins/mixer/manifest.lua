@@ -2,7 +2,7 @@
 return {
   name = "mixer",
   version = "0.1.0",
-  api = 4,
-  description = "Plays sounds on the default output, many at once, each with its volume; a standard plugin",
+  api = 9,
+  description = "Audio playback and mixing",
   type = "native",
 }

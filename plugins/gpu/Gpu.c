@@ -90,11 +90,15 @@ typedef struct GpuPipeline
 static struct
 {
     ECSPlugin plugin;
-    SDL_GPUDevice *device;  // OpenECS's GPU device, or nullptr without a GPU renderer
-    SDL_Renderer *renderer; // an offscreen GPU renderer on the device, or nullptr without a GPU renderer
-    GpuFrame **frames;      // stb_ds array of the surfaces being drawn into now, such as a panel's while one of its popups draws
-    bool rendered;          // the renderer has commands that are not sent yet, such as shapes or a texture's pixels
-    SDL_GPUSampler *sampler;
+    SDL_GPUDevice *device;         // OpenECS's GPU device, or nullptr without a GPU renderer
+    SDL_Renderer *renderer;        // an offscreen GPU renderer on the device, or nullptr without a GPU renderer
+    GpuFrame **frames;             // stb_ds array of the surfaces being drawn into now, such as a panel's while one of its popups draws
+    bool rendered;                 // the renderer has commands that are not sent yet, such as shapes or a texture's pixels
+    SDL_GPUFence *uploaded;        // signalled once the last upload between frames is done, or nullptr
+    SDL_GPUTransferBuffer *pixels; // the one transfer buffer that textures' updates go through, or nullptr before the first
+    Uint32 pixelsSize;             // its size in bytes
+    SDL_GPUSampler *linear;        // samples a texture of the filter "linear", which pipelines draw
+    SDL_GPUSampler *nearest;       // samples a texture of the filter "nearest"
     struct
     {
         i32 width;
@@ -172,9 +176,24 @@ static void GpuFree(void *data)
         }
     }
 
-    if (GPU.sampler != nullptr)
+    if (GPU.linear != nullptr)
     {
-        SDL_ReleaseGPUSampler(GPU.device, GPU.sampler);
+        SDL_ReleaseGPUSampler(GPU.device, GPU.linear);
+    }
+
+    if (GPU.nearest != nullptr)
+    {
+        SDL_ReleaseGPUSampler(GPU.device, GPU.nearest);
+    }
+
+    if (GPU.uploaded != nullptr)
+    {
+        SDL_ReleaseGPUFence(GPU.device, GPU.uploaded);
+    }
+
+    if (GPU.pixels != nullptr)
+    {
+        SDL_ReleaseGPUTransferBuffer(GPU.device, GPU.pixels);
     }
 
     if (GPU.renderer != nullptr)
@@ -192,7 +211,7 @@ static void GpuFree(void *data)
 /// @brief A colour as SDL's float colour, not premultiplied.
 static SDL_FColor GpuToFColor(ECSColor color)
 {
-    return (SDL_FColor){(f32)((color >> 16) & 0xFF) / 255.0f, (f32)((color >> 8) & 0xFF) / 255.0f, (f32)(color & 0xFF) / 255.0f, (f32)((color >> 24) & 0xFF) / 255.0f};
+    return (SDL_FColor){(f32)((color >> 16U) & 0xFFU) / 255.0f, (f32)((color >> 8U) & 0xFFU) / 255.0f, (f32)(color & 0xFFU) / 255.0f, (f32)((color >> 24U) & 0xFFU) / 255.0f};
 }
 
 /// @brief Makes the renderer's view of a texture on the GPU, in ARGB, B8G8R8A8_UNORM on the GPU, which it uses without owning it.
@@ -242,6 +261,22 @@ static void GpuSendRendered(void)
     GPU.rendered = false;
 }
 
+/// @brief Lets the device free the uploads that are done. SDL's Vulkan device frees the transfer buffers of finished work only when work that
+/// presents to a window is sent, or when a fence is waited for; uploads while no window presents, such as a video's frames while the window is
+/// not drawn, would keep every buffer. So each upload is marked with a fence, and the next one waits for the mark before it, which is done by then.
+static void GpuFreeUploads(void)
+{
+    if (GPU.uploaded != nullptr)
+    {
+        (void)SDL_WaitForGPUFences(GPU.device, true, &GPU.uploaded, 1);
+        SDL_ReleaseGPUFence(GPU.device, GPU.uploaded);
+        GPU.uploaded = nullptr;
+    }
+
+    SDL_GPUCommandBuffer *mark = SDL_AcquireGPUCommandBuffer(GPU.device);
+    GPU.uploaded = mark == nullptr ? nullptr : SDL_SubmitGPUCommandBufferAndAcquireFence(mark);
+}
+
 /// @brief Draws shapes into a frame's texture from now on, after what its pipelines drew, with a colour, and blends by its alpha.
 static void GpuTarget(GpuFrame *frame, ECSColor color)
 {
@@ -249,7 +284,7 @@ static void GpuTarget(GpuFrame *frame, ECSColor color)
     GPU.rendered = true;
     SDL_SetRenderTarget(GPU.renderer, frame->target);
     SDL_SetRenderClipRect(GPU.renderer, frame->clipped ? &frame->clip : nullptr);
-    SDL_SetRenderDrawColor(GPU.renderer, (color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF, (color >> 24) & 0xFF);
+    SDL_SetRenderDrawColor(GPU.renderer, (u8)((color >> 16U) & 0xFFU), (u8)((color >> 8U) & 0xFFU), (u8)(color & 0xFFU), (u8)((color >> 24U) & 0xFFU));
 }
 
 /// @brief The Destroy function of the handle type gpu.texture.
@@ -760,7 +795,7 @@ static void *GpuNewTexture(i32 width, i32 height, SHUSlice pixels, const char **
         return nullptr;
     }
 
-    // its pixels are ARGB with premultiplied alpha, as draw's images are, and blend so
+    // its pixels are ARGB with premultiplied alpha, and blend so; draw's images are not premultiplied
     SDL_Texture *texture = SDL_CreateTexture(GPU.renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, width, height);
 
     if (texture == nullptr || !SDL_UpdateTexture(texture, nullptr, pixels.data, width * 4))
@@ -776,6 +811,65 @@ static void *GpuNewTexture(i32 width, i32 height, SHUSlice pixels, const char **
     return texture;
 }
 
+/// @brief Copies a texture's pixels to the GPU through the one transfer buffer, with a copy pass of their own. SDL's renderer would make a transfer
+/// buffer for each update, whose memory its Vulkan device gives back only when a window presents, so a texture updated while the window draws
+/// nothing, such as a video's or another process's frames, would keep every copy. The buffer cycles: while the GPU still reads a copy, SDL
+/// gives the next one other memory of the buffer, which comes back once the copy is done.
+/// @return false if the texture is not the GPU's, so the renderer updates it, or if the GPU refused; the reason is in retError.
+static bool GpuUploadPixels(SDL_Texture *texture, SHUSlice pixels, bool *retUploaded, const char **retError)
+{
+    *retUploaded = false;
+    SDL_GPUTexture *target = SDL_GetPointerProperty(SDL_GetTextureProperties(texture), SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, nullptr);
+
+    if (target == nullptr || GPU.device == nullptr)
+    {
+        return true;
+    }
+
+    if (GPU.pixels == nullptr || GPU.pixelsSize < (Uint32)pixels.size)
+    {
+        if (GPU.pixels != nullptr)
+        {
+            SDL_ReleaseGPUTransferBuffer(GPU.device, GPU.pixels);
+        }
+
+        const SDL_GPUTransferBufferCreateInfo info = {.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = (Uint32)pixels.size};
+        GPU.pixels = SDL_CreateGPUTransferBuffer(GPU.device, &info);
+        GPU.pixelsSize = GPU.pixels == nullptr ? 0 : (Uint32)pixels.size;
+    }
+
+    void *mapped = GPU.pixels == nullptr ? nullptr : SDL_MapGPUTransferBuffer(GPU.device, GPU.pixels, true);
+
+    if (mapped == nullptr)
+    {
+        ECS_Fail(GPU.plugin, retError, "Cannot update a %dx%d texture: %s", texture->w, texture->h, SDL_GetError());
+        return false;
+    }
+
+    SDL_memcpy(mapped, pixels.data, pixels.size);
+    SDL_UnmapGPUTransferBuffer(GPU.device, GPU.pixels);
+
+    // what the renderer drew before goes to the GPU first, so the copy comes after any earlier use of the texture
+    GpuSendRendered();
+    SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(GPU.device);
+
+    if (commands == nullptr)
+    {
+        ECS_Fail(GPU.plugin, retError, "Cannot update a %dx%d texture: %s", texture->w, texture->h, SDL_GetError());
+        return false;
+    }
+
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(commands);
+    const SDL_GPUTextureTransferInfo source = {.transfer_buffer = GPU.pixels, .pixels_per_row = (Uint32)texture->w, .rows_per_layer = (Uint32)texture->h};
+    const SDL_GPUTextureRegion destination = {.texture = target, .w = (Uint32)texture->w, .h = (Uint32)texture->h, .d = 1};
+    SDL_UploadToGPUTexture(copy, &source, &destination, false);
+    SDL_EndGPUCopyPass(copy);
+    SDL_SubmitGPUCommandBuffer(commands);
+    GpuFreeUploads();
+    *retUploaded = true;
+    return true;
+}
+
 static bool GpuUpdateTexture(void *textureHandle, SHUSlice pixels, const char **retError)
 {
     SDL_Texture *texture = textureHandle;
@@ -784,6 +878,18 @@ static bool GpuUpdateTexture(void *textureHandle, SHUSlice pixels, const char **
     if (!ECS_Check(GPU.plugin, pixels.size == (usz)texture->w * (usz)texture->h * 4, "A %dx%d texture takes %d bytes of pixels.", texture->w, texture->h, texture->w * texture->h * 4))
     {
         return false;
+    }
+
+    bool uploaded = false;
+
+    if (!GpuUploadPixels(texture, pixels, &uploaded, retError))
+    {
+        return false;
+    }
+
+    if (uploaded)
+    {
+        return true;
     }
 
     GPU.rendered = true;
@@ -803,6 +909,26 @@ static void GpuTextureSize(void *textureHandle, i32 *retWidth, i32 *retHeight)
 
     *retWidth = texture->w;
     *retHeight = texture->h;
+}
+
+static void GpuSetTextureFilter(void *texture, const char *filter)
+{
+    bool nearest = SDL_strcmp(filter, "nearest") == 0;
+
+    if (!ECS_Check(GPU.plugin, nearest || SDL_strcmp(filter, "linear") == 0, "A texture's filter is \"linear\" or \"nearest\", not \"%s\".", filter))
+    {
+        return;
+    }
+
+    // the renderer's images and pipelines' samplers both follow the texture's scale mode (DESIGN 15)
+    SDL_SetTextureScaleMode(texture, nearest ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+}
+
+static const char *GpuTextureFilter(void *texture)
+{
+    SDL_ScaleMode mode = SDL_SCALEMODE_LINEAR;
+    SDL_GetTextureScaleMode(texture, &mode);
+    return mode == SDL_SCALEMODE_NEAREST ? "nearest" : "linear";
 }
 
 static void GpuFreeTexture(void *texture)
@@ -943,17 +1069,18 @@ static TTF_Text *GpuFindOrKeepText(void *font, const char *text, f32 pixels)
 
     // the font's pointer, each of its bytes as two letters, since a zero byte would end the key, then the words
     usz length = SDL_strlen(text);
-    u8 bytes[sizeof(opened)];
-    SDL_memcpy(bytes, &opened, sizeof(opened));
-    arrsetlen(GPU.textKey, 2 * sizeof(opened) + length + 1);
+    uintptr_t address = (uintptr_t)opened;
+    u8 bytes[sizeof(address)];
+    SDL_memcpy(bytes, &address, sizeof(address));
+    arrsetlen(GPU.textKey, 2 * sizeof(address) + length + 1);
 
-    for (usz i = 0; i < sizeof(opened); i++)
+    for (usz i = 0; i < sizeof(address); i++)
     {
-        GPU.textKey[2 * i] = (char)('a' + (bytes[i] >> 4));
-        GPU.textKey[2 * i + 1] = (char)('a' + (bytes[i] & 15));
+        GPU.textKey[2 * i] = (char)('a' + ((unsigned)bytes[i] >> 4U));
+        GPU.textKey[2 * i + 1] = (char)('a' + ((unsigned)bytes[i] & 15U));
     }
 
-    SDL_memcpy(GPU.textKey + 2 * sizeof(opened), text, length + 1);
+    SDL_memcpy(GPU.textKey + 2 * sizeof(address), text, length + 1);
 
     if (GPU.keptTexts == nullptr)
     {
@@ -1177,6 +1304,7 @@ static bool GpuUpload(SDL_GPUBuffer *buffer, SHUSlice bytes, const char **retErr
 
     // the device keeps the transfer buffer until the copy is done
     SDL_ReleaseGPUTransferBuffer(GPU.device, transfer);
+    GpuFreeUploads();
     return true;
 }
 
@@ -1312,7 +1440,7 @@ static u32 *GpuCompileGlsl(const char *source, bool vertex, usz *retSize, char *
         program = glslang_program_create();
         glslang_program_add_shader(program, shader);
 
-        if (!glslang_program_link(program, GLSLANG_MSG_SPV_RULES_BIT | GLSLANG_MSG_VULKAN_RULES_BIT))
+        if (!glslang_program_link(program, (int)((unsigned)GLSLANG_MSG_SPV_RULES_BIT | (unsigned)GLSLANG_MSG_VULKAN_RULES_BIT)))
         {
             *retError = SDL_strdup(glslang_program_get_info_log(program));
         }
@@ -1940,12 +2068,14 @@ static void GpuDraw(ECSSurface *surface, void *pipelineHandle, const ECSValue *d
         SDL_PushGPUFragmentUniformData(frame->commands, 0, fragmentUniforms.data, (Uint32)fragmentUniforms.size);
     }
 
-    // a texture is the fragment shader's first sampler
+    // a texture is the fragment shader's first sampler, sampled by its filter
     if (texture != nullptr)
     {
+        SDL_ScaleMode mode = SDL_SCALEMODE_LINEAR;
+        SDL_GetTextureScaleMode(texture, &mode);
         const SDL_GPUTextureSamplerBinding binding = {
             .texture = SDL_GetPointerProperty(SDL_GetTextureProperties(texture), SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, nullptr),
-            .sampler = GPU.sampler,
+            .sampler = mode == SDL_SCALEMODE_NEAREST ? GPU.nearest : GPU.linear,
         };
         SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
     }
@@ -1979,12 +2109,12 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         ECS_LogWarn(plugin, "Cannot make a renderer on the GPU device: %s", SDL_GetError());
     }
 
-    // pipelines draw on the same device; a texture is sampled linearly, and its edges are clamped
+    // pipelines draw on the same device; a texture is sampled by its filter, linearly or by the nearest pixel, and its edges are clamped
     if (GPU.renderer != nullptr)
     {
         SDL_SetRenderDrawBlendMode(GPU.renderer, SDL_BLENDMODE_BLEND);
         GPU.device = device;
-        const SDL_GPUSamplerCreateInfo sampler = {
+        SDL_GPUSamplerCreateInfo sampler = {
             .min_filter = SDL_GPU_FILTER_LINEAR,
             .mag_filter = SDL_GPU_FILTER_LINEAR,
             .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,
@@ -1992,7 +2122,11 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
             .address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
             .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
         };
-        GPU.sampler = SDL_CreateGPUSampler(device, &sampler);
+        GPU.linear = SDL_CreateGPUSampler(device, &sampler);
+        sampler.min_filter = SDL_GPU_FILTER_NEAREST;
+        sampler.mag_filter = SDL_GPU_FILTER_NEAREST;
+        sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+        GPU.nearest = SDL_CreateGPUSampler(device, &sampler);
 
         // text keeps its glyphs in textures on the same device
         GPU.ttfStarted = TTF_Init();
@@ -2106,7 +2240,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param colors One colour for each point, ARGB without premultiplied alpha; fewer colours than points draw nothing\n"
          "@param indices The 32-bit indices of the points, from 0, three for each triangle; a triangle with an index past the points is left out"},
         {"texture", (ECSFunction)GpuNewTexture, "handle<gpu.texture>(int width, int height, buffer pixels, out string error)",
-         "Make a texture on the GPU from pixels, ARGB with premultiplied alpha in native byte order, row after row, as draw's images have\n"
+         "Make a texture on the GPU from pixels, ARGB with premultiplied alpha in native byte order, row after row; draw's images are not premultiplied, so their colours are multiplied by their alpha first\n"
          "@param width The texture's width in pixels, at least 1\n"
          "@param height The texture's height in pixels, at least 1\n"
          "@param pixels Exactly 4 bytes for each pixel, which are copied\n"
@@ -2123,6 +2257,14 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param texture The texture\n"
          "@param width Set to the texture's width in pixels\n"
          "@param height Set to the texture's height in pixels"},
+        {"setTextureFilter", (ECSFunction)GpuSetTextureFilter, "void(handle<gpu.texture> texture, string filter)",
+         "Choose how a texture is sampled when it is drawn larger or smaller than its pixels, by images and pipelines alike: \"linear\" blends the nearest pixels, smooth, and \"nearest\" takes the nearest one, sharp, as pixel art wants; a texture is \"linear\" when made\n"
+         "@param texture The texture\n"
+         "@param filter \"linear\" or \"nearest\""},
+        {"textureFilter", (ECSFunction)GpuTextureFilter, "string(handle<gpu.texture> texture)",
+         "Give how a texture is sampled\n"
+         "@param texture The texture\n"
+         "@return \"linear\" or \"nearest\""},
         {"freeTexture", (ECSFunction)GpuFreeTexture, "void(handle<gpu.texture> texture)",
          "Free a texture now, instead of when no one uses its handle\n"
          "@param texture The texture, which is not used again after this"},
@@ -2220,6 +2362,8 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"buffer", "free", "freeBuffer"},
         {"texture", "update", "updateTexture"},
         {"texture", "size", "textureSize"},
+        {"texture", "setFilter", "setTextureFilter"},
+        {"texture", "filter", "textureFilter"},
         {"texture", "free", "freeTexture"},
     };
 

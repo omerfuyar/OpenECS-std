@@ -2,7 +2,7 @@
 return {
   name = "cglm",
   version = "0.1.0",
-  api = 4,
-  description = "cglm's vectors, matrices, quaternions, cameras and noise, for 3D scenes and shaders; a standard plugin",
+  api = 9,
+  description = "3D math: vectors, matrices, quaternions, cameras, and noise",
   type = "native",
 }

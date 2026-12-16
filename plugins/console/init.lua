@@ -1,6 +1,7 @@
 -- The console: a log of entries that other plugins add, each a box with its level's colour, its time and its text. An entry
 -- may name a file and a line, such as "components/coin.lua:12", and a click on it runs the command of the setting
--- console.editor, which opens the file there in the user's code editor. An entry equal to the one before it stacks on it.
+-- console.editor, which opens the file there in the user's code editor. A setting or a folder that an entry names is a link too,
+-- to the Settings window or the file manager (DESIGN 31). An entry equal to the one before it stacks on it.
 -- Each entry has a source, such as what a tool's program prints or a plugin whose log line it is: the core's event ecs.logged
 -- brings every line of the log. Each panel's Show dropdown shows the entries from a level up, from the setting console.show at
 -- first, and its checkboxes some sources only. Its Sort dropdown orders them, from the setting console.sort at first: the newest first,
@@ -10,6 +11,7 @@ local ecs = require("ecs")
 local ui = require("ui")
 local process = require("process")
 local fs = require("fs")
+local settings = require("settings")
 
 local STYLES = ui.styles()
 local LIMIT = 2000
@@ -17,13 +19,15 @@ local LIMIT = 2000
 local LEVELS = { "error", "warn", "info", "debug" }
 local NAMES = { "Error", "Warning", "Info", "Debug" }
 local RANKS = { error = 1, warn = 2, info = 3, debug = 4 }
-local COLORS = { debug = "textDim", warn = "warning", error = "error" }
+-- an entry's frame and text by its level: debug in the text's colour, info in the theme's info blue
+local COLORS = { info = "info", warn = "warning", error = "error" }
 -- the orders that the Sort dropdown offers; the list keeps the edge where new entries come, so they show while it is there
 local SORTS = { "newest", "oldest", "level", "source" }
 local SORT_NAMES = { "Newest first", "Oldest first", "Level", "Source" }
 local SORT_RANKS = { newest = 1, oldest = 2, level = 3, source = 4 }
--- the colour of a console's badge, by the worst level of the entries it counts; info's and debug's is the text colour
-local BADGE_COLORS = { warn = "warning", error = "error" }
+-- the colour of a console's badge, by the worst level of the entries it counts, as an entry's frame: info's is the theme's info blue,
+-- and debug's the text colour
+local BADGE_COLORS = { info = "info", warn = "warning", error = "error" }
 -- how much larger than the text an entry's count is, so an entry added many times stands out
 local COUNT_SIZE = 1.25
 
@@ -35,13 +39,13 @@ local DEFAULT_SOURCE = "output" -- the source of an entry whose adder names none
 ecs.setting.declare({
   name = "editor",
   type = "string",
-  description = "The command that opens a file at a line in a code editor; {file} and {line} stand for them",
+  description = "Command template to open a file at a line in an editor ({file} and {line} placeholders)",
   default = "code --goto {file}:{line}",
 })
 ecs.setting.declare({
   name = "show",
   type = "choice",
-  description = "The level that a new console's Show dropdown shows the entries from, with the levels above it; a console keeps its own choice",
+  description = "Default minimum log level shown when opening a new Console",
   choices = NAMES,
   default = "Warning",
 })
@@ -49,7 +53,7 @@ ecs.setting.declare({
 ecs.setting.declare({
   name = "sort",
   type = "choice",
-  description = "The order that a new console's Sort dropdown shows the entries in; a console keeps its own choice",
+  description = "Default entry sort order when opening a new Console",
   choices = SORT_NAMES,
   default = "Newest first",
 })
@@ -154,8 +158,7 @@ local function openFile(file, line)
     end
   end
   -- Without the code editor, the system opens the file with the program that it has for such files.
-  local opener = isWindows and { "cmd", "/c", "start", "", file } or { "xdg-open", file }
-  local started, err = process.start(opener, "", {})
+  local started, err = process.openPath(file)
   if not warned then
     warned = true
     add(("The code editor did not start: %s. The setting console.editor names its command."):format(tostring(command[1])), "warn")
@@ -163,6 +166,56 @@ local function openFile(file, line)
   if not started then
     add("The system did not open the file either: " .. tostring(err), "error")
   end
+end
+
+-- Opens a folder in the system's file manager, as the system opens a file that the code editor cannot.
+local function openFolder(path)
+  local started, err = process.openPath(path)
+  if not started then
+    add("The system did not open the folder: " .. tostring(err), "error")
+  end
+end
+
+-- The links that an entry's text gives of itself: the first setting that it names, declared by a plugin, such as console.editor,
+-- which the Settings window opens at, and the first folder that it names, which the system's file manager opens; each unless the
+-- adder gave a link of the same text.
+local function linksOfText(text, given)
+  local out, texts = {}, {}
+  for _, link in ipairs(given or {}) do
+    texts[link.text] = true
+  end
+  for name in text:gmatch("[%a_][%w_]*%.[%w_.]*[%w_]") do
+    if ecs.setting.explain(name) then
+      local label = "Open the setting " .. name
+      if not texts[label] then
+        out[#out + 1] = { text = label, tooltip = "Open Settings at " .. name, onClick = function()
+          settings.show(name)
+        end }
+      end
+      break
+    end
+  end
+  for word in text:gmatch("[^%s'\"`()<>,;]+") do
+    -- the stops after a path, and the slash that ends a folder's path, which fs does not take
+    local path = word:gsub("[.:]+$", ""):gsub("(.)[/\\]+$", "%1")
+    if path:find("[/\\]") then
+      -- a relative path starts at the console's folder, or else at the working folder, as the program that printed it may have
+      local full = (path:match("^/") or path:match("^%a:[/\\]") or path:match("^\\\\")) and path or folder .. path
+      local info = fs.info(full)
+      if not (info and info.type == "folder") and full ~= path then
+        full, info = path, fs.info(path)
+      end
+      if info and info.type == "folder" then
+        if not texts["Open the folder"] then
+          out[#out + 1] = { text = "Open the folder", tooltip = "Open " .. full .. " in the file manager", onClick = function()
+            openFolder(full)
+          end }
+        end
+        break
+      end
+    end
+  end
+  return out
 end
 
 function add(text, level, links, source, time)
@@ -177,6 +230,18 @@ function add(text, level, links, source, time)
     last.links = links or last.links
   else
     local file, number = text:match("([%w_%-./\\]+%.%a+):(%d+)")
+    -- the links of the adder first, then those that the text gives of itself
+    local own = linksOfText(text, links)
+    if #own > 0 then
+      local all = {}
+      for _, link in ipairs(links or {}) do
+        all[#all + 1] = link
+      end
+      for _, link in ipairs(own) do
+        all[#all + 1] = link
+      end
+      links = all
+    end
     entries[#entries + 1] = { text = text, level = level, source = source, time = time, count = 1, file = file, line = tonumber(number), links = links, serial = added + 1 }
   end
   added += 1
@@ -215,9 +280,9 @@ local function entryBox(entry, chosen)
   return ui.column({ id = "entry" .. entry.serial, padding = 4, gap = 2, background = chosen and "selected" or "tabRow", border = color or "frame" }, {
     ui.row({ gap = 8 }, {
       ui.text(entry.time, { style = STYLES.note }),
-      ui.text(entry.source, { style = STYLES.note, tooltip = "Where it comes from" }),
+      ui.text(entry.source, { style = STYLES.note, tooltip = "Source" }),
       entry.file and ui.text({ { text = entry.file .. ":" .. (entry.line or 1), link = "open" } }, {
-        style = STYLES.note, tooltip = "Open the file at the line in the code editor", onLink = function()
+        style = STYLES.note, tooltip = "Open in code editor", onLink = function()
           openFile(entry.file, entry.line)
         end,
       }) or false,
@@ -225,7 +290,7 @@ local function entryBox(entry, chosen)
       ui.space(),
       -- the count of an entry added again in a row, bold, larger, in its level's colour or the accent, so it stands out
       entry.count > 1 and ui.text({ { text = "×" .. entry.count, bold = true, color = color or "accent" } },
-        { id = "count" .. entry.serial, size = (ecs.setting.get("ecs.fontSize") or 14) * COUNT_SIZE, tooltip = "Added this many times in a row" }) or false,
+        { id = "count" .. entry.serial, size = (ecs.setting.get("ecs.fontSize") or 14) * COUNT_SIZE, tooltip = "Repeated this many times" }) or false,
     }),
     ui.text(entry.text, { font = "mono", color = color, wrap = true }),
   })
@@ -350,12 +415,17 @@ function Console:draw(surface)
     ui.anchorMoved(self.panel, "entries", filtered.places[reading])
   end
   local first, last = ui.range(self.panel, "entries", #shown)
+  -- oldest first, a console whose newest entry, its last, was in view keeps it in view as entries come, as a terminal does, also one that
+  -- was too short to scroll; one scrolled away from it stays where it is. Newest first, the entry being read stays in place (above)
+  local following = self.sort == "oldest" and self.atEnd ~= false and #shown > (self.endCount or 0)
+  self.atEnd = following or #shown == 0 or last >= #shown
+  self.endCount = #shown
   for index = first, last do
     items[#items + 1] = entryBox(shown[index], shown[index] == self.chosen)
   end
   self.shown, self.built = #shown, #items
   if #shown == 0 then
-    items[1] = ui.text(#entries == 0 and "Nothing was printed yet." or "The filters hide every entry.", { style = STYLES.note, selectable = false })
+    items[1] = ui.text(#entries == 0 and "No log entries yet." or "All entries are hidden by the filters.", { style = STYLES.note, selectable = false })
   end
   -- the search shows only the entries that hold each word typed
   local header = {}
@@ -363,26 +433,33 @@ function Console:draw(surface)
     self.search = text ~= "" and text or nil
   end })
   header[#header + 1] = ui.space()
-  -- the Show dropdown shows the entries from a level up, and how many each choice shows
-  local choices, total = {}, 0
+  -- the Show dropdown shows the entries from a level up, and how many each choice shows; a level without entries is left out, as a tool built
+  -- without debug lines has none, but the one shown stays
+  local choices, levels, chosen, total = {}, {}, 0, 0
   for i, level in ipairs(LEVELS) do
     total += counts[level] or 0
-    choices[i] = ("%s (%d)"):format(NAMES[i], total)
+    if (counts[level] or 0) > 0 or level == self.show then
+      choices[#choices + 1] = ("%s (%d)"):format(NAMES[i], total)
+      levels[#levels + 1] = level
+      chosen = level == self.show and #levels or chosen
+    end
   end
+  self.offered = levels
   header[#header + 1] = ui.text("Show", { style = STYLES.note })
-  header[#header + 1] = ui.dropdown(RANKS[self.show], choices, {
-    id = "show", width = 200, tooltip = "Show the entries of this level and the levels above it: Error shows errors, Warning warnings and errors, Info info too, and Debug every entry", onChange = function(choice)
-      self.show = LEVELS[choice]
+  -- each dropdown is as wide as its longest choice
+  header[#header + 1] = ui.dropdown(chosen, choices, {
+    id = "show", tooltip = "Minimum log level to show (empty levels are hidden)", onChange = function(choice)
+      self.show = levels[choice]
     end,
   })
   -- the Sort dropdown orders the entries; a change shows the edge where new ones come
   header[#header + 1] = ui.text("Sort", { style = STYLES.note })
   header[#header + 1] = ui.dropdown(SORT_RANKS[self.sort], SORT_NAMES, {
-    id = "sort", width = 130, tooltip = "The order of the entries: the newest first, the oldest first, the errors first, or by where they come from, each the newest first", onChange = function(choice)
+    id = "sort", tooltip = "Sort order for log entries", onChange = function(choice)
       self.sort, self.follow = SORTS[choice], true
     end,
   })
-  header[#header + 1] = ui.button("Clear", { id = "clear", tooltip = "Take out every entry", onClick = function()
+  header[#header + 1] = ui.button("Clear", { id = "clear", tooltip = "Clear all log entries", onClick = function()
     entries = {}
     redraw()
   end })
@@ -390,7 +467,7 @@ function Console:draw(surface)
   local sources = { ui.text("Sources", { style = STYLES.note }) }
   for _, source in ipairs(filtered.sources) do
     sources[#sources + 1] = ui.toggle(not self.hiddenSources[source], {
-      id = "source:" .. source, look = "check", label = source, tooltip = "Show the entries from here",
+      id = "source:" .. source, look = "check", label = source, tooltip = "Filter entries from this source",
       onChange = function(on)
         self.hiddenSources[source] = not on or nil
       end,
@@ -424,6 +501,8 @@ function Console:draw(surface)
   if self.follow and #shown > 0 then
     self.follow = false
     ui.revealItem(self.panel, "entries", self.sort == "oldest" and #shown or 1)
+  elseif following then
+    ui.revealItem(self.panel, "entries", #shown)
   end
 end
 
@@ -439,7 +518,13 @@ end
 
 -- the level it shows from, its order, the sources it hides, how many entries show and are built, each source's count, the first ten
 -- entries' texts, and where the bar's dropdowns and Clear are, which a test reads
+-- what the panel reads back when it opens again
 function Console:saveState()
+  return { show = self.show, sort = self.sort, hiddenSources = self.hiddenSources }
+end
+
+-- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
+function Console:testState()
   local filtered = self:filter()
   local order, count = {}, nil
   for i = 1, math.min(10, #filtered.shown) do
@@ -447,7 +532,7 @@ function Console:saveState()
     -- the first shown entry's count of repeats, for a test of its look
     count = count or (filtered.shown[i].count > 1 and ui.rect(self.panel, "count" .. filtered.shown[i].serial)) or nil
   end
-  return { show = self.show, sort = self.sort, hiddenSources = self.hiddenSources, shown = self.shown, built = self.built, chosen = self.chosen and self.chosen.text or nil,
+  return { show = self.show, offered = self.offered, sort = self.sort, hiddenSources = self.hiddenSources, shown = self.shown, built = self.built, chosen = self.chosen and self.chosen.text or nil,
     sources = filtered.bySource, order = order, rects = { show = ui.rect(self.panel, "show"), sort = ui.rect(self.panel, "sort"), clear = ui.rect(self.panel, "clear"), count = count } }
 end
 
@@ -459,10 +544,12 @@ end
 ecs.panel.registerType({
   name = "log",
   title = "Console",
+  category = "Debug",
   create = Console.create,
   draw = Console.draw,
   event = Console.event,
   saveState = Console.saveState,
+  testState = Console.testState,
   destroy = Console.destroy,
 })
 

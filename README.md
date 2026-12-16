@@ -14,7 +14,7 @@ The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS):
 - **fs:** reads, writes, moves, copies, removes and trashes files and folders, tells what a path is, and watches folders.
 - **gpu:** draws into GPU surfaces on the GPU, from Lua or C: shapes, lines, textures and text, with the functions draw has for pixels, and vertex buffers with a plugin's own shaders, which it compiles from GLSL.
 - **cglm:** [cglm](https://github.com/recp/cglm)'s vectors, matrices, quaternions, cameras and noise for 3D scenes and shaders: structs with methods and operators in Lua, such as `m1 * m2`, that C plugins pass too.
-- **parse:** reads and writes JSON, TOML, INI, .env and CSV texts as Lua tables: `parse.json.read(text)`, `parse.toml.write(data)` and so on.
+- **parse:** reads and writes JSON, TOML, INI, .env, CSV and XML texts as Lua tables: `parse.json.read(text)`, `parse.toml.write(data)` and so on.
 - **compress:** packs and unpacks gzip, zlib, deflate and zstd, and reads, writes and extracts zip archives: `compress.zstd.pack(data, level)`, `compress.zip.list(path)` and so on.
 - **process:** runs programs, with their input, output and errors as streams that never block the program, or a whole run that gives the output.
 - **gamepad:** game controllers: their buttons, sticks and triggers, read at any time or as events, rumble, and virtual gamepads for tests.
@@ -23,15 +23,16 @@ The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS):
 - **notify:** desktop notifications with buttons, and tray icons with menus, whose clicks come back as events.
 - **regex:** regular expressions in UTF-8 text with PCRE2: test, match, find every match, replace and split.
 - **markdown:** Markdown read into a tree, or into ui's elements for notes and help panels.
-- **syntax:** syntax highlighting of C, Lua and JSON with tree-sitter, as ranges or as ui's spans.
+- **syntax:** syntax highlighting of C, Lua, JSON and GLSL with tree-sitter, as ranges or as ui's spans.
 - **video:** MPEG-1 video files with their MP2 sound, drawn with draw and played with mixer.
 - **settings:** the settings window.
 - **launcher:** picks a preset or session when OpenECS starts without one.
-- **panels:** the panel list: every panel type of the tool, by plugin, to open one; and the blank panel, `panels.blank`, which holds a place in the layout until a panel is opened there.
+- **panels:** the panel list: every panel type of the tool, by plugin, to open one; and the spacer, `panels.spacer`, a plain panel that fills a place in the layout, such as a split's other side.
 - **plugins:** the plugin list: every plugin in the plugin folders, to enable or disable one while the tool runs.
-- **files:** a folder's files as a tree, to open, make, rename, move and delete them, which a tool tells how its files open.
-- **viewer:** shows a file as what it is: an image, a sound or a text.
+- **files:** a folder's files as a tree, to open, make, rename, move and delete them, with undo, which a tool tells how its files open, and which other plugins mark.
+- **viewer:** shows a file as what it is, through views: an image, a sound, a text, and the views that other plugins register.
 - **console:** a log that plugins add lines to, whose lines that name a file open it in a code editor.
+- **git:** a folder's version control with the git program, as Unity Version Control shows it: its changes to tick and commit, pulls and pushes, history, branches and conflicts, and marks of the changes in the files panel.
 
 OpenECS ships all std plugins. This repository is a submodule of OpenECS, in its `std/` folder.
 

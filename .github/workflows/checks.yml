@@ -1,5 +1,5 @@
 # Checks every change to dev and main: the plugins' C files keep their format, and OpenECS's dev, or for a pull request its branch of the same name, is checked out with its submodules, this repository's commit is put in its std/ folder,
-# OpenECS is built in Debug and Release with this repository and the examples, and the examples' tests run, on SDL's offscreen driver and on Wayland: the examples are the tests of these plugins.
+# OpenECS is built in Debug and Release with this repository and the examples, clang-tidy checks the plugins' C files, and the examples' tests run, on SDL's offscreen driver and on Wayland: the examples are the tests of these plugins.
 # The Release builds, on Linux and Windows, run only for a release: on pull requests into main, pushes to main and by hand.
 # A pull request also checks out the examples' branch of the same name, when there is one. A change of documents alone, the .md files, skips the builds and tests;
 # Format and Lua (LuaLS) always run, and a run by hand runs everything.
@@ -26,6 +26,7 @@ jobs:
   changes:
     name: Changes
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       code: ${{ steps.changes.outputs.code }}
       openecs: ${{ steps.changes.outputs.openecs }}
@@ -44,6 +45,7 @@ jobs:
   format:
     name: Format
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       CLANG_FORMAT: clang-format-18
     steps:
@@ -62,6 +64,7 @@ jobs:
     # skipped when only documents changed; it runs when the job changes gives no answer
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,6 +117,16 @@ jobs:
       - name: Build with the static analyzer
         run: .github/scripts/build.sh D
 
+      # clang-tidy checks every plugin's C file with .clang-tidy, as agents' check.sh does before a commit, from the compilation database that the build wrote;
+      # it is pinned, from PyPI, as each version finds other problems, and Ubuntu's is older than the one agents run; check.sh formats too, with the Format check's clang-format
+      - name: Check the C files with clang-tidy
+        env:
+          CLANG_TIDY_VERSION: 23.1.6
+        run: |
+          pipx install "clang-tidy==$CLANG_TIDY_VERSION"
+          pipx install clang-format==18.1.8
+          cd std && .github/scripts/check.sh $(git ls-files 'plugins/*.c')
+
       - name: Run the examples' tests with the sanitizers
         run: .github/scripts/test.sh
 
@@ -134,6 +147,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' && (github.event_name == 'workflow_dispatch' || github.base_ref == 'main' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
@@ -192,6 +206,7 @@ jobs:
     # skipped when only documents changed; it runs when the job changes gives no answer
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: windows-2025
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -228,26 +243,38 @@ jobs:
         id: dependencies
         run: echo "key=$( (git submodule status --recursive dependencies; sha256sum shuild.c dependencies/other/*/*) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore the built dependencies
+      - name: Restore the built dependencies, Debug
         uses: actions/cache@v4
         with:
-          path: |
-            .shu/Debug/dependencies
-            .shu/Release/dependencies
-          key: windows-${{ steps.dependencies.outputs.key }}
+          path: .shu/Debug/dependencies
+          key: windows-debug-${{ steps.dependencies.outputs.key }}
+
+      # Release's own, restored only where Release builds, so each cache holds what its build made
+      - name: Restore the built dependencies, Release
+        if: github.event_name == 'workflow_dispatch' || github.base_ref == 'main' || github.ref == 'refs/heads/main'
+        uses: actions/cache@v4
+        with:
+          path: .shu/Release/dependencies
+          key: windows-release-${{ steps.dependencies.outputs.key }}
 
       # std builds glslang and SPIRV-Cross with CMake only when their archives are missing, so they are kept until they or std's build change
       - name: Name the C++ libraries' versions
         id: cpp
         run: echo "key=$( (git -C std submodule status dependencies/glslang dependencies/SPIRV-Cross; sha256sum std/shuild.c) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      - name: Restore the C++ libraries
+      - name: Restore the C++ libraries, Debug
         uses: actions/cache@v4
         with:
-          path: |
-            std/.shu/Debug/cmake
-            std/.shu/Release/cmake
-          key: cpp-windows-${{ steps.cpp.outputs.key }}
+          path: std/.shu/Debug/cmake
+          key: cpp-windows-debug-${{ steps.cpp.outputs.key }}
+
+      # Release's own, restored only where Release builds, so each cache holds what its build made
+      - name: Restore the C++ libraries, Release
+        if: github.event_name == 'workflow_dispatch' || github.base_ref == 'main' || github.ref == 'refs/heads/main'
+        uses: actions/cache@v4
+        with:
+          path: std/.shu/Release/cmake
+          key: cpp-windows-release-${{ steps.cpp.outputs.key }}
 
       - name: Build Debug with LLVM-MinGW
         run: .github/scripts/build.sh D
@@ -271,6 +298,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       LUALS_VERSION: 3.19.2
     steps:
@@ -278,7 +306,7 @@ jobs:
         with:
           repository: omerfuyar/OpenECS
           ref: ${{ needs.changes.outputs.openecs || 'dev' }}
-          submodules: recursive
+          # the check reads only OpenECS's include/, so its submodules, its dependencies among them, are not cloned
 
       - uses: actions/checkout@v4
         with:
@@ -289,9 +317,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/luals"
           curl -fsSL --retry 3 --retry-all-errors "https://github.com/LuaLS/lua-language-server/releases/download/$LUALS_VERSION/lua-language-server-$LUALS_VERSION-linux-x64.tar.gz" | tar -xz -C "$RUNNER_TEMP/luals"
 
-      # the check reads OpenECS's ecs.lua as a library, so it finds code that misuses the ecs module
+      # the check reads OpenECS's ecs.lua as a library, as .github/luarc.json names it, so it finds code that misuses the ecs module; check.sh reads the same file
       - name: Check the Lua files
         run: |
-          echo '{ "runtime.version": "LuaJIT", "runtime.enableLuaJITExtensions": true, "workspace.library": ["../include"] }' > std/.luarc.json
-          "$RUNNER_TEMP/luals/bin/lua-language-server" --check="$GITHUB_WORKSPACE/std" --checklevel=Warning --logpath="$RUNNER_TEMP/luals-log" | tee luals.log
+          "$RUNNER_TEMP/luals/bin/lua-language-server" --check="$GITHUB_WORKSPACE/std" --checklevel=Warning --configpath="$GITHUB_WORKSPACE/std/.github/luarc.json" --logpath="$RUNNER_TEMP/luals-log" | tee luals.log
           grep -q "no problems found" luals.log

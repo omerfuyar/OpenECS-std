@@ -75,7 +75,7 @@ static int SqliteSize(void *memory)
 
 static int SqliteRoundUp(int size)
 {
-    return (size + 7) & ~7;
+    return (int)(((unsigned)size + 7U) & ~7U);
 }
 
 static int SqliteInitMemory(void *data)

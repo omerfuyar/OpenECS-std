@@ -1196,7 +1196,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     const ECSSettingDesc monoFont = {
         .name = "monoFont",
         .type = ECSSettingType_Path,
-        .description = "Monospace TrueType font, draw.font(\"mono\"); a relative path starts at the executable's folder",
+        .description = "Monospace TrueType font (draw.font(\"mono\")); relative paths start at the executable's folder",
         .defaultString = "resources/JetBrainsMono-Regular.ttf",
         .Changed = DrawFontsChanged,
     };

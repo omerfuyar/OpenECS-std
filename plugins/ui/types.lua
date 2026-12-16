@@ -43,6 +43,7 @@
 ---@field heading ui.Style A heading among items, in the accent.
 ---@field note ui.Style A note, dimmed and small.
 ---@field bar ui.Style A row of tools along a panel's top, a header of the panel's own controls, on the tab row's colour.
+---@field section ui.Style A section's box: room inside it and between its parts, on the card's colour.
 
 ---The properties every element takes.
 ---@class ui.Props
@@ -54,7 +55,7 @@
 ---@field stretch? boolean Whether it takes the parent's whole cross size.
 ---@field padding? number Room inside a container's edges.
 ---@field gap? number Room between a container's children.
----@field align? "start"|"center"|"end" Where a container puts children that do not stretch.
+---@field align? "start"|"center"|"end" Where a container puts children that do not stretch; on a field or a number, "end" puts its text at its right while it is not typed in, as a number does if missing.
 ---@field background? ecs.Color A colour, such as "#202226" or a theme colour, such as "tabRow".
 ---@field hoverBackground? ecs.Color The background while the pointer is over it.
 ---@field border? ecs.Color The colour of a line around it.
@@ -62,12 +63,17 @@
 ---@field size? number The font size of its text, in layout units.
 ---@field font? string A font name of draw, such as "ui" or "mono".
 ---@field tooltip? string A text that shows when the pointer rests on it.
+---@field disabled? boolean Dimmed, and takes neither the pointer nor the keys, with every element inside it, such as a field whose check box is off; its tooltip still shows.
+---@field fills? boolean Grows to fill a property's controls' part, as a field, a number, a path, a dropdown and a slider do; false keeps one of them at its width.
 ---@field keys? string The key combination that does what it does, such as "Ctrl+S", which its tooltip names after its text, dimmed.
 ---@field onMenu? fun(x: number, y: number) A release of the right button on it gives the place, in layout units, such as to open panel:openMenu there.
 ---@field onDrag? fun(): string?, any A press on it and a move of the drag threshold drag the type and the value that it gives as the core's data; nil drags nothing.
 ---@field onDrop? fun(dataType: string, value: any, x: number, y: number) Data dropped on it, which the panel accepts, gives its type, its value and the place, in layout units, or in its board's units in a board's block.
 ---@field onDragOver? fun(dataType: string, value: any, x: number, y: number): boolean? Whether data dragged over it may land there, asked at each move and at the drop: false refuses it, nothing or true takes it.
 ---@field selectable? boolean false keeps a list's child, such as a heading, from being an item.
+---@field slot? "heading"|"title"|"start"|"end" Where it stands in its parent: "heading" at a section's heading's right; "title" at a block's
+---title's right; "start" before a property's label, and "end" after its control.
+---@field fill? boolean An image as wide as its column's room, or else as the column's widest child, itself included, and as tall as its shape gives.
 
 ---A column or a row: with onClick, it is clicked like a button.
 ---@class ui.ContainerProps: ui.Props
@@ -78,6 +84,7 @@
 ---A scroll element; it needs an id, which keeps its offset.
 ---@class ui.ScrollProps: ui.Props
 ---@field id string
+---@field marquee? { x: number, y: number, width: number, height: number } An optional selection rectangle in layout units painted over its scrolled content, such as for grid marquee selection.
 
 ---@class ui.ListProps: ui.ScrollProps
 ---@field selected? integer|integer[] The chosen item's number, from 1, or a list of the chosen ones' numbers, each highlighted; Up and Down move from the first.
@@ -92,13 +99,26 @@
 ---@field onDrop? fun(item: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) Data dropped on an item gives it, and whether it landed on its upper or lower half, or the place that onDragOver gave; nil and nil beside the items.
 ---@field onDragOver? fun(item: integer?, where: "before"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil Whether data dragged there may land, asked at each move and at the drop with what onDrop would get: false refuses it, nothing or true takes it, and over an item another where gives it that place, which the mark shows and onDrop gets.
 
----@class ui.GroupProps: ui.Props
----@field title? string
-
----A section: a heading with an arrow over its children. The plugin keeps whether it is open.
+---A section: a box that folds, its heading an arrow, an icon and a title over its children. Without open, ui keeps whether it is open in
+---the panel's saved state.
 ---@class ui.SectionProps: ui.Props
----@field open? boolean Whether its children show; true if missing.
----@field onChange? fun(open: boolean) A click on the heading gives the new state.
+---@field open? boolean Whether its children show, which the panel keeps; ui keeps it if missing.
+---@field onChange? fun(open: boolean) A click on the heading gives the new state, when the panel keeps it.
+---@field icon? string An icon before the title, as ui.icon names it, in the accent.
+---@field fold? boolean false: a box whose heading does not fold, always open.
+
+---A section's body: its elements, or a function that gives them, which ui calls only while the section is open, so a closed section builds nothing.
+---@alias ui.SectionBody ui.Child[]|fun(): ui.Child[]
+
+---What ui.state takes besides its key and init.
+---@class ui.StateOptions
+---@field persist? boolean A panel of ui.panelType saves the state with its own and gives it back when it opens, so it must be saved data.
+---@field onUnmount? fun(state: table) Runs when a show no longer asks for the state, or its panel goes, before ui drops it.
+
+---ui's part of a panel's saved state, which ui.saved gives and ui.restore takes.
+---@class ui.Saved
+---@field folds? table<string, false> The sections that ui keeps closed, by id.
+---@field states? table<string, any> The components' states that persist, by their scoped key; a C state's bytes are a text.
 
 ---A colour element; a click opens a picker.
 ---@class ui.ColorProps: ui.Props
@@ -186,7 +206,7 @@
 ---@field x number Its left on the board, in the board's units.
 ---@field y number Its top on the board.
 ---@field title? string The title bar's text.
----@field color? ecs.Color The title bar's colour, "tabRow" if missing.
+---@field color? ecs.Color The title bar's colour, "tabRow" if missing. A child with slot = "title", such as a small button, stands at the title bar's end.
 
 ---A pin of a block, where wires leave and arrive; it drags with onDrag, and takes a wire with onDrop.
 ---@class ui.PinProps: ui.Props
@@ -221,8 +241,8 @@
 ---the text's font.
 ---@class ui.Span
 ---@field text? string Empty for a picture.
----@field icon? string An icon, as ui.icon names it: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step,
----stop, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings, in the span's colour.
+---@field icon? string An icon, as ui.icon names it: one of ui's, such as eye, lock, move or fileText, or one that a plugin registered with
+---ui.registerIcon, in the span's colour.
 ---@field image? string The path of an image, which fits a square a line high.
 ---@field bold? boolean
 ---@field italic? boolean
@@ -249,7 +269,37 @@
 ---@field max? number 1 if missing.
 ---@field step? number Rounds the value.
 ---@field onChange? fun(value: number, dragging: boolean) Gets each value of a drag, with dragging true, and of Left and Right, with it false.
----@field onSubmit? fun(value: number) Gets the value that a drag's release ends on, and each of Left and Right.
+---@field onSubmit? fun(value: number) Gets the value that a drag's release ends on, and each of Left and Right; Escape during a drag gives the value it started from.
+
+---A point of a curve: x from 0 to 1, and y from the curve's min to its max.
+---@class ui.CurvePoint
+---@field x number
+---@field y number
+---@field blend? "smooth"|"linear"|"steps" The way to the next point: smooth, straight, or this point's y held until the next point's x; the curve's smooth makes it "smooth" if missing, else "linear".
+---@field slope? number The slope of a smooth way at the point, dy/dx with y in the curve's units and x from 0 to 1; automatic if missing.
+
+---@class ui.CurveProps: ui.Props
+---@field id string
+---@field min? number The y at its bottom; 0 if missing.
+---@field max? number The y at its top; 1 if missing.
+---@field smooth? boolean The blend of the points without one: smooth, a cubic that never goes past them without slopes of their own; straight if missing.
+---@field columns? integer How many equal parts its lines divide its field into across, from x 0 to 1: 7 puts a line at each of 8 even places; 4 if missing.
+---@field rows? integer How many equal parts its lines divide its field into up, from min to max; 4 if missing.
+---@field onChange? fun(points: ui.CurvePoint[], dragging: boolean) Gets the points at each change, with dragging true while a drag gives them.
+---@field onSubmit? fun(points: ui.CurvePoint[]) Gets the points that an edit ends on: a drag's release, a point taken away, a choice of a point's menu, or Escape during a drag, which gives those it started from.
+
+---A stop of a gradient: its place from 0 to 1, and its colour, "#RRGGBB" or "#RRGGBBAA".
+---@class ui.GradientStop
+---@field position number
+---@field color string
+
+---@class ui.GradientProps: ui.Props
+---@field id string
+---@field selected? integer The chosen stop's number, from 1, which the plugin keeps; its marker is outlined.
+---@field look? "steps" Each stop's colour held to the next, in place of a smooth blend.
+---@field onSelect? fun(index: integer?) Gets the stop that a press chooses, and nil when the chosen one is taken away.
+---@field onChange? fun(stops: ui.GradientStop[], dragging: boolean) Gets the stops at each change, with dragging true while a drag gives them.
+---@field onSubmit? fun(stops: ui.GradientStop[]) Gets the stops that an edit ends on: a drag's release, a stop taken away, or Escape during a drag, which gives those it started from.
 
 ---A selector, tabs or a dropdown.
 ---@class ui.ChoiceProps: ui.Props
@@ -257,7 +307,7 @@
 ---@field keys? string|string[] The key combination that does what it does, or a selector's or tabs' list of them, one for each choice, which
 ---the choice's tooltip names; a missing or empty one names none.
 ---@field onChange? fun(choice: integer) Gets the number of the chosen one, from 1, when it is another.
----@field folders? string A dropdown's separator of folders, such as ".": its choices are paths, shown a folder at a time.
+---@field folders? string A dropdown's separator of folders, such as ".": its choices are paths: a panel's dropdown opens the core's menu, a submenu for each folder; one in a popup shows a folder at a time.
 ---@field placeholder? string The text a dropdown shows, dimmed, while nothing is chosen.
 
 ---A field; it needs an id, which keeps what is typed.
@@ -267,6 +317,7 @@
 ---@field onSubmit? fun(text: string): boolean? Gets the text when Return is pressed; false keeps typing.
 ---@field valid? boolean false marks the text as wrong.
 ---@field placeholder? string The text an empty field shows, dimmed, until it is typed in, such as Search.
+---@field secret? boolean A field for a secret, such as a password: it shows a dot for each character, and Ctrl+C and Ctrl+X copy nothing.
 
 ---@class ui.NumberProps: ui.Props
 ---@field id string
@@ -274,7 +325,10 @@
 ---@field max? number
 ---@field step? number
 ---@field onChange? fun(value: number, dragging: boolean) Gets the number at each edit that gives another one, with dragging true while a drag sideways gives it.
----@field onSubmit? fun(value: number) Gets the number when Return is pressed, and the one that a drag sideways ends on.
+---@field onSubmit? fun(value: number) Gets the number when Return is pressed, and the one that a drag sideways ends on; Escape during a drag gives the number it started from.
+---@field digits? integer At most this many digits after the point while it is not typed in, without zeros at the end: 120.0004 shows 120 with 3, as if missing; typing shows the whole number.
+---@field unit? string A unit, such as "px", dimmed at the field's right while it is not typed in.
+---@field note? string A property's note, such as a setting's description: a dimmed line under its row, which wraps.
 
 ---@class ui.KeyProps: ui.Props
 ---@field id string
@@ -291,12 +345,15 @@
 ---@class ui.PathProps: ui.FieldProps
 ---@field dialog? "openFile"|"saveFile"|"openFolder" The file dialog its button opens; "openFile" if missing.
 ---@field pattern? string The extensions the dialog shows, such as "ttf;otf"; every file if missing.
+---@field location? string Where the dialog starts, a folder or a file; the field's path if missing.
 
 ---A panel type built with ui, which ui.panelType completes for ecs.panel.registerType: view in place of draw, and ui's part in event and destroy.
 ---Each panel's state holds its panel as panel.
 ---@class ui.PanelTypeDesc: ecs.PanelTypeDesc
 ---@field view fun(state: any, surface: ecs.Surface): ui.Element Gives the panel's elements, which ui shows, at each draw.
----@field event? fun(state: any, event: ecs.PanelEvent) Gets the events that ui did not take.
+---@field event? fun(state: any, event: ecs.PanelEvent) Gets the events that beforeEvent and ui did not take.
+---@field beforeEvent? fun(state: any, event: ecs.PanelEvent): boolean? Gets each event before ui; true takes it, so ui does not see it, such as a drag that the panel starts itself.
+---@field afterShow? fun(state: any) Runs right after each show, when the layout is known, such as for ui.rect, ui.reveal and ui.revealItem.
 ---@field destroy? fun(state: any) Runs after ui forgets the panel.
 
 ---A popup that shows ui's elements, which ui.popup opens below an anchor of a panel.

@@ -100,43 +100,6 @@ static SHUResult ParseSetTextField(ECSValue *table, const char *name, usz nameLe
     return result ? result : ParseSetText(field, text, textLength);
 }
 
-/// @brief Adds a text, a number or a boolean as a plain text, as INI, .env and CSV write them.
-/// @return false if the value is none of them.
-static bool ParseAddPlain(char **text, const ECSValue *value)
-{
-    usz length = 0;
-
-    switch (ECSValue_GetType(value))
-    {
-    case ECSValueType_Bool:
-        ParseAddString(text, ECSValue_GetBool(value, false) ? "true" : "false");
-        return true;
-    case ECSValueType_Integer:
-        ParseAddFormat(text, "%" SDL_PRIs64, ECSValue_GetInteger(value, 0));
-        return true;
-    case ECSValueType_Number:
-        ParseAddNumber(text, ECSValue_GetNumber(value, 0.0));
-        return true;
-    case ECSValueType_String:
-    case ECSValueType_Buffer:
-    {
-        const char *string = ParseGetText(value, &length);
-        ParseAddText(text, string, length);
-        return true;
-    }
-    default:
-        return false;
-    }
-}
-
-/// @brief Gives the plain text of a field, as ParseAddPlain writes it, in a new stb_ds array without a zero at its end.
-static char *ParseMakePlain(const ECSValue *value, bool *retPlain)
-{
-    char *text = nullptr;
-    *retPlain = ParseAddPlain(&text, value);
-    return text;
-}
-
 #pragma endregion Source Only
 
 #pragma region INI

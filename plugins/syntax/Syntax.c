@@ -1,5 +1,5 @@
 // The syntax standard plugin: syntax highlighting with tree-sitter, for code editors and viewers (DESIGN 27).
-// tree-sitter and its grammars of C, Lua and JSON are compiled into the plugin (DESIGN 1); the grammars' highlight queries are in its queries/ folder.
+// tree-sitter and its grammars of C, Lua, JSON and GLSL are compiled into the plugin (DESIGN 1); the grammars' highlight queries are in its queries/ folder.
 
 #include "OpenECS.h"
 
@@ -12,11 +12,14 @@
 const TSLanguage *tree_sitter_c(void);
 const TSLanguage *tree_sitter_lua(void);
 const TSLanguage *tree_sitter_json(void);
+const TSLanguage *tree_sitter_glsl(void);
 
 /// @brief A language: its grammar, the file names it takes, and its highlight query, read the first time it is used.
 typedef struct SyntaxLanguage
 {
     const char *name;
+    const char *label;         // its kind's label, for fs (DESIGN 27)
+    const char *icon;          // its kind's icon, one of ui's
     const char *extensions[4]; // ending with nullptr
     const TSLanguage *(*Grammar)(void);
     TSQuery *query;
@@ -32,9 +35,10 @@ typedef struct SyntaxKind
 } SyntaxKind;
 
 static SyntaxLanguage SYNTAX_LANGUAGES[] = {
-    {"c", {".c", ".h", nullptr}, tree_sitter_c, nullptr, false},
-    {"lua", {".lua", nullptr}, tree_sitter_lua, nullptr, false},
-    {"json", {".json", nullptr}, tree_sitter_json, nullptr, false},
+    {"c", "C source", "fileCode", {".c", ".h", nullptr}, tree_sitter_c, nullptr, false},
+    {"lua", "Lua source", "fileCode", {".lua", nullptr}, tree_sitter_lua, nullptr, false},
+    {"json", "JSON", "fileData", {".json", nullptr}, tree_sitter_json, nullptr, false},
+    {"glsl", "GLSL source", "fileCode", {".glsl", ".vert", ".frag", nullptr}, tree_sitter_glsl, nullptr, false},
 };
 
 static const SyntaxKind SYNTAX_KINDS[] = {
@@ -394,7 +398,7 @@ static u8 *SyntaxKinds(SyntaxLanguage *language, const char *text, usz length, c
 static SyntaxLanguage *SyntaxCheckLanguage(const char *name, const char **retError)
 {
     SyntaxLanguage *language = SyntaxFindLanguage(name);
-    *retError = language == nullptr ? "the language is not one of c, lua and json" : nullptr;
+    *retError = language == nullptr ? "the language is not one of c, lua, json and glsl" : nullptr;
     return language;
 }
 
@@ -564,11 +568,68 @@ static void SyntaxFree(void *data)
     SDL_zero(SYNTAX);
 }
 
+/// @brief Registers a kind of file that the plugin reads with fs, so tools such as a files panel and a viewer know its files (OpenECS-std DESIGN 10).
+/// @param fields The kind's texts, each its field's name and its text, such as {"name", "image"}.
+/// @param extensions The endings of its files, in lower case and without the dot.
+static SHUResult SyntaxRegisterKind(ECSPlugin plugin, const char *const (*fields)[2], usz fieldCount, const char *const *extensions, usz extensionCount)
+{
+    void (*RegisterKind)(const ECSValue *kind, void (*open)(const char *path), bool (*make)(const char *path, const char **retError)) = nullptr;
+    SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&RegisterKind, "fs.registerKind",
+                                            "void(value<fs.Kind> kind, keep fn<void(string path)> open, keep fn<bool(string path, out string error)> make)"));
+    ECSValue *kind = nullptr;
+    SHU_ReturnResult(ECSValue_Create(&kind));
+    SHUResult result = SHUResult_Ok;
+
+    for (usz i = 0; !result && i < fieldCount; i++)
+    {
+        ECSValue *field = nullptr;
+        result = ECSValue_SetTableField(kind, fields[i][0], &field);
+        result = result ? result : ECSValue_SetString(field, fields[i][1]);
+    }
+
+    ECSValue *list = nullptr;
+    result = result ? result : ECSValue_SetTableField(kind, "extensions", &list);
+
+    for (usz i = 0; !result && i < extensionCount; i++)
+    {
+        ECSValue *item = nullptr;
+        result = ECSValue_AddListItem(list, &item);
+        result = result ? result : ECSValue_SetString(item, extensions[i]);
+    }
+
+    // a kind that is not valid is a misuse, which fails the plugin's Init
+    if (!result)
+    {
+        RegisterKind(kind, nullptr, nullptr);
+    }
+
+    ECSValue_Destroy(&kind);
+    return result;
+}
+
 #pragma endregion Source Only
 
 SHUResult ECSPlugin_Init(ECSPlugin plugin)
 {
     SYNTAX.plugin = plugin;
+
+    // a kind of file for each language, syntax.c and on, whose files a viewer shows as text
+    for (usz i = 0; i < SDL_arraysize(SYNTAX_LANGUAGES); i++)
+    {
+        const SyntaxLanguage *language = &SYNTAX_LANGUAGES[i];
+        char name[32];
+        const char *extensions[SDL_arraysize(language->extensions)];
+        usz count = 0;
+        (void)SDL_snprintf(name, sizeof(name), "syntax.%s", language->name);
+
+        for (; language->extensions[count] != nullptr; count++)
+        {
+            extensions[count] = language->extensions[count] + 1;
+        }
+
+        const char *const kind[][2] = {{"name", name}, {"label", language->label}, {"icon", language->icon}, {"view", "text"}};
+        SHU_ReturnResult(SyntaxRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, count));
+    }
     ts_set_allocator(SDL_malloc, SDL_calloc, SDL_realloc, SDL_free);
     SYNTAX.parser = ts_parser_new();
 
@@ -612,20 +673,20 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     } functions[] = {
         {"languages", (ECSFunction)SyntaxLanguages, "void(out value<string[]> names)",
          "Give the languages it highlights\n"
-         "@param names Their names: c, lua and json"},
+         "@param names Their names: c, lua, json and glsl"},
         {"languageOf", (ECSFunction)SyntaxLanguageOf, "string(string path)",
          "Give the language of a file, by its extension\n"
          "@param path The file's path or name, such as \"main.c\"\n"
          "@return The language's name; nothing for a file of no language it knows"},
         {"highlight", (ECSFunction)SyntaxHighlight, "void(string language, buffer text, out value<syntax.Range[]?> ranges, out string error)",
          "Give the highlighted ranges of a text: keywords, strings, comments, numbers, functions, types, constants and punctuation\n"
-         "@param language c, lua or json\n"
+         "@param language c, lua, json or glsl\n"
          "@param text The text, in UTF-8\n"
          "@param ranges The ranges, in order, each with its first and last byte from 1 and its kind; text of no kind has none\n"
          "@param error Why it cannot highlight, such as a language it does not know; nothing if it highlighted"},
         {"spans", (ECSFunction)SyntaxSpans, "void(string language, buffer text, out value<ui.Span[][]?> lines, out string error)",
          "Give a text's lines as spans of ui's, each in the colour of its kind, for ui.text in the mono font\n"
-         "@param language c, lua or json\n"
+         "@param language c, lua, json or glsl\n"
          "@param text The text, in UTF-8\n"
          "@param lines A list of spans for each line of the text\n"
          "@param error Why it cannot highlight; nothing if it highlighted"},

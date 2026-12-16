@@ -53,6 +53,11 @@ SHUResult ParseSetText(ECSValue *value, const char *text, usz length);
 /// @return The text, or nullptr if the value is neither.
 const char *ParseGetText(const ECSValue *value, usz *retLength);
 
+/// @brief Gives the plain text of a text, a number or a boolean, as INI, .env, CSV and XML write them: a number in the shortest form, and a boolean as true or false.
+/// @param retPlain false if the value is none of them.
+/// @return An stb_ds array of the text's characters, without a zero at its end, which the caller frees with arrfree.
+char *ParseMakePlain(const ECSValue *value, bool *retPlain);
+
 void ParseReadJson(SHUSlice text, ECSValue *retData, const char **retError);
 const char *ParseWriteJson(const ECSValue *data, bool pretty, const char **retError);
 void ParseReadToml(SHUSlice text, ECSValue *retData, const char **retError);
@@ -63,5 +68,7 @@ void ParseReadEnv(SHUSlice text, ECSValue *retData, const char **retError);
 const char *ParseWriteEnv(const ECSValue *data, const char **retError);
 void ParseReadCsv(SHUSlice text, const char *separator, ECSValue *retData, const char **retError);
 const char *ParseWriteCsv(const ECSValue *rows, const char *separator, const char **retError);
+void ParseReadXml(SHUSlice text, ECSValue *retData, const char **retError);
+const char *ParseWriteXml(const ECSValue *data, const char **retError);
 
 #pragma endregion Declarations

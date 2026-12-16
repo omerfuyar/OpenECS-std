@@ -22,6 +22,12 @@
 
 /// @brief The most bytes that minizip reads or writes in one call.
 #define COMPRESS_ZIP_CHUNK 0x40000000u
+/// @brief The flag of a zip entry whose name and comment are UTF-8, bit 11 of its general purpose flags (the zip format's APPNOTE, 4.4.4).
+#define COMPRESS_ZIP_UTF8 0x0800u
+
+/// @brief Who made a zip entry (APPNOTE, 4.4.2): Windows' VFAT, 14, whose attributes are DOS's with long names, and version 6.3 of the format, which
+/// has the UTF-8 flag. Info-ZIP's unzip ignores the flag of an entry made by DOS, 0, minizip's default, and reads its name in DOS's old code page.
+#define COMPRESS_ZIP_MADE_BY ((14U << 8U) | 63U)
 
 typedef enum CompressFormat
 {
@@ -721,7 +727,9 @@ static bool CompressWriteEntry(zipFile archive, const char *name, const u8 *data
         info.tmz_date = (tm_zip){date.second, date.minute, date.hour, date.day, date.month - 1, date.year};
     }
 
-    if (zipOpenNewFileInZip64(archive, name, &info, nullptr, 0, nullptr, 0, nullptr, Z_DEFLATED, level == 0 ? Z_DEFAULT_COMPRESSION : level, size >= 0xFFFFFFFFu) != ZIP_OK)
+    // the names are UTF-8, which the entry's flag says, so another tool reads a name such as 'Coin rün' as it is, and not in the old code page of DOS
+    if (zipOpenNewFileInZip4_64(archive, name, &info, nullptr, 0, nullptr, 0, nullptr, Z_DEFLATED, level == 0 ? Z_DEFAULT_COMPRESSION : level, 0, -MAX_WBITS, DEF_MEM_LEVEL,
+                                Z_DEFAULT_STRATEGY, nullptr, 0, COMPRESS_ZIP_MADE_BY, COMPRESS_ZIP_UTF8, size >= 0xFFFFFFFFu) != ZIP_OK)
     {
         return false;
     }
@@ -827,58 +835,27 @@ static u64 CompressTarReadOctal(const u8 *field, usz width)
     return value;
 }
 
-/// @brief Adds an entry's header to an archive. A name longer than 100 bytes is split at a slash, into ustar's prefix of up to
-/// 155 bytes and its name.
-static bool CompressTarHeader(u8 **archive, const char *name, u64 size, bool folder, bool executable, const char **retError)
+/// @brief Adds a header of 512 bytes to an archive: its name's two fields, as long as they fit, its size, mode and kind.
+static void CompressTarBlock(u8 **archive, SHUSliceView prefix, SHUSliceView name, u64 size, char kind, u32 mode)
 {
-    usz length = SDL_strlen(name);
-    usz split = 0;
-    bool splits = false;
-
-    if (length > 100)
-    {
-        for (usz i = length - 101; i < length && i <= 155 && !splits; i++)
-        {
-            splits = name[i] == '/';
-            split = i;
-        }
-
-        if (!splits)
-        {
-            *retError = CompressFail("the name is too long for a tar archive: '%s'", name);
-            return false;
-        }
-    }
-
-    if (size > COMPRESS_TAR_LARGEST)
-    {
-        *retError = CompressFail("'%s' is too large for a tar archive", name);
-        return false;
-    }
-
     usz offset = arrlenu(*archive);
     arrsetlen(*archive, offset + COMPRESS_TAR_BLOCK);
     u8 *header = *archive + offset;
     SDL_memset(header, 0, COMPRESS_TAR_BLOCK);
-
-    if (splits)
+    if (prefix.size > 0)
     {
-        SDL_memcpy(header + 345, name, split);
-        SDL_memcpy(header, name + split + 1, length - split - 1);
-    }
-    else
-    {
-        SDL_memcpy(header, name, length);
+        SDL_memcpy(header + 345, prefix.data, SDL_min(prefix.size, (usz)155));
     }
 
-    CompressTarOctal(header + 100, 8, folder || executable ? 0755 : 0644);
+    SDL_memcpy(header, name.data, SDL_min(name.size, (usz)100));
+    CompressTarOctal(header + 100, 8, mode);
     CompressTarOctal(header + 108, 8, 0);
     CompressTarOctal(header + 116, 8, 0);
     CompressTarOctal(header + 124, 12, size);
     SDL_Time now = 0;
     SDL_GetCurrentTime(&now);
     CompressTarOctal(header + 136, 12, (u64)SDL_max(now / SDL_NS_PER_SECOND, 0));
-    header[156] = folder ? '5' : '0';
+    header[156] = (u8)kind;
     SDL_memcpy(header + 257, "ustar", 6);
     SDL_memcpy(header + 263, "00", 2);
 
@@ -894,6 +871,77 @@ static bool CompressTarHeader(u8 **archive, const char *name, u64 size, bool fol
     // six digits, a zero and a space, as tar writes it
     CompressTarOctal(header + 148, 7, sum);
     header[154] = '\0';
+}
+
+/// @brief Adds bytes to an archive, then zeros to the end of their last block.
+static void CompressTarBytes(u8 **archive, SHUSliceView data)
+{
+    usz offset = arrlenu(*archive);
+    arrsetlen(*archive, offset + (data.size + COMPRESS_TAR_BLOCK - 1) / COMPRESS_TAR_BLOCK * COMPRESS_TAR_BLOCK);
+    SDL_memcpy(*archive + offset, data.data, data.size);
+    SDL_memset(*archive + offset + data.size, 0, arrlenu(*archive) - offset - data.size);
+}
+
+/// @brief Adds an entry's header to an archive. A name longer than 100 bytes is split at a slash, into ustar's prefix of up to
+/// 155 bytes and its name; one that does not split so goes whole into a pax header before it, its record "path", which every tar
+/// of the last twenty years reads, with its first 100 bytes in the entry's own header for one that does not.
+static bool CompressTarHeader(u8 **archive, const char *name, u64 size, bool folder, bool executable, const char **retError)
+{
+    usz length = SDL_strlen(name);
+    usz split = 0;
+    bool splits = false;
+
+    if (length > 100)
+    {
+        for (usz i = length - 101; i < length && i <= 155 && !splits; i++)
+        {
+            splits = name[i] == '/';
+            split = i;
+        }
+    }
+
+    if (size > COMPRESS_TAR_LARGEST)
+    {
+        *retError = CompressFail("'%s' is too large for a tar archive", name);
+        return false;
+    }
+
+    u32 mode = folder || executable ? 0755 : 0644;
+
+    if (length > 100 && !splits)
+    {
+        // a record is its own length in digits, a space, path=, the name and a new line; its length counts its own digits
+        usz rest = 1 + 5 + length + 1;
+        usz digits = 1;
+
+        while (rest + digits >= (usz)SDL_pow(10.0, (double)digits))
+        {
+            digits++;
+        }
+
+        char *record = nullptr;
+
+        if (SDL_asprintf(&record, "%zu path=%s\n", rest + digits, name) < 0)
+        {
+            *retError = CompressFail("out of memory");
+            return false;
+        }
+
+        usz recordLength = SDL_strlen(record);
+        CompressTarBlock(archive, (SHUSliceView){nullptr, 0}, (SHUSliceView){(const u8 *)"././@PaxHeader", 14}, recordLength, 'x', 0644);
+        CompressTarBytes(archive, (SHUSliceView){(const u8 *)record, recordLength});
+        SDL_free(record);
+        CompressTarBlock(archive, (SHUSliceView){nullptr, 0}, (SHUSliceView){(const u8 *)name, 100}, size, folder ? '5' : '0', mode);
+    }
+    else if (splits)
+    {
+        CompressTarBlock(archive, (SHUSliceView){(const u8 *)name, split}, (SHUSliceView){(const u8 *)name + split + 1, length - split - 1}, size, folder ? '5' : '0', mode);
+    }
+    else
+    {
+        CompressTarBlock(archive, (SHUSliceView){nullptr, 0}, (SHUSliceView){(const u8 *)name, length}, size, folder ? '5' : '0', mode);
+    }
+
     return true;
 }
 
@@ -923,11 +971,7 @@ static void CompressTarPack(const ECSValue *files, ECSValue *retArchive, const c
 
         if (packed && !folder && data.size > 0)
         {
-            // the bytes, then zeros to the end of their last block
-            usz offset = arrlenu(archive);
-            arrsetlen(archive, offset + (data.size + COMPRESS_TAR_BLOCK - 1) / COMPRESS_TAR_BLOCK * COMPRESS_TAR_BLOCK);
-            SDL_memcpy(archive + offset, data.data, data.size);
-            SDL_memset(archive + offset + data.size, 0, arrlenu(archive) - offset - data.size);
+            CompressTarBytes(&archive, (SHUSliceView){data.data, data.size});
         }
     }
 
@@ -967,12 +1011,90 @@ static bool CompressTarAddFile(ECSValue *files, const char *name, SHUSliceView d
     return added;
 }
 
+/// @brief The name that a pax header's record "path" gives, in its bytes: records of their length, a space, a key, = and a value,
+/// each ending with a new line. Free it with SDL_free; nullptr when it gives none.
+static char *CompressTarPaxPath(const u8 *records, usz size)
+{
+    usz position = 0;
+
+    while (position < size)
+    {
+        usz length = 0;
+        usz digits = position;
+
+        while (digits < size && records[digits] >= '0' && records[digits] <= '9' && length <= size)
+        {
+            length = length * 10 + (usz)(records[digits] - '0');
+            digits++;
+        }
+
+        if (digits == position || digits >= size || records[digits] != ' ' || length <= digits - position + 1 || length > size - position || records[position + length - 1] != '\n')
+        {
+            return nullptr;
+        }
+
+        const u8 *key = records + digits + 1;
+        usz keyed = position + length - 1 - (digits + 1);
+
+        if (keyed > 5 && SDL_memcmp(key, "path=", 5) == 0)
+        {
+            return SDL_strndup((const char *)key + 5, keyed - 5);
+        }
+
+        position += length;
+    }
+
+    return nullptr;
+}
+
+/// @brief Reads a header that names the next entry: a pax header's records, or GNU's long name, which take the place of the name
+/// kept before; a global pax header's records are left out.
+/// @return Whether the header is one of these.
+static bool CompressTarLongName(char kind, const u8 *contents, usz size, char **longName)
+{
+    if (kind != 'x' && kind != 'L' && kind != 'g')
+    {
+        return false;
+    }
+
+    char *given = kind == 'x' ? CompressTarPaxPath(contents, size) : kind == 'L' ? SDL_strndup((const char *)contents, size)
+                                                                                 : nullptr;
+
+    if (given != nullptr)
+    {
+        SDL_free(*longName);
+        *longName = given;
+    }
+
+    return true;
+}
+
+/// @brief Writes an entry's name from its header: the prefix, a slash and the name, each ending at its first zero or at its field's end.
+static void CompressTarName(const u8 *header, char name[257])
+{
+    usz prefixLength = SDL_strnlen((const char *)header + 345, 155);
+    usz nameLength = SDL_strnlen((const char *)header, 100);
+    usz length = 0;
+
+    if (prefixLength > 0)
+    {
+        SDL_memcpy(name, header + 345, prefixLength);
+        name[prefixLength] = '/';
+        length = prefixLength + 1;
+    }
+
+    SDL_memcpy(name + length, header, nameLength);
+    name[length + nameLength] = '\0';
+}
+
 static void CompressTarUnpack(SHUSlice data, ECSValue *retFiles, const char **retError)
 {
     *retError = nullptr;
     ECSValue_SetTable(retFiles);
     const u8 *bytes = data.data;
     usz offset = 0;
+    // the name that a pax or GNU header before an entry gives it, in place of its own fields
+    char *longName = nullptr;
 
     // an empty block ends the archive; without one, so does its end
     while (offset + COMPRESS_TAR_BLOCK <= data.size && bytes[offset] != '\0')
@@ -992,38 +1114,39 @@ static void CompressTarUnpack(SHUSlice data, ECSValue *retFiles, const char **re
         {
             *retError = CompressFail("the tar archive is damaged at byte %zu", offset);
             ECSValue_SetNil(retFiles);
+            SDL_free(longName);
             return;
         }
 
-        // the name is the prefix, a slash and the name, each ending at its first zero or at its field's end
-        char name[257];
-        usz prefixLength = SDL_strnlen((const char *)header + 345, 155);
-        usz nameLength = SDL_strnlen((const char *)header, 100);
-        usz length = 0;
+        char kind = (char)header[156];
+        const u8 *contents = bytes + offset + COMPRESS_TAR_BLOCK;
 
-        if (prefixLength > 0)
+        if (CompressTarLongName(kind, contents, (usz)size, &longName))
         {
-            SDL_memcpy(name, header + 345, prefixLength);
-            name[prefixLength] = '/';
-            length = prefixLength + 1;
+            offset += COMPRESS_TAR_BLOCK + blocks * COMPRESS_TAR_BLOCK;
+            continue;
         }
 
-        SDL_memcpy(name + length, header, nameLength);
-        name[length + nameLength] = '\0';
+        char name[257];
+        CompressTarName(header, name);
 
         // files and folders are kept; links and other kinds are left out
-        char kind = (char)header[156];
         bool kept = kind == '0' || kind == '\0' || kind == '5';
 
-        if (kept && !CompressTarAddFile(retFiles, name, (SHUSliceView){bytes + offset + COMPRESS_TAR_BLOCK, kind == '5' ? 0 : (usz)size}, kind != '5' && (CompressTarReadOctal(header + 100, 8) & 0100u) != 0))
+        if (kept && !CompressTarAddFile(retFiles, longName != nullptr ? longName : name, (SHUSliceView){contents, kind == '5' ? 0 : (usz)size}, kind != '5' && (CompressTarReadOctal(header + 100, 8) & 0100u) != 0))
         {
             *retError = CompressFail("out of memory");
             ECSValue_SetNil(retFiles);
+            SDL_free(longName);
             return;
         }
 
+        SDL_free(longName);
+        longName = nullptr;
         offset += COMPRESS_TAR_BLOCK + blocks * COMPRESS_TAR_BLOCK;
     }
+
+    SDL_free(longName);
 }
 
 #pragma endregion tar
@@ -1092,7 +1215,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Make a tar archive of files, in the ustar format, with the current time; gzip.pack packs it into a .tar.gz\n"
          "@param files Each file's name in the archive, what it holds, and whether it is executable; a name that ends with / is a folder\n"
          "@param archive The archive's bytes; nothing if it cannot be made\n"
-         "@param error Why the archive cannot be made, such as a name too long for ustar; nothing if it can"},
+         "@param error Why the archive cannot be made, such as a file too large for tar; nothing if it can"},
         {"tar.unpack", (ECSFunction)CompressTarUnpack, "void(buffer data, out value<compress.TarFile[]?> files, out string error)",
          "Read the files and folders of a tar archive, in the archive's order; links and other kinds of entry are left out\n"
          "@param data The archive's bytes; gzip.unpack unpacks a .tar.gz first\n"

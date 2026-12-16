@@ -11,13 +11,13 @@ local STYLES = ui.styles()
 ecs.setting.declare({
   name = "mergeTime",
   type = "number",
-  description = "Seconds within which a change with the same merge key joins the change before it, so one undo takes back a whole drag",
+  description = "Time window in seconds to merge consecutive edits (eg. a drag) into one undo step",
   default = 1,
 })
 ecs.setting.declare({
   name = "limit",
   type = "integer",
-  description = "How many records a history keeps at most; a change past it drops the oldest",
+  description = "Maximum undo entries kept per history (oldest entries are dropped first)",
   default = 1000,
 })
 
@@ -352,7 +352,7 @@ function List:view()
 
   if not kept then
     return ui.column({ style = STYLES.view }, {
-      ui.text("No history yet. A panel that keeps one shows its changes here once it has the focus.", { style = STYLES.note, wrap = true }),
+      ui.text("No undo history yet. Changes from the focused panel appear here.", { style = STYLES.note, wrap = true }),
     })
   end
 
@@ -364,12 +364,16 @@ function List:view()
     end
   end
 
-  local first, last = ui.range(self.panel, "records", #kept.records + 1)
+  -- the newest record is at the top, where the eye starts, and the state before every change at the bottom: row 1 is the last record, and
+  -- the record of row r is count + 1 - r, 0 for the state before every change
+  local count = #kept.records
+  local first, last = ui.range(self.panel, "records", count + 1)
   local rows = {}
   self.rows, self.first = {}, first
 
   for row = first, last do
-    local record = kept.records[row - 1]
+    local number = count + 1 - row
+    local record = kept.records[number]
     local spans = { record and record.label or "Before every change" }
 
     -- a record's tags follow its label, dimmed
@@ -378,42 +382,43 @@ function List:view()
     end
 
     -- the records after the last one done are undone, and Redo or a click brings them back
-    rows[#rows + 1] = ui.text(spans, { color = row - 1 > kept.position and "textDim" or nil })
+    rows[#rows + 1] = ui.text(spans, { id = "record:" .. number, color = number > kept.position and "textDim" or nil })
     self.rows[#self.rows + 1] = spans[1] .. (spans[2] and spans[2].text or "")
   end
 
   return ui.column({ style = STYLES.view, gap = 6 }, {
     ui.dropdown(selected, names, {
       id = "history",
-      tooltip = "The history that shows; it follows the focused panel's until one is chosen here",
+      tooltip = "History to inspect (follows focused panel by default)",
       onChange = function(index)
         self.chosen = names[index]
       end,
     }),
     ui.list({
-      id = "records", grow = 1, selected = kept.position + 1, count = #kept.records + 1, first = first,
-      tooltip = "A click undoes or redoes until that record is the last one done",
+      id = "records", grow = 1, selected = count + 1 - kept.position, count = count + 1, first = first,
+      tooltip = "Click to jump to this state",
       onSelect = function(item)
-        services.goTo(kept.handle, item - 1)
+        services.goTo(kept.handle, count + 1 - item)
       end,
     }, rows),
   })
 end
 
-function List:saveState()
-  -- not read back; a test reads what shows: the history, the texts of the rows built, from the row first, and where the list of records is,
-  -- in layout units
+-- a test reads what shows: the history, the texts of the rows built, from the row first, and where the list of records is, in layout
+-- units; the session keeps nothing of the list
+function List:testState()
   local kept = self:shown()
-  return { shown = kept and kept.name or nil, rows = self.rows, first = self.first, records = ui.rect(self.panel, "records") }
+  return { shown = kept and kept.name or nil, rows = self.rows, first = self.first, records = ui.rect(self.panel, "records"), before = ui.rect(self.panel, "record:0") }
 end
 
 ecs.panel.registerType(ui.panelType({
   name = "list",
   title = "History",
+  category = "Debug",
   redrawOn = { "history.changed", "ecs.focusChanged" },
   create = List.create,
   view = List.view,
-  saveState = List.saveState,
+  testState = List.testState,
   destroy = List.destroy,
 }))
 
@@ -441,14 +446,8 @@ ecs.event.subscribe("ecs.panelClosed", function(_, value)
 end)
 
 function services.show()
-  local shown = next(lists)
-
-  if shown then
-    ecs.layout.focus(shown)
-    return
-  end
-
-  local panel, message = ecs.layout.open("history.list")
+  -- the open one, in this workspace first, or a new one (OpenECS DESIGN 6.11)
+  local panel, message = ecs.layout.openOrFocus("history.list")
 
   if not panel then
     ecs.log.warn(message or "Cannot open the History panel.")
@@ -474,6 +473,13 @@ ecs.service.register({
     doc = "Make undo and redo act on a history in a panel without one of its own, and when no panel has the focus\n"
         .. "@param history The tool's default history, or nothing to take it away",
     fn = services.useDefault,
+  },
+  getDefault = {
+    sig = "handle<history.history>()",
+    doc = "Give the tool's default history, which undo and redo act on in a panel without one of its own\n@return The history that useDefault made the default; nothing when there is none",
+    fn = function()
+      return default and default.handle or nil
+    end,
   },
   push = {
     sig = "void(" .. HISTORY .. ", string label, string merge, value<string[]> tags, keep fn<void(value data)> undo, keep fn<void(value data)> redo, value data)",
@@ -513,6 +519,31 @@ ecs.service.register({
   show = { sig = "void()", doc = "Open History", fn = services.show },
 })
 
--- its key after the prefix, and its entry in the title bar's menu Tools
+-- its key after the prefix; its panel is in the menu Panel, as every panel type is
 ecs.key.bind("prefix", "H", "history.show")
-ecs.app.addMenuEntry("history.show")
+
+-- undo and redo, for the whole tool: they act on the history of the focused panel, and do nothing in a panel without one (DESIGN 34)
+ecs.key.bind(nil, "Ctrl+Z", "history.undo")
+ecs.key.bind(nil, "Ctrl+Y", "history.redo")
+ecs.key.bind(nil, "Ctrl+Shift+Z", "history.redo")
+
+-- the menu Edit, when the tool's preset names it, starts with them, each dimmed while the focused history has nothing to take back or do again,
+-- and named by the change it acts on
+local function editItem(service, label, step)
+  ecs.menu.add("Edit", {
+    "history." .. service, group = "history", order = step > 0 and 2 or 1,
+    label = function()
+      local kept = focused()
+      local record = kept and kept.records[step > 0 and kept.position + 1 or kept.position]
+      return record and record.label ~= "" and ("%s: %s"):format(label, record.label) or label
+    end,
+    enabled = function()
+      local kept = focused()
+      local position = kept and kept.position + step
+      return (kept and position >= 0 and position <= #kept.records) or ("Nothing to %s."):format(label:lower())
+    end,
+  })
+end
+
+editItem("undo", "Undo", -1)
+editItem("redo", "Redo", 1)

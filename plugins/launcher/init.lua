@@ -1,5 +1,5 @@
--- The launcher: lists the presets, then the saved sessions, and opens the one the user chooses (DESIGN 13).
--- It is built with the ui standard plugin.
+-- The launcher: lists the presets, and opens the tool of the one the user chooses (DESIGN 13), and under them OpenECS's folders, which it
+-- opens in the system's file manager. It is built with the ui standard plugin.
 
 local ecs = require("ecs")
 
@@ -8,14 +8,24 @@ local ui = require("ui")
 -- ui's own styles, which the first-party views share so they look alike
 local STYLES = ui.styles()
 
--- version of a list's saved state: the entry that was chosen, by its type and name
-local STATE_VERSION = 2
+-- version of a list's saved state: the entry that was chosen, by its name or its folder's; ui keeps whether Folders is closed beside it
+local STATE_VERSION = 5
+
+-- OpenECS's folders and its log, as ecs.path.known names them, in the order the section shows them (DESIGN 16)
+local FOLDERS = {
+  { folder = "openecs", title = "OpenECS's folder", tooltip = "OpenECS data folder (settings, presets, plugins, logs, and tools)" },
+  { folder = "tool", title = "This tool's folder", tooltip = "This tool's settings, session, and data folder" },
+  { folder = "presets", title = "Your presets", tooltip = "Custom presets folder" },
+  { folder = "plugins", title = "Your plugins", tooltip = "Shared custom plugins folder" },
+  { folder = "log", title = "The log", tooltip = "Log file from this session" },
+  { folder = "install", title = "OpenECS's program", tooltip = "OpenECS installation folder" },
+}
 
 local lists = {} -- every open list's state, by its panel handle
 
--- presets of tools used before come first, the most recently used first, then the others by name; sessions are newest first
+-- presets of tools used before come first, the most recently used first, then the others by name
 local function readEntries()
-  local presets, sessions = ecs.session.listPresets(), ecs.session.listSessions()
+  local presets = ecs.session.listPresets()
 
   table.sort(presets, function(a, b)
     if (a.lastUsed ~= nil) ~= (b.lastUsed ~= nil) then
@@ -29,132 +39,190 @@ local function readEntries()
     return a.name < b.name
   end)
 
-  table.sort(sessions, function(a, b)
-    if a.saved ~= b.saved then
-      return a.saved > b.saved
-    end
-
-    return a.name < b.name
-  end)
-
   local entries = {}
 
   for _, preset in ipairs(presets) do
-    entries[#entries + 1] = { type = "preset", name = preset.name, path = preset.path, title = preset.appName }
-  end
-
-  for _, session in ipairs(sessions) do
-    local saved = os.date("%Y-%m-%d %H:%M", session.saved)
-    entries[#entries + 1] = { type = "session", name = session.name, path = session.path, title = session.appName, detail = session.name .. ", " .. saved }
+    local detail = preset.lastUsed and ("used " .. os.date("%Y-%m-%d %H:%M", preset.lastUsed)) or preset.name
+    entries[#entries + 1] = { name = preset.name, path = preset.path, title = preset.appName, detail = detail }
   end
 
   return entries
+end
+
+-- the folders that OpenECS has, each with its path; one it does not have, as OpenECS's own folders in a test, is left out
+local function readFolders()
+  local folders = {}
+
+  for _, folder in ipairs(FOLDERS) do
+    local path = ecs.path.known(folder.folder)
+
+    if path then
+      folders[#folders + 1] = { folder = folder.folder, title = folder.title, tooltip = folder.tooltip, detail = path }
+    end
+  end
+
+  return folders
 end
 
 -- each panel's state is an object of Launcher, whose functions are methods
 local Launcher = {}
 Launcher.__index = Launcher
 
--- reads both lists again, the entries that match the search by title, name, type or date, and keeps the chosen entry chosen if it is still there
+-- whether an entry is the same as one chosen before: a tool by its name, a folder by which it is
+local function same(entry, chosen)
+  return chosen ~= nil and (entry.folder ~= nil and entry.folder == chosen.folder or entry.folder == nil and chosen.folder == nil and entry.name == chosen.name)
+end
+
+-- reads the list again, the tools and the folders that match the search by title, name, date or path, and keeps the chosen entry chosen
+-- if it is still there, or chooses the first
 function Launcher:refresh()
-  local chosen = self.entries[self.selected]
-  self.entries = {}
+  self.entries, self.folders = {}, {}
+  local shown = false
 
   for _, entry in ipairs(readEntries()) do
-    if ui.matches(self.query, table.concat({ entry.title or "", entry.name or "", entry.type, entry.detail or "" }, "\n")) then
+    if ui.matches(self.query, table.concat({ entry.title or "", entry.name or "", entry.detail or "" }, "\n")) then
       self.entries[#self.entries + 1] = entry
+      shown = shown or same(entry, self.chosen)
     end
   end
 
-  self.selected = math.min(math.max(self.selected, 1), math.max(#self.entries, 1))
-
-  for i, entry in ipairs(self.entries) do
-    if chosen and entry.type == chosen.type and entry.name == chosen.name then
-      self.selected = i
+  for _, folder in ipairs(readFolders()) do
+    if ui.matches(self.query, table.concat({ folder.title, folder.detail }, "\n")) then
+      self.folders[#self.folders + 1] = folder
+      shown = shown or same(folder, self.chosen)
     end
+  end
+
+  if not shown then
+    local first = self.entries[1] or self.folders[1]
+    self.chosen = first and { name = first.name, folder = first.folder }
   end
 
   self.panel:redraw()
 end
 
--- opens an entry: a preset's tool, or a saved session
+-- the chosen entry, a tool or a folder, or nil when none matches the search
+function Launcher:chosenEntry()
+  for _, entries in ipairs({ self.entries, self.folders }) do
+    for _, entry in ipairs(entries) do
+      if same(entry, self.chosen) then
+        return entry
+      end
+    end
+  end
+end
+
+-- opens an entry: a tool, which starts from its last session if it keeps one, or a folder in the system's file manager, or the log with
+-- the system's program for it
 local function open(entry)
   if not entry then
     return
   end
 
-  local ok, message
-
-  if entry.type == "preset" then
-    ok, message = ecs.session.openPreset(entry.path)
-  else
-    ok, message = ecs.session.open(entry.path)
+  if entry.folder then
+    -- a file:// URL has a full path with slashes, which starts with one: /home on Linux, /C:/ on Windows
+    local path = ecs.path.full(entry.detail)
+    ecs.app.openURL("file://" .. (path:sub(1, 1) == "/" and "" or "/") .. path)
+    return
   end
+
+  local ok, message = ecs.session.openPreset(entry.path)
 
   if not ok then
     ecs.log.warn(message or "The entry is not opened.")
   end
 end
 
--- the list's elements: the title, then one row for each entry, which a click, or Return on the chosen one, opens
-function Launcher:view()
-  local rows = {}
+-- a section of entries, with a list of its own, whose rows a click, or Return on the chosen one, opens
+function Launcher:section(title, id, entries, rows, props)
+  local chosen
 
-  for _, entry in ipairs(self.entries) do
-    rows[#rows + 1] = ui.row({ style = STYLES.item }, {
-      ui.text(entry.title),
-      ui.text(entry.type == "preset" and "preset" or entry.detail, { style = STYLES.note }),
-    })
+  for index, entry in ipairs(entries) do
+    chosen = same(entry, self.chosen) and index or chosen
   end
 
-  if #rows == 0 then
-    local empty = self.query ~= "" and "No preset or session matches the search." or "There are no presets and no saved sessions."
-    rows[1] = ui.text(empty, { color = "textDim", selectable = false })
-  end
-
-  return ui.column({ style = STYLES.view }, {
-    ui.text("OpenECS", { style = STYLES.title }),
-    ui.search(self.query, {
-      placeholder = "Search tools and sessions",
-      results = "list",
-      onChange = function(query)
-        self.query = query
-        self:refresh()
-      end,
-      -- Return opens the entry the self chose, so a search and Return open a tool
-      onSubmit = function()
-        open(self.entries[self.selected])
-      end,
-    }),
+  props.id = id
+  return ui.section(title, props, {
     ui.list({
-      id = "list",
-      selected = self.selected,
+      id = "list:" .. id,
+      selected = chosen,
       onSelect = function(index)
-        self.selected = index
+        self.chosen = { name = entries[index].name, folder = entries[index].folder }
         self.panel:redraw()
       end,
       onClick = function(index)
-        open(self.entries[index])
+        open(entries[index])
       end,
     }, rows),
   })
 end
 
-function Launcher.create(panel, saved, version)
-  local list = setmetatable({ panel = panel, entries = {}, selected = 1, query = "" }, Launcher)
-  lists[panel] = list
-  list:refresh()
+-- the list's elements: the search, a section of the tools, then a section of OpenECS's folders, each with a list of its own; ui keeps
+-- whether Folders is closed, and a search shows it open (DESIGN 5)
+function Launcher:view()
+  local rows, sections = {}, {}
 
-  -- the list has the keys from the start, so Up, Down and Return work at once
-  ui.edit(panel, "list")
+  for _, entry in ipairs(self.entries) do
+    rows[#rows + 1] = ui.row({ style = STYLES.item }, {
+      ui.text(entry.title),
+      ui.text(entry.detail, { style = STYLES.note }),
+    })
+  end
+
+  if #rows > 0 then
+    sections[#sections + 1] = self:section("Tools", "tools", self.entries, rows, { fold = false })
+  else
+    local empty = self.query ~= "" and "No tool matches the search." or "There are no presets."
+    sections[#sections + 1] = ui.text(empty, { color = "textDim" })
+  end
+
+  if #self.folders > 0 then
+    local folderRows = {}
+
+    for _, folder in ipairs(self.folders) do
+      folderRows[#folderRows + 1] = ui.row({ style = STYLES.item, tooltip = folder.tooltip }, {
+        ui.icon(folder.folder == "log" and "fileText" or "folder", { color = "accent" }),
+        ui.text(folder.title),
+        ui.text(folder.detail, { style = STYLES.note }),
+      })
+    end
+
+    sections[#sections + 1] = self:section("Folders", "folders", self.folders, folderRows, { open = self.query ~= "" or nil })
+  end
+
+  return ui.column({ style = STYLES.view }, {
+    ui.search(self.query, {
+      placeholder = "Search tools",
+      results = #self.entries > 0 and "list:tools" or "list:folders",
+      onChange = function(query)
+        self.query = query
+        self:refresh()
+      end,
+      -- Return opens the chosen entry, so a search and Return open a tool or a folder
+      onSubmit = function()
+        open(self:chosenEntry())
+      end,
+    }),
+    ui.scroll({ id = "list", grow = 1, gap = 8 }, sections),
+  })
+end
+
+function Launcher.create(panel, saved, version)
+  local list = setmetatable({ panel = panel, entries = {}, folders = {}, query = "" }, Launcher)
+  lists[panel] = list
 
   -- the entry chosen last time is chosen again
-  if version == STATE_VERSION and saved and saved.selected then
-    for i, entry in ipairs(list.entries) do
-      if entry.type == saved.selected.type and entry.name == saved.selected.name then
-        list.selected = i
-      end
-    end
+  if version == STATE_VERSION and saved then
+    list.chosen = saved.selected
+  end
+
+  list:refresh()
+
+  -- the chosen entry's list has the keys from the start, so Up, Down and Return work at once
+  local chosen = list:chosenEntry()
+
+  if chosen then
+    ui.edit(panel, chosen.folder and "list:folders" or "list:tools")
   end
 
   return list
@@ -165,8 +233,7 @@ function Launcher:destroy()
 end
 
 function Launcher:saveState()
-  local chosen = self.entries[self.selected]
-  return { selected = chosen and { type = chosen.type, name = chosen.name } or nil }
+  return { selected = self.chosen }
 end
 
 function Launcher:event(event)
@@ -178,6 +245,7 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "list",
   title = "Launcher",
+  category = "Tool",
   stateVersion = STATE_VERSION,
   create = Launcher.create,
   destroy = Launcher.destroy,
@@ -190,14 +258,8 @@ local services = {}
 
 -- every tool loads the launcher, so the user can go to another tool from any of them; an open list gets the focus instead of a second one
 function services.open()
-  local openList = next(lists)
-
-  if openList then
-    ecs.layout.focus(openList)
-    return
-  end
-
-  local panel, message = ecs.layout.open("launcher.list")
+  -- the open one, in this workspace first, or a new one (OpenECS DESIGN 6.11)
+  local panel, message = ecs.layout.openOrFocus("launcher.list")
 
   if not panel then
     ecs.log.warn(message or "Cannot open the launcher.")
@@ -208,7 +270,6 @@ ecs.service.register({
   open = { sig = "void()", doc = "Open Launcher", fn = services.open },
 })
 
--- its key after the prefix, and its entry in the title bar's menu Tools
+-- its key after the prefix; the launcher is in the menu Panel, as every panel type is
 ecs.key.bind("prefix", "/", "launcher.open")
-ecs.app.addMenuEntry("launcher.open")
 

@@ -2,8 +2,8 @@
 return {
   name = "plugins",
   version = "0.1.0",
-  api = 4,
-  description = "The plugin list: every plugin in the plugin folders, to enable or disable one while the tool runs",
+  api = 9,
+  description = "Plugin manager to inspect, enable, disable, and reload plugins",
   depends = { ui = "0.1" },
   type = "lua",
 }
