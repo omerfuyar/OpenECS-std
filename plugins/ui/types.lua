@@ -82,6 +82,7 @@
 ---A scroll element; it needs an id, which keeps its offset.
 ---@class ui.ScrollProps: ui.Props
 ---@field id string
+---@field marquee? { x: number, y: number, width: number, height: number } An optional selection rectangle in layout units painted over its scrolled content, such as for grid marquee selection.
 
 ---@class ui.ListProps: ui.ScrollProps
 ---@field selected? integer|integer[] The chosen item's number, from 1, or a list of the chosen ones' numbers, each highlighted; Up and Down move from the first.

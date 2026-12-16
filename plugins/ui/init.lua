@@ -1571,7 +1571,7 @@ local PROPS = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step digits smooth columns rows valid open up alpha secret disabled placeholder dialog pattern results colors lines folders count first wrapMark maxLines gutter "
-  .. "slot icon fold fill unit note "
+  .. "slot icon fold fill unit note marquee "
   .. "anchor x y side shape wires grid minZoom maxZoom onClick onChange onSubmit onSelect onOpen onSort onToggle onLink onMenu onDrop onDragOver onDrag "
   .. "onMove"):gmatch("%S+") do
   PROPS[name] = true
@@ -3804,6 +3804,13 @@ function inside.scroll()
     if child.layout.y + child.layout.height > box.y and child.layout.y < box.y + box.height then
       paint(child, surface, state)
     end
+  end
+
+  if type(node.marquee) == "table" and (node.marquee.width or 0) > 0 and (node.marquee.height or 0) > 0 then
+    local accent = ecs.setting.get("ecs.colorAccent")
+    local fill = type(accent) == "string" and accent:match("^#%x%x%x%x%x%x") and (accent:sub(1, 7) .. "33") or "#88C0D033"
+    draw.fill(surface, node.marquee.x, node.marquee.y, node.marquee.width, node.marquee.height, fill)
+    draw.outline(surface, node.marquee.x, node.marquee.y, node.marquee.width, node.marquee.height, 1, "accent")
   end
 
   recordScroll = outer
@@ -8385,7 +8392,7 @@ local DESCRIBED = {}
 
 for name in ("id style width height grow stretch padding gap align background hoverBackground border color size font tooltip tooltips keys selectable title selected "
   .. "sort ascending vertical wrap label look min max step digits smooth columns rows valid alpha secret disabled placeholder dialog pattern results folders count first wrapMark maxLines gutter anchor onClick onOpen onSort "
-  .. "slot icon fold fill unit note "
+  .. "slot icon fold fill unit note marquee "
   .. "side shape grid minZoom maxZoom onDrag onDragOver onDrop onMenu"):gmatch("%S+") do
   DESCRIBED[name] = true
 end

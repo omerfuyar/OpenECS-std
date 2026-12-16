@@ -92,12 +92,19 @@ local function watch()
 end
 
 local function setFolder(path)
+  local switching = folder ~= "" and path ~= folder
   if watching then
     watching:stop()
     watching = nil
   end
   listed = {}
   folder = path
+  if switching then
+    for _, state in pairs(panels) do
+      state.dir, state.selected, state.chosen, state.anchor, state.treeChosen = "", nil, {}, nil, nil
+      state.history, state.historyAt = { "" }, 1
+    end
+  end
   if folder ~= "" then
     watch()
   end
@@ -284,26 +291,66 @@ local function moveIn(from, to)
   return fs.move(folder .. from, folder .. to)
 end
 
--- Records a rename or a move in the folder at: its undo moves it back, with the tool's rename while the folder shows, and the panels take
--- their folders along.
-local function recordMove(at, from, to)
-  local function move(a, b)
-    if at == folder then
-      must(moveIn(a, b))
-    else
-      must(fs.move(at .. a, at .. b))
-    end
-    for _, state in pairs(panels) do
-      state:moved(a, b)
+-- Drops duplicates, empty paths, and paths nested inside another path in the same list.
+local function topItems(paths)
+  local have, out = {}, {}
+  for _, path in ipairs(paths or {}) do
+    if type(path) == "string" and path ~= "" and not have[path] then
+      have[path] = true
     end
   end
-  local fromDir, toDir = from:match("^(.*/)[^/]*$") or "", to:match("^(.*/)[^/]*$") or ""
-  local label = fromDir == toDir and ("Rename %s to %s"):format(from, to:match("[^/]*$"))
-    or ("Move %s into %s"):format(from, toDir == "" and "the top" or toDir:sub(1, -2))
+  for _, path in ipairs(paths or {}) do
+    if have[path] then
+      have[path] = false
+      local nested = false
+      local parent = path:match("^(.*)/[^/]*$")
+      while parent and parent ~= "" do
+        if have[parent] ~= nil then
+          nested = true
+          break
+        end
+        parent = parent:match("^(.*)/[^/]*$")
+      end
+      if not nested then
+        out[#out + 1] = path
+      end
+    end
+  end
+  return out
+end
+
+-- Records one or more renames/moves in the folder at: its undo moves them back in reverse order, with the tool's rename while the folder
+-- shows, and the panels take their folders and selections along.
+local function recordMoves(at, moves)
+  local function run(reverse)
+    local first, last, step = reverse and #moves or 1, reverse and 1 or #moves, reverse and -1 or 1
+    for i = first, last, step do
+      local a = reverse and moves[i].to or moves[i].from
+      local b = reverse and moves[i].from or moves[i].to
+      if at == folder then
+        must(moveIn(a, b))
+      else
+        must(fs.move(at .. a, at .. b))
+      end
+      for _, state in pairs(panels) do
+        state:moved(a, b)
+      end
+    end
+  end
+  local label
+  if #moves == 1 then
+    local from, to = moves[1].from, moves[1].to
+    local fromDir, toDir = from:match("^(.*/)[^/]*$") or "", to:match("^(.*/)[^/]*$") or ""
+    label = fromDir == toDir and ("Rename %s to %s"):format(from, to:match("[^/]*$"))
+      or ("Move %s into %s"):format(from, toDir == "" and "the top" or toDir:sub(1, -2))
+  else
+    local toDir = moves[1].to:match("^(.*/)[^/]*$") or ""
+    label = ("Move %d items into %s"):format(#moves, toDir == "" and "the top" or toDir:sub(1, -2))
+  end
   record(label, function()
-    move(to, from)
+    run(true)
   end, function()
-    move(from, to)
+    run(false)
   end)
 end
 
@@ -326,16 +373,20 @@ local function recordMade(label, made)
   end)
 end
 
--- Records a delete of a full path whose copy was kept: an undo copies it back, beside a file that took its name meanwhile under a free name,
--- and a redo keeps a new copy and sends it to the trash again.
-local function recordDelete(label, path, copy)
+-- Records a delete of one or more full paths whose copies were kept: an undo copies them back, under a free name when needed, and a redo
+-- keeps new copies and sends them to the trash again.
+local function recordDeleted(label, deleted)
   record(label, function()
-    path = freeFull(path)
-    must(fs.copy(copy, path))
+    for _, item in ipairs(deleted) do
+      item.path = freeFull(item.path)
+      must(fs.copy(item.copy, item.path))
+    end
   end, function()
-    must(fs.remove(copy))
-    must(fs.copy(path, copy))
-    must(fs.trash(path))
+    for _, item in ipairs(deleted) do
+      must(fs.remove(item.copy))
+      must(fs.copy(item.path, item.copy))
+      must(fs.trash(item.path))
+    end
   end)
 end
 
@@ -368,9 +419,18 @@ function Files:reveal(path)
 end
 
 -- Shows a folder in the grid, which ends with a slash or is empty for the top, and chooses it in the tree: the folders above it open, and
--- the tree scrolls to it after the next show.
-function Files:showFolder(dir)
-  self.dir, self.selected, self.treeChosen = dir, nil, nil
+-- the tree scrolls to it after the next show. Records the step in folder history unless fromHistory is true.
+function Files:showFolder(dir, fromHistory)
+  if not fromHistory and dir ~= self.dir then
+    self.history = self.history or { self.dir or "" }
+    self.historyAt = self.historyAt or #self.history
+    while #self.history > self.historyAt do
+      self.history[#self.history] = nil
+    end
+    self.history[#self.history + 1] = dir
+    self.historyAt = #self.history
+  end
+  self.dir, self.selected, self.chosen, self.anchor, self.treeChosen = dir, nil, {}, nil, nil
   self.open[""] = true
   local above = ""
   for part in dir:gmatch("([^/]+)/") do
@@ -382,7 +442,46 @@ function Files:showFolder(dir)
   self.revealingFolder = dir == "" and "" or dir:sub(1, -2)
 end
 
--- A rename or a move of a folder takes the grid's folder and the tree's open folders in it along.
+-- Steps backward (-1) or forward (1) through folder navigation history, skipping folders that no longer exist.
+function Files:stepHistory(delta)
+  local list = self.history or { self.dir }
+  local i = (self.historyAt or 1) + delta
+  while i >= 1 and i <= #list do
+    local dir = list[i]
+    if dir == "" or isFolder(dir:sub(1, -2)) then
+      self.historyAt = i
+      self:showFolder(dir, true)
+      self.panel:redraw()
+      return true
+    end
+    i += delta
+  end
+  return false
+end
+
+function Files:canBack()
+  local list = self.history or {}
+  for i = (self.historyAt or 1) - 1, 1, -1 do
+    local dir = list[i]
+    if dir == "" or isFolder(dir:sub(1, -2)) then
+      return true
+    end
+  end
+  return false
+end
+
+function Files:canForward()
+  local list = self.history or {}
+  for i = (self.historyAt or 1) + 1, #list do
+    local dir = list[i]
+    if dir == "" or isFolder(dir:sub(1, -2)) then
+      return true
+    end
+  end
+  return false
+end
+
+-- A rename or a move of a folder takes the grid's folder, selection, open folders, and history along.
 function Files:moved(from, to)
   local function along(path)
     if path == from then
@@ -401,11 +500,24 @@ function Files:moved(from, to)
   if self.selected then
     self.selected = along(self.selected)
   end
+  if self.anchor then
+    self.anchor = along(self.anchor)
+  end
+  local chosen = {}
+  for path in pairs(self.chosen or {}) do
+    chosen[along(path)] = true
+  end
+  self.chosen = chosen
   local open = {}
   for path in pairs(self.open) do
     open[along(path)] = true
   end
   self.open = open
+  for i, h in ipairs(self.history or {}) do
+    if h ~= "" then
+      self.history[i] = along(h:sub(1, -2)) .. "/"
+    end
+  end
 end
 
 -- Renames or moves a file or a folder of the folder, as Rename and a drag do, and records it (History).
@@ -424,45 +536,75 @@ function Files:rename(from, to)
   for _, state in pairs(panels) do
     state:moved(from, to)
   end
-  self.selected = to
-  recordMove(folder, from, to)
+  self.selected, self.chosen, self.anchor = to, { [to] = true }, to
+  recordMoves(folder, { { from = from, to = to } })
   ecs.event.emit("files.changed")
 end
 
--- Files dropped on a folder of the panel's, dir, which ends with a slash or is empty: a file of the folder moves there, with the
--- tool's rename when it has one, and a file from elsewhere is copied there, under a free name.
+-- Files dropped on a folder of the panel's, dir, which ends with a slash or is empty: files of the folder move there, with the
+-- tool's rename when it has one, and files from elsewhere are copied there, under free names.
 function Files:dropFiles(paths, dir)
   if type(paths) ~= "table" or folder == "" then
     return
   end
-  local changed, copied = false, {}
+  local root = ecs.path.full(folder)
+  local internal, external = {}, {}
   for _, path in ipairs(paths) do
     -- full paths, so a path that leaves the folder through .. is not taken for one in it (OpenECS DESIGN 16)
     path = ecs.path.full(tostring(path))
     local name = path:match("([^/]+)$")
-    local root = ecs.path.full(folder)
     if name and path:sub(1, #root) == root then
-      local from = path:sub(#root + 1)
-      local to = dir .. name
-      if to ~= from and dir:sub(1, #from + 1) ~= from .. "/" then
-        self:rename(from, to)
-        changed = true
-      end
+      internal[#internal + 1] = path:sub(#root + 1)
     elseif name then
-      local to = freePath(dir, name)
-      local ok, why = fs.copy(path, folder .. to)
-      self:say(ok, why)
-      if ok then
-        self.selected = to
-        copied[#copied + 1] = folder .. to
-      end
-      changed = true
+      external[#external + 1] = { path = path, name = name }
     end
+  end
+  local moved, copied, picked, anyChanged = {}, {}, {}, false
+  for _, from in ipairs(topItems(internal)) do
+    local name = from:match("([^/]+)$")
+    local to = dir .. name
+    if to ~= from and dir:sub(1, #from + 1) ~= from .. "/" then
+      if fs.info(folder .. to) then
+        self:say(false, to .. " is there already.")
+      else
+        local ok, why = moveIn(from, to)
+        self:say(ok, why)
+        if ok then
+          for _, state in pairs(panels) do
+            state:moved(from, to)
+          end
+          moved[#moved + 1] = { from = from, to = to }
+          picked[#picked + 1] = to
+          anyChanged = true
+        end
+      end
+    end
+  end
+  for _, item in ipairs(external) do
+    local to = freePath(dir, item.name)
+    local ok, why = fs.copy(item.path, folder .. to)
+    self:say(ok, why)
+    if ok then
+      copied[#copied + 1] = folder .. to
+      picked[#picked + 1] = to
+    end
+    anyChanged = true
+  end
+  if #moved > 0 then
+    recordMoves(folder, moved)
   end
   if #copied > 0 then
     recordMade(#copied == 1 and "Add " .. copied[1]:sub(#folder + 1) or ("Add %d files"):format(#copied), copied)
   end
-  if changed then
+  if #picked > 0 then
+    self.chosen = {}
+    for _, path in ipairs(picked) do
+      self.chosen[path] = true
+    end
+    self.selected = picked[#picked]
+    self.anchor = picked[1]
+  end
+  if anyChanged then
     if dir ~= "" then
       self.open[dir:sub(1, -2)] = true
     end
@@ -500,41 +642,69 @@ local function dropFolder(id)
   return id:match("^(.*/)[^/]*$") or ""
 end
 
--- Deletes a file or a folder of the folder after asking: it goes to the system's trash, and a copy is kept for an undo (History).
-function Files:delete(path)
-  if not path or path == "" then
+-- Deletes one or more files or folders after asking once: they go to the system's trash, and copies are kept for one atomic undo (History).
+function Files:delete(target)
+  local list = topItems(type(target) == "table" and target or { target })
+  if #list == 0 then
     return
   end
-  local note = handlers.deleteNote and handlers.deleteNote(path)
-  local answer = ecs.dialog.showMessage("Delete " .. path, "Delete " .. path .. "?" .. (note and note ~= "" and ("\n" .. note) or ""),
-    { "Delete", "Cancel" })
-  if answer ~= 1 then
-    return
-  end
-  local full = folder .. path
-  local copy = historyOf() and keepPath(path:match("[^/]*$")) or nil
-  local copied, notKept = false, nil
-  if copy then
-    copied, notKept = fs.copy(full, copy)
-  end
-  local ok, why = fs.trash(full)
-  self:say(ok, why)
-  if not ok then
-    if copy and copied then
-      fs.remove(copy)
+  local notes, seenNote = {}, {}
+  for _, path in ipairs(list) do
+    local note = handlers.deleteNote and handlers.deleteNote(path)
+    if note and note ~= "" and not seenNote[note] then
+      seenNote[note] = true
+      notes[#notes + 1] = note
     end
+  end
+  local title = #list == 1 and ("Delete " .. list[1]) or ("Delete %d items"):format(#list)
+  local question = #list == 1 and ("Delete " .. list[1] .. "?") or ("Delete %d items?"):format(#list)
+  local body = question .. (#notes > 0 and ("\n" .. table.concat(notes, "\n")) or "")
+  if ecs.dialog.showMessage(title, body, { "Delete", "Cancel" }) ~= 1 then
     return
   end
-  if copy and copied then
-    recordDelete("Delete " .. path, full, copy)
-  elseif copy then
+  local deleted, notKept, anyOk = {}, nil, false
+  for _, path in ipairs(list) do
+    local full = folder .. path
+    local copy = historyOf() and keepPath(path:match("[^/]*$")) or nil
+    local copied, copyErr = false, nil
+    if copy then
+      copied, copyErr = fs.copy(full, copy)
+      if not copied then
+        notKept = notKept or copyErr
+      end
+    end
+    local ok, why = fs.trash(full)
+    if ok then
+      anyOk = true
+      if copy and copied then
+        deleted[#deleted + 1] = { path = full, copy = copy }
+      end
+      if self.chosen then
+        self.chosen[path] = nil
+      end
+      if self.selected == path then
+        self.selected = nil
+      end
+      if self.anchor == path then
+        self.anchor = nil
+      end
+      if self.treeChosen == path then
+        self.treeChosen = nil
+      end
+    else
+      if copy and copied then
+        fs.remove(copy)
+      end
+      self:say(false, why)
+    end
+  end
+  if anyOk and not self.selected then
+    self.selected = self:selectedList()[1]
+  end
+  if #deleted == #list and #deleted > 0 then
+    recordDeleted(#list == 1 and ("Delete " .. list[1]) or ("Delete %d items"):format(#list), deleted)
+  elseif notKept then
     self:say(false, "It is in the trash, and no undo brings it back: " .. tostring(notKept))
-  end
-  if self.selected == path then
-    self.selected = nil
-  end
-  if self.treeChosen == path then
-    self.treeChosen = nil
   end
   ecs.event.emit("files.changed")
 end
@@ -602,12 +772,13 @@ menu = function(state, id, into)
   local entries = { { label = "New", entries = made } }
   if id then
     local isDir = isFolder(id)
+    local count = (state.gridKeys and state.chosen and state.chosen[id]) and #state:selectedList() or 1
     entries[#entries + 1] = { line = true }
-    entries[#entries + 1] = { label = "Open", enabled = isDir or opens(id), onClick = function() state:openEntry(id) end }
-    entries[#entries + 1] = { label = "Show in file manager", onClick = function() state:reveal(id) end }
+    entries[#entries + 1] = { label = "Open", enabled = count == 1 and (isDir or opens(id)), onClick = function() state:openEntry(id) end }
+    entries[#entries + 1] = { label = "Show in file manager", enabled = count == 1, onClick = function() state:reveal(id) end }
     -- Rename and Delete run the functions that their keys run, on what the right click chose, so the menu shows the keys (keys below)
-    entries[#entries + 1] = { label = "Rename", run = "files.rename" }
-    entries[#entries + 1] = { label = "Delete", run = "files.delete" }
+    entries[#entries + 1] = { label = "Rename", enabled = count == 1, run = "files.rename" }
+    entries[#entries + 1] = { label = count > 1 and ("Delete (%d)"):format(count) or "Delete", run = "files.delete" }
   end
   entries[#entries + 1] = { line = true }
   entries[#entries + 1] = { label = "Show trash", onClick = function()
@@ -642,12 +813,107 @@ function Files:activate(id, clicks)
   end
 end
 
--- chooses a tile, and shows a file with the tool's handler
+-- Returns the chosen paths in the grid in displayed tile order, then any off-view chosen path.
+function Files:selectedList()
+  local list, seen = {}, {}
+  for _, id in ipairs(self.tiles or {}) do
+    if self.chosen and self.chosen[id] then
+      list[#list + 1] = id
+      seen[id] = true
+    end
+  end
+  for id in pairs(self.chosen or {}) do
+    if not seen[id] then
+      list[#list + 1] = id
+    end
+  end
+  return list
+end
+
+-- Sends the current file selection to handlers.choose: the primary file first and all selected non-folder files second.
+function Files:notifyChoose()
+  if not handlers.choose then
+    return
+  end
+  local list = {}
+  for _, id in ipairs(self:selectedList()) do
+    if not isFolder(id) then
+      list[#list + 1] = id
+    end
+  end
+  if #list > 0 then
+    local primary = (self.selected and self.chosen and self.chosen[self.selected] and not isFolder(self.selected)) and self.selected or list[1]
+    handlers.choose(primary, list)
+  end
+end
+
+-- Chooses a single tile (or nil to clear), updates the range anchor, and notifies handlers.choose when a file is chosen.
 function Files:choose(id)
   self.selected = id
-  if handlers.choose and not isFolder(id) then
-    handlers.choose(id)
+  self.chosen = id and { [id] = true } or {}
+  self.anchor = id
+  if id then
+    self:notifyChoose()
   end
+end
+
+-- Toggles a tile in the multi-selection (Ctrl+Click).
+function Files:toggleChoose(id)
+  self.chosen = self.chosen or {}
+  if self.chosen[id] then
+    self.chosen[id] = nil
+    if self.selected == id then
+      self.selected = self:selectedList()[1]
+    end
+  else
+    self.chosen[id] = true
+    self.selected = id
+    self.anchor = self.anchor or id
+  end
+  self:notifyChoose()
+end
+
+-- Selects a contiguous range of tiles from self.anchor to id (Shift+Click), keeping self.anchor fixed.
+function Files:rangeChoose(id)
+  local tiles = self.tiles or {}
+  local anchor = self.anchor or self.selected or id
+  local a, b
+  for i, tile in ipairs(tiles) do
+    if tile == anchor then
+      a = i
+    end
+    if tile == id then
+      b = i
+    end
+  end
+  if a and b then
+    self.chosen = {}
+    for i = math.min(a, b), math.max(a, b) do
+      self.chosen[tiles[i]] = true
+    end
+    self.selected = id
+    self.anchor = anchor
+    self:notifyChoose()
+  else
+    self:choose(id)
+  end
+end
+
+-- Selects all tiles shown in the grid (Ctrl+A).
+function Files:selectAll()
+  local tiles = self.tiles or {}
+  if #tiles == 0 then
+    return
+  end
+  self.chosen = {}
+  for _, id in ipairs(tiles) do
+    self.chosen[id] = true
+  end
+  if not (self.selected and self.chosen[self.selected]) then
+    self.selected = tiles[1]
+  end
+  self.anchor = self.anchor or self.selected
+  self:notifyChoose()
 end
 
 local TILE = 84
@@ -698,9 +964,11 @@ function Files:tree()
     end,
     -- files dropped on a folder go into it, and beside the folders into the top
     onDragOver = function(id)
+      self.dropTarget = id and ("tree:" .. id) or "tree:"
       return id ~= nil and "into" or true
     end,
     onDrop = function(id, _, dataType, value)
+      self.dropTarget = nil
       self:drop(dataType, value, id and dirOf(id) or "")
     end,
     -- a right click on a folder chooses it, so its menu's Rename and Delete act on it
@@ -720,7 +988,11 @@ function Files:grid()
   -- a file dropped on a folder of the path moves there, so a file leaves the shown folder without the tree
   local crumbs = { ui.button(folder:match("([^/\\]+)[/\\]$") or "/", { id = "crumb:", tooltip = "Show this folder", onClick = function()
     self:showFolder("")
+  end, onDragOver = function()
+    self.dropTarget = "crumb:"
+    return true
   end, onDrop = function(dataType, value)
+    self.dropTarget = nil
     self:drop(dataType, value, "")
   end }) }
   local walked = ""
@@ -730,7 +1002,11 @@ function Files:grid()
     crumbs[#crumbs + 1] = ui.text("›", { style = STYLES.note })
     crumbs[#crumbs + 1] = ui.button(part, { id = "crumb:" .. at, tooltip = "Show this folder", onClick = function()
       self:showFolder(at)
+    end, onDragOver = function()
+      self.dropTarget = "crumb:" .. at
+      return true
     end, onDrop = function(dataType, value)
+      self.dropTarget = nil
       self:drop(dataType, value, at)
     end })
   end
@@ -762,27 +1038,44 @@ function Files:grid()
     end
     tiles[#tiles + 1] = ui.column({
       id = "tile:" .. id, width = TILE, padding = 4, gap = 4, align = "center", tooltip = id,
-      background = self.selected == id and "selected" or nil, hoverBackground = "hover",
+      background = (self.chosen and self.chosen[id]) and "selected" or nil, hoverBackground = "hover",
       onClick = function(clicks)
         self:activate(id, clicks)
       end,
       onMenu = function()
-        self:choose(id)
+        if not (self.chosen and self.chosen[id] and #self:selectedList() > 1) then
+          self:choose(id)
+        end
         menu(self, id, dropFolder(id))
       end,
-      onDrop = function(dataType, value)
-        self:drop(dataType, value, entry.children and id .. "/" or dir)
-      end,
+      onDragOver = entry.children and function()
+        self.dropTarget = "tile:" .. id
+        return true
+      end or nil,
+      onDrop = entry.children and function(dataType, value)
+        self.dropTarget = nil
+        self:drop(dataType, value, id .. "/")
+      end or nil,
     }, {
       picture,
       ui.text(entry.label, { size = 12, maxLines = 2 }),
     })
   end
+  local marquee = self.marquee and self.marquee.active and {
+    x = math.min(self.marquee.startX, self.marquee.x),
+    y = math.min(self.marquee.startY, self.marquee.y),
+    width = math.abs(self.marquee.x - self.marquee.startX),
+    height = math.abs(self.marquee.y - self.marquee.startY),
+  } or nil
   return ui.column({ id = "files", grow = 1, stretch = true, gap = 6, padding = 0 }, {
     ui.row({ gap = 4, align = "center", wrap = true }, crumbs),
-    ui.scroll({ id = "grid", grow = 1, onMenu = function()
+    ui.scroll({ id = "grid", grow = 1, marquee = marquee, onMenu = function()
       menu(self, nil, dir)
+    end, onDragOver = function()
+      self.dropTarget = "grid"
+      return true
     end, onDrop = function(dataType, value)
+      self.dropTarget = nil
       self:drop(dataType, value, dir)
     end }, {
       #tiles > 0 and ui.row({ gap = 4, wrap = true }, tiles)
@@ -830,6 +1123,12 @@ function Files:draw(surface)
       ui.search(self.search or "", { grow = 1, placeholder = "Search files", onChange = function(text)
         self.search = text ~= "" and text or nil
       end }),
+      ui.button("‹", { id = "back", disabled = not self:canBack(), tooltip = "Back (Alt+Left / MouseBack)", onClick = function()
+        self:stepHistory(-1)
+      end }),
+      ui.button("›", { id = "forward", disabled = not self:canForward(), tooltip = "Forward (Alt+Right / MouseForward)", onClick = function()
+        self:stepHistory(1)
+      end }),
     })
     -- the tree, the divider that a drag moves, and the grid, side by side
     local body = {}
@@ -857,16 +1156,29 @@ function Files:draw(surface)
 end
 
 function Files.create(panel, saved, version)
-  local state = setmetatable({ panel = panel, open = { [""] = true }, dir = "", tiles = {}, locked = false, treeShown = true,
-    treeWidth = TREE_WIDTH }, Files)
+  local state = setmetatable({ panel = panel, open = { [""] = true }, dir = "", tiles = {}, chosen = {}, locked = false, treeShown = true,
+    treeWidth = TREE_WIDTH, history = { "" }, historyAt = 1 }, Files)
   if version == STATE_VERSION and type(saved) == "table" then
     state.locked = saved.locked == true
     state.open = type(saved.open) == "table" and saved.open or state.open
     state.dir = type(saved.dir) == "string" and saved.dir or ""
     state.selected = type(saved.selected) == "string" and saved.selected or nil
+    if type(saved.chosen) == "table" then
+      for _, path in ipairs(saved.chosen) do
+        if type(path) == "string" then
+          state.chosen[path] = true
+        end
+      end
+    end
+    if state.selected then
+      state.chosen[state.selected] = true
+      state.anchor = state.selected
+    end
     state.treeShown = saved.treeShown ~= false
     state.treeWidth = tonumber(saved.treeWidth) or TREE_WIDTH
     state.treeChosen = type(saved.treeChosen) == "string" and saved.treeChosen or nil
+    state.history = { state.dir }
+    state.historyAt = 1
   end
   panels[panel] = state
   -- Ctrl+Z in the panel acts on the tool's history for the files, when it gives one, and else on the tool's default one (History)
@@ -896,6 +1208,17 @@ function Files:target()
     chosen = self.treeChosen or self.dir:sub(1, -2)
   end
   return chosen ~= "" and chosen or nil
+end
+
+-- All chosen paths in the grid (or the tree's chosen folder) for multi-item actions such as Delete.
+function Files:targets()
+  if self.gridKeys then
+    return self:selectedList()
+  elseif self.treeKeys then
+    local chosen = self.treeChosen or self.dir:sub(1, -2)
+    return (chosen and chosen ~= "") and { chosen } or {}
+  end
+  return {}
 end
 
 -- the grid's keys: Left and Right choose the tile before or after the chosen one, Up and Down the one in the row above or below, and
@@ -931,8 +1254,13 @@ end
 local GRID_KEYS = { Left = true, Right = true, Up = true, Down = true, Return = true }
 
 function Files:event(event)
-  if event.type == "pointerDown" then
-    self.pressed, self.pressX, self.pressY = nil, event.x, event.y
+  if event.type == "dragLeave" or event.type == "drop" then
+    if self.dropTarget ~= nil then
+      self.dropTarget = nil
+      self.panel:redraw()
+    end
+  elseif event.type == "pointerDown" then
+    self.pressed, self.collapseOnUp, self.marquee, self.pressX, self.pressY = nil, nil, nil, event.x, event.y
     -- a press in the grid gives it the keys, and one in the tree gives them to the tree, for Delete and F2 (target)
     self.gridKeys = self:within("grid", event)
     self.treeKeys = self.treeShown and self:within("tree", event)
@@ -940,13 +1268,47 @@ function Files:event(event)
     if event.button == 1 and self.treeShown and self:within("divider", event) then
       self.resizing = self.treeWidth
     end
-    -- in the grid, a press chooses the tile under it, which a drag takes
+    -- in the grid, a press chooses/toggles/ranges the tile under it, or starts a marquee rectangle on empty space
     if event.button == 1 and self.gridKeys then
+      local hit = nil
       for _, id in ipairs(self.tiles) do
         if self:within("tile:" .. id, event) then
-          self.pressed = id
-          self:choose(id)
-          self.panel:redraw()
+          hit = id
+          break
+        end
+      end
+      if hit then
+        if event.ctrl then
+          self.clicked = nil
+          self:toggleChoose(hit)
+          self.pressed = self.chosen[hit] and hit or nil
+        elseif event.shift then
+          self.clicked = nil
+          self:rangeChoose(hit)
+          self.pressed = hit
+        else
+          if self.chosen and self.chosen[hit] and #self:selectedList() > 1 then
+            self.collapseOnUp = hit
+          else
+            self:choose(hit)
+          end
+          self.pressed = hit
+        end
+        self.panel:redraw()
+      else
+        local gridRect = ui.rect(self.panel, "grid")
+        local scale = self.scale or 1
+        local lx, ly = event.x / scale, event.y / scale
+        if gridRect and lx < gridRect.x + gridRect.width - 12 then
+          local base = {}
+          for path in pairs(self.chosen or {}) do
+            base[path] = true
+          end
+          self.marquee = {
+            startX = lx, startY = ly, x = lx, y = ly, active = false,
+            mode = event.ctrl and "toggle" or event.shift and "add" or "replace",
+            base = base,
+          }
         end
       end
     end
@@ -956,14 +1318,71 @@ function Files:event(event)
     self.treeWidth = math.floor(math.max(NARROWEST, math.min(widest, self.resizing + (event.x - self.pressX) / (self.scale or 1))))
     self.panel:redraw()
     return
+  elseif event.type == "pointerMove" and self.marquee then
+    local scale = self.scale or 1
+    local m = self.marquee
+    m.x, m.y = event.x / scale, event.y / scale
+    if not m.active and math.abs(event.x - self.pressX) + math.abs(event.y - self.pressY) > 6 then
+      m.active = true
+    end
+    if m.active then
+      local left, right = math.min(m.startX, m.x), math.max(m.startX, m.x)
+      local top, bottom = math.min(m.startY, m.y), math.max(m.startY, m.y)
+      self.chosen = {}
+      local first = nil
+      for _, id in ipairs(self.tiles) do
+        local rect = ui.rect(self.panel, "tile:" .. id)
+        local hits = rect ~= nil and rect.x < right and rect.x + rect.width > left and rect.y < bottom and rect.y + rect.height > top
+        local on
+        if m.mode == "add" then
+          on = m.base[id] == true or hits
+        elseif m.mode == "toggle" then
+          on = (m.base[id] == true) ~= hits
+        else
+          on = hits
+        end
+        if on then
+          self.chosen[id] = true
+          first = first or id
+        end
+      end
+      if not (self.selected and self.chosen[self.selected]) then
+        self.selected = first
+      end
+      self.panel:redraw()
+      return
+    end
   elseif event.type == "pointerMove" and self.pressed then
-    -- a file is dragged out of the grid as a list of paths, as another application's files come
+    -- files are dragged out of the grid as a list of paths, as another application's files come
     if math.abs(event.x - self.pressX) + math.abs(event.y - self.pressY) > 8 then
-      self.panel:startDrag("file-list", { folder .. self.pressed })
-      self.pressed = nil
+      local paths = {}
+      local chosen = (self.chosen and self.chosen[self.pressed]) and self:selectedList() or { self.pressed }
+      for _, id in ipairs(chosen) do
+        paths[#paths + 1] = folder .. id
+      end
+      self.panel:startDrag("file-list", paths)
+      self.pressed, self.collapseOnUp = nil, nil
     end
   elseif event.type == "pointerUp" then
-    self.pressed, self.resizing = nil, nil
+    if self.marquee then
+      if not self.marquee.active and self.marquee.mode == "replace" then
+        self:choose(nil)
+      elseif self.marquee.active then
+        self.anchor = self.selected
+        self:notifyChoose()
+      end
+      self.marquee = nil
+      self.panel:redraw()
+    elseif self.collapseOnUp then
+      self:choose(self.collapseOnUp)
+      self.panel:redraw()
+    end
+    self.pressed, self.resizing, self.collapseOnUp = nil, nil, nil
+  elseif event.type == "keyDown" and self.gridKeys and event.ctrl and not (event.alt or event.shift or event.super)
+    and (event.key == "a" or event.key == "A") and not ui.focus(self.panel) then
+    self:selectAll()
+    self.panel:redraw()
+    return
   elseif event.type == "keyDown" and self.gridKeys and GRID_KEYS[event.key] and not (event.ctrl or event.alt or event.shift or event.super)
     and not ui.focus(self.panel) and self:gridKey(event.key) then
     self.panel:redraw()
@@ -972,11 +1391,12 @@ function Files:event(event)
   ui.event(self.panel, event)
 end
 
--- what a restored panel takes back, and the pictures and marks of the grid's tiles by their paths and the message it shows, which a test
--- reads
+-- what a restored panel takes back, and the pictures, marks, chosen files, navigation state and drop hover which a test reads
 function Files:saveState()
-  return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, treeShown = self.treeShown,
-    treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = self.icons, marks = self.marks, message = self.message }
+  return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, chosen = self:selectedList(),
+    treeShown = self.treeShown, treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = self.icons, marks = self.marks,
+    message = self.message, canBack = self:canBack(), canForward = self:canForward(), dropTarget = self.dropTarget,
+    marquee = self.marquee and self.marquee.active or nil }
 end
 
 function Files:destroy()
@@ -1010,6 +1430,8 @@ local function show(path)
     if not state.locked and panel.place.windowWidth > 0 and not (state.selected == path and state.dir == dir) then
       state:showFolder(dir)
       state.selected = path
+      state.chosen = { [path] = true }
+      state.anchor = path
       if state.search and not ui.matches(state.search, path:match("[^/]*$")) then
         state.search = nil
       end
@@ -1071,16 +1493,25 @@ ecs.service.register({
       state:ask({ kind = "rename", path = path, label = "Rename", text = path:match("[^/]*$") })
     end
   end },
-  delete = { sig = "void(handle<ecs.panel> panel)", doc = "Delete the chosen file or folder of a files panel, after asking: it goes to the system's trash\n@param panel The files panel, as its keys pass the focused panel", fn = function(panel)
+  delete = { sig = "void(handle<ecs.panel> panel)", doc = "Delete the chosen files or folders of a files panel, after asking: they go to the system's trash\n@param panel The files panel, as its keys pass the focused panel", fn = function(panel)
     local state = panels[panel]
-    local path = state and state:target()
-    if path then
-      state:delete(path)
+    local targets = state and state:targets() or {}
+    if #targets > 0 then
+      state:delete(targets)
       panel:redraw()
     end
   end },
-  selected = { sig = "string(handle<ecs.panel> panel)", doc = "The chosen file or folder in a files panel's grid\n@param panel The files panel\n@return Its path in the folder, or an empty text", fn = function(panel)
+  back = { sig = "void(handle<ecs.panel> panel)", doc = "Show the previous folder in a files panel's navigation history\n@param panel The files panel", fn = withPanel(function(state)
+    state:stepHistory(-1)
+  end) },
+  forward = { sig = "void(handle<ecs.panel> panel)", doc = "Show the next folder in a files panel's navigation history\n@param panel The files panel", fn = withPanel(function(state)
+    state:stepHistory(1)
+  end) },
+  selected = { sig = "string(handle<ecs.panel> panel)", doc = "The primary chosen file or folder in a files panel's grid\n@param panel The files panel\n@return Its path in the folder, or an empty text", fn = function(panel)
     return panels[panel] and panels[panel].selected or ""
+  end },
+  selectedAll = { sig = "value<string[]>(handle<ecs.panel> panel)", doc = "Every chosen file or folder in a files panel's grid\n@param panel The files panel\n@return Their paths in the folder, in displayed order", fn = function(panel)
+    return panels[panel] and panels[panel]:selectedList() or {}
   end },
 })
 
@@ -1088,3 +1519,7 @@ ecs.service.register({
 -- the keys takes them, as typing skips the bindings (OpenECS DESIGN 7.8)
 ecs.key.bind("files.tree", "Delete", "files.delete")
 ecs.key.bind("files.tree", "F2", "files.rename")
+ecs.key.bind("files.tree", "Alt+Left", "files.back")
+ecs.key.bind("files.tree", "Alt+Right", "files.forward")
+ecs.key.bind("files.tree", "MouseBack", "files.back")
+ecs.key.bind("files.tree", "MouseForward", "files.forward")
