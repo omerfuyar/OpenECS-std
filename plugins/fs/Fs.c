@@ -3083,7 +3083,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     char *trash = FsDefaultTrash();
     const ECSSettingDesc trashFolder = {
         .name = "trashFolder",
-        .type = ECSSettingType_Path,
+        .type = ECSSettingType_Folder,
         .description = "The folder where fs.trash moves what cannot go to the system's trash, as on a drive without one; empty: fs.trash fails there",
         .defaultString = trash != nullptr ? trash : "",
     };

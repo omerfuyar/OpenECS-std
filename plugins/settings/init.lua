@@ -17,7 +17,10 @@ local function readSettings()
   local settings = {}
 
   for _, settingName in ipairs(ecs.setting.list() or {}) do
-    settings[#settings + 1] = ecs.setting.explain(settingName)
+    local info = ecs.setting.explain(settingName)
+    if info and not info.hidden then
+      settings[#settings + 1] = info
+    end
   end
 
   table.sort(settings, function(a, b)
@@ -196,11 +199,12 @@ function Settings:control(setting)
     return ui.dropdown(selected, setting.choices, { id = id, grow = 1, onChange = function(choice) self:set(setting, setting.choices[choice]) end })
   elseif setting.type == "key" then
     return ui.key(setting.value, { id = id, grow = 1, onChange = function(key) self:set(setting, key) end })
-  elseif setting.type == "path" then
-    -- a path is typed, or chosen with the file dialog, which gives it as if it were typed
+  elseif setting.type == "path" or setting.type == "folder" then
+    -- a path is typed, or chosen with the file or folder dialog, which gives it as if it were typed
     return ui.path(setting.value, {
       id = id,
       grow = 1,
+      dialog = setting.type == "folder" and "openFolder" or "openFile",
       onSubmit = function(path)
         self:set(setting, path)
       end,
@@ -458,7 +462,8 @@ end
 -- opens the settings window at a setting: the search is cleared and the setting's section opened, so it shows, and the setting is chosen,
 -- scrolled to, and the list has the keys
 function services.show(name)
-  ecs.check(type(name) == "string" and ecs.setting.explain(name) ~= nil, ("settings.show needs the name of a declared setting, not '%s'."):format(tostring(name)))
+  local info = type(name) == "string" and ecs.setting.explain(name) or nil
+  ecs.check(info ~= nil and not info.hidden, ("settings.show needs the name of a declared setting, not '%s'."):format(tostring(name)))
   services.open()
   local panel = next(windows)
   local window = panel and windows[panel]
