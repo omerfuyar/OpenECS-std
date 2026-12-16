@@ -538,6 +538,7 @@ end
 ecs.panel.registerType({
   name = "log",
   title = "Console",
+  category = "Debug",
   create = Console.create,
   draw = Console.draw,
   event = Console.event,

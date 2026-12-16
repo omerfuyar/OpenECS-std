@@ -245,6 +245,7 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "list",
   title = "Launcher",
+  category = "Tool",
   stateVersion = STATE_VERSION,
   create = Launcher.create,
   destroy = Launcher.destroy,

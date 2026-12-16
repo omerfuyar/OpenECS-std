@@ -1407,6 +1407,7 @@ end
 ecs.panel.registerType({
   name = "tree",
   title = "Files",
+  category = "Project",
   stateVersion = STATE_VERSION,
   -- the kinds of file come and go with their plugins
   redrawOn = { "files.changed", "ecs.pluginsChanged" },

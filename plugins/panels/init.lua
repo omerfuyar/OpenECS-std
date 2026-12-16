@@ -182,6 +182,7 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "list",
   title = "Panels",
+  category = "Tool",
   -- the menu Panel opens the list as its key does, so a type chosen in it opens beside the panel that had the focus
   open = "panels.open",
   stateVersion = STATE_VERSION,
@@ -207,6 +208,7 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "spacer",
   title = "Spacer",
+  category = "Layout",
   create = Spacer.create,
   view = Spacer.view,
 }))

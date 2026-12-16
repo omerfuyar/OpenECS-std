@@ -240,6 +240,7 @@ end)
 ecs.panel.registerType(ui.panelType({
   name = "file",
   title = "Viewer",
+  category = "Project",
   stateVersion = STATE_VERSION,
   create = Viewer.create,
   view = Viewer.show,

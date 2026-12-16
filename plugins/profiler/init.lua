@@ -351,6 +351,7 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "view",
   title = "Profiler",
+  category = "Debug",
   stateVersion = STATE_VERSION,
   create = Profiler.create,
   destroy = Profiler.destroy,

@@ -298,6 +298,7 @@ end
 ecs.panel.registerType(ui.panelType({
   name = "list",
   title = "Plugins",
+  category = "Tool",
   stateVersion = STATE_VERSION,
   create = Plugins.create,
   destroy = Plugins.destroy,
