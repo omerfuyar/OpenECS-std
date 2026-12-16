@@ -3084,7 +3084,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     const ECSSettingDesc trashFolder = {
         .name = "trashFolder",
         .type = ECSSettingType_Folder,
-        .description = "The folder where fs.trash moves what cannot go to the system's trash, as on a drive without one; empty: fs.trash fails there",
+        .description = "Fallback folder when fs.trash cannot use the system trash; leave empty to fail instead",
         .defaultString = trash != nullptr ? trash : "",
     };
     SHUResult declared = ECSSetting_Declare(plugin, &trashFolder);

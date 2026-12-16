@@ -766,35 +766,35 @@ function Git:changesTab()
     local on = not unticked[change.path]
     ticked += on and 1 or 0
     rows[#rows + 1] = ui.row({ id = "change:" .. change.path, gap = 8, align = "center", padding = 2 }, {
-      ui.toggle(on, { id = "tick:" .. change.path, disabled = repo.merging, tooltip = "Whether the commit takes this file", onChange = function(value)
+      ui.toggle(on, { id = "tick:" .. change.path, disabled = repo.merging, tooltip = "Include this file in the commit", onChange = function(value)
         unticked[change.path] = not value or nil
       end }),
       ui.text({ letterText(change.letter) }, { width = 14 }),
       ui.text(change.path, { grow = 1, tooltip = change.path }),
-      ui.button("Discard", { id = "discard:" .. change.path, tooltip = "Take back this file's changes, after asking", onClick = function()
+      ui.button("Discard", { id = "discard:" .. change.path, tooltip = "Discard changes to this file", onClick = function()
         discard(change)
       end }),
     })
   end
   local children = {
     ui.row({ gap = 6, align = "center" }, {
-      ui.field(message, { id = "message", grow = 1, placeholder = "What changed", tooltip = "The commit's message", onChange = function(text)
+      ui.field(message, { id = "message", grow = 1, placeholder = "Commit message", tooltip = "Commit message", onChange = function(text)
         message = text
       end, onSubmit = function(text)
         message = text
       end }),
-      ui.button("Commit", { id = "commit", tooltip = "Commit the ticked files with the message", disabled = running ~= nil and busy ~= nil, onClick = commit }),
+      ui.button("Commit", { id = "commit", tooltip = "Commit checked files", disabled = running ~= nil and busy ~= nil, onClick = commit }),
     }),
   }
   if repo.merging then
-    children[#children + 1] = ui.notice("info", #(repo.conflicts or {}) > 0 and "A merge waits: resolve its conflicts, then Commit commits it."
+    children[#children + 1] = ui.notice("info", #(repo.conflicts or {}) > 0 and "Merge in progress: resolve conflicts, then commit."
       or "A merge waits for its commit: Commit commits what the pull brought, with the conflicts' resolutions.")
   end
   if #changes == 0 then
-    children[#children + 1] = ui.text("Nothing changed since the last commit.", { style = STYLES.note })
+    children[#children + 1] = ui.text("Working tree is clean.", { style = STYLES.note })
   else
     children[#children + 1] = ui.toggle(ticked == #changes, { id = "all", disabled = repo.merging, label = ("%d of %d files ticked"):format(ticked, #changes),
-      tooltip = "Tick every file, or none", onChange = function(on)
+      tooltip = "Check or uncheck all files", onChange = function(on)
         unticked = {}
         if not on then
           for _, change in ipairs(changes) do
@@ -802,7 +802,7 @@ function Git:changesTab()
           end
         end
       end })
-    children[#children + 1] = ui.list({ id = "changes", grow = 1, tooltip = "A double click opens the file", onOpen = function(item)
+    children[#children + 1] = ui.list({ id = "changes", grow = 1, tooltip = "Double-click to open file", onOpen = function(item)
       if changes[item] and changes[item].letter ~= "D" then
         open(changes[item].path)
       end
@@ -826,34 +826,34 @@ function Git:incomingTab()
   local remotes = repo.remotes or {}
   local children = {
     ui.row({ gap = 8, align = "center" }, {
-      ui.button("Fetch", { id = "fetch", disabled = #remotes == 0, tooltip = "Ask the remote what is new, without changing the files", onClick = fetch }),
+      ui.button("Fetch", { id = "fetch", disabled = #remotes == 0, tooltip = "Fetch changes from remote without modifying files", onClick = fetch }),
       ui.text(fetchedAt and ("Fetched at " .. fetchedAt) or "Not fetched yet", { style = STYLES.note }),
     }),
   }
   if #remotes == 0 then
-    children[#children + 1] = ui.notice("info", "The repository has no remote yet. Its URL, such as a GitHub repository's, lets Push and Pull share the commits.")
+    children[#children + 1] = ui.notice("info", "No remote configured. Add a remote URL to push and pull commits.")
     children[#children + 1] = ui.row({ gap = 6, align = "center" }, {
-      ui.field(self.url or "", { id = "url", grow = 1, placeholder = "The remote's URL", onChange = function(text)
+      ui.field(self.url or "", { id = "url", grow = 1, placeholder = "Remote URL", onChange = function(text)
         self.url = text
       end }),
-      ui.button("Add remote", { id = "setUrl", tooltip = "Name the URL as the remote origin", onClick = function()
+      ui.button("Add remote", { id = "setUrl", tooltip = "Add URL as remote origin", onClick = function()
         if setRemote(self.url or "") then
           self.url = ""
         end
       end }),
     })
   elseif not repo.upstream then
-    children[#children + 1] = ui.notice("info", ("%s has no remote branch yet: Push sends it to %s, and pulls come from there after."):format(
+    children[#children + 1] = ui.notice("info", ("%s has no upstream branch yet. Push will create %s."):format(
       repo.branch or "The branch", remotes[1]))
   end
   local behind, ahead = repo.behind or {}, repo.ahead or {}
   children[#children + 1] = ui.scroll({ id = "incoming", grow = 1 }, {
     ui.section(("To pull: %d"):format(#behind), { id = "behind", fold = false }, commitRows(behind, {
-      ui.button("Pull", { id = "pull", slot = "heading", disabled = not repo.upstream, tooltip = "Bring these commits into the branch", onClick = pull }),
+      ui.button("Pull", { id = "pull", slot = "heading", disabled = not repo.upstream, tooltip = "Pull remote commits", onClick = pull }),
       #behind == 0 and ui.text(repo.upstream and "Nothing to pull, as of the last fetch." or "Nothing to pull.", { style = STYLES.note }) or nil,
     })),
     ui.section(("To push: %d"):format(#ahead), { id = "ahead", fold = false }, commitRows(ahead, {
-      ui.button("Push", { id = "push", slot = "heading", disabled = #remotes == 0, tooltip = "Send these commits to the remote", onClick = push }),
+      ui.button("Push", { id = "push", slot = "heading", disabled = #remotes == 0, tooltip = "Push local commits", onClick = push }),
       #ahead == 0 and repo.upstream and ui.text("Nothing to push.", { style = STYLES.note }) or nil,
     })),
   })
@@ -874,7 +874,7 @@ function Git:historyTab()
     })
   end
   local children = {
-    ui.list({ id = "history", grow = 2, selected = selected, tooltip = "Choose a commit to list its files", onSelect = function(item)
+    ui.list({ id = "history", grow = 2, selected = selected, tooltip = "Select a commit to inspect its files", onSelect = function(item)
       self.chosen = history[item].hash
       readCommitFiles(self.chosen)
     end }, rows),
@@ -896,25 +896,25 @@ function Git:branchesTab()
     local current = name == repo.branch
     rows[#rows + 1] = ui.row({ id = "branch:" .. name, gap = 8, align = "center", padding = 2 }, {
       ui.text(current and { { text = "● ", color = "accent" }, { text = name, bold = true }, { text = "   current", color = "textDim" } } or { "   ", name }, { grow = 1 }),
-      ui.button("Switch", { id = "switch:" .. name, disabled = current, tooltip = "Switch to this branch, after asking about work that is not committed or saved", onClick = function()
+      ui.button("Switch", { id = "switch:" .. name, disabled = current, tooltip = "Switch to this branch", onClick = function()
         switch(name)
       end }),
     })
   end
   return {
     ui.row({ gap = 6, align = "center" }, {
-      ui.field(self.branchName or "", { id = "branchName", grow = 1, placeholder = "A new branch's name", onChange = function(text)
+      ui.field(self.branchName or "", { id = "branchName", grow = 1, placeholder = "New branch name", onChange = function(text)
         self.branchName = text
       end }),
-      ui.button("New branch", { id = "newBranch", tooltip = "Make a branch from this one, and switch to it with the changes", onClick = function()
+      ui.button("New branch", { id = "newBranch", tooltip = "Create a new branch from here and switch to it", onClick = function()
         if newBranch(self.branchName or "") then
           self.branchName = ""
         end
       end }),
     }),
-    #rows > 0 and ui.list({ id = "branches", grow = 1, tooltip = "A double click switches to the branch", onOpen = function(item)
+    #rows > 0 and ui.list({ id = "branches", grow = 1, tooltip = "Double-click to switch branch", onOpen = function(item)
       switch((repo.branches or {})[item])
-    end }, rows) or ui.text("No branches yet: the first commit makes one.", { style = STYLES.note }),
+    end }, rows) or ui.text("No branches yet until the first commit.", { style = STYLES.note }),
   }
 end
 
@@ -922,8 +922,8 @@ end
 function Git:conflicts()
   local rows = {
     ui.button("Abort", { id = "abort", slot = "heading", disabled = not (repo.merging or repo.switching),
-      tooltip = "Go back to before the pull or the switch", onClick = abort }),
-    ui.text("Keep mine keeps your side of a file, Take theirs the other side. Or open the file, mend it, and mark it resolved.",
+      tooltip = "Abort the current merge or switch", onClick = abort }),
+    ui.text("Choose Keep mine or Take theirs, or edit the file and click Mark resolved.",
       { style = STYLES.note, wrap = true }),
   }
   for _, conflict in ipairs(repo.conflicts) do
@@ -938,7 +938,7 @@ function Git:conflicts()
       ui.button("Open", { id = "open:" .. conflict.path, onClick = function()
         open(conflict.path)
       end }),
-      ui.button("Mark resolved", { id = "resolved:" .. conflict.path, tooltip = "The file holds what it should now", onClick = function()
+      ui.button("Mark resolved", { id = "resolved:" .. conflict.path, tooltip = "Mark conflict as resolved", onClick = function()
         resolve(conflict, nil)
       end }),
     })
@@ -952,7 +952,7 @@ function Git:missing()
     local where = isWindows and "Install Git for Windows, from gitforwindows.org, then look again."
       or "Install git with the system's package manager, or from git-scm.com, then look again."
     return {
-      ui.notice("error", "The git program was not found, and the panel needs it. " .. where),
+      ui.notice("error", "Git executable not found. " .. where),
       ui.button("Look again", { id = "retry", onClick = refresh }),
     }
   end
@@ -960,13 +960,13 @@ function Git:missing()
     return { ui.text("Reading the repository…", { style = STYLES.note }) }
   end
   return {
-    ui.notice("info", "This folder is not in a repository. A repository keeps every commit of its files, and shares them through a remote."),
-    ui.property("Remote's URL", { tooltip = "Optional: where Push and Pull share the commits, such as a GitHub repository's URL" }, {
+    ui.notice("info", "This folder is not a Git repository."),
+    ui.property("Remote's URL", { tooltip = "Optional remote repository URL for push and pull" }, {
       ui.field(self.url or "", { id = "url", placeholder = "Optional", onChange = function(text)
         self.url = text
       end }),
     }),
-    ui.button("Make a repository", { id = "make", tooltip = "Run git init in the folder", onClick = function()
+    ui.button("Make a repository", { id = "make", tooltip = "Initialize a Git repository here", onClick = function()
       makeRepository(self.url or "")
       self.url = ""
     end }),
@@ -976,7 +976,7 @@ end
 function Git:view()
   local children = {}
   if folder == "" then
-    children[1] = ui.text("No folder is open.", { style = STYLES.note })
+    children[1] = ui.text("No folder open.", { style = STYLES.note })
   elseif not repo.found then
     children = self:missing()
   else
@@ -986,9 +986,9 @@ function Git:view()
     }
     if busy then
       top[#top + 1] = ui.text(busy .. "…", { color = "accent" })
-      top[#top + 1] = ui.button("Cancel", { id = "cancel", tooltip = "Stop the command", onClick = cancel })
+      top[#top + 1] = ui.button("Cancel", { id = "cancel", tooltip = "Cancel running Git command", onClick = cancel })
     end
-    top[#top + 1] = ui.button("Refresh", { id = "refresh", tooltip = "Read the repository again", onClick = refresh })
+    top[#top + 1] = ui.button("Refresh", { id = "refresh", tooltip = "Refresh repository status", onClick = refresh })
     children[1] = ui.row({ gap = 8, align = "center" }, top)
     if #repo.conflicts > 0 then
       children[#children + 1] = self:conflicts()

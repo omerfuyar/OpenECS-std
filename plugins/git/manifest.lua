@@ -4,6 +4,6 @@ return {
   version = "0.1.0",
   api = 9,
   type = "lua",
-  description = "A folder's version control with the git program: its changes, commits, pulls and pushes, history and branches, and the files panel's marks",
+  description = "Git panel for commits, push/pull, branches, history, and conflicts",
   depends = { ui = "0.1", fs = "0.1", process = "0.1", files = "0.1" },
 }

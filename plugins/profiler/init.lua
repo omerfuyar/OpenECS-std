@@ -130,7 +130,7 @@ local function graph(profile)
       height = 90,
       colors = colors,
       lines = { { value = FRAME_BUDGET } },
-      tooltip = "Each pass of the main loop without its wait, the oldest on the left",
+      tooltip = "Frame times (oldest on the left)",
     }),
     ui.text(legend, { style = STYLES.note, wrap = true }),
   })
@@ -257,7 +257,7 @@ function Profiler:view()
     ui.toggle(measuring, {
       id = "measure",
       label = "Measure",
-      tooltip = "Turns the setting ecs.profile on or off; measuring costs a little time",
+      tooltip = "Toggle profiling (ecs.profile); adds small overhead",
       onChange = function(on)
         local ok, message = ecs.setting.set("ecs.profile", on)
 
@@ -269,14 +269,14 @@ function Profiler:view()
     ui.toggle(self.paused, {
       id = "pause",
       label = "Pause",
-      tooltip = "Keeps the numbers that show, to read or copy them",
+      tooltip = "Pause updating profiler numbers",
       onChange = function(on)
         self.paused = on
       end,
     }),
     ui.button("Copy report", {
       id = "copy",
-      tooltip = "Copies the whole profile as text",
+      tooltip = "Copy full profile report as text",
       onClick = function()
         if self.profile then
           ecs.clipboard.setText(report(self.profile))

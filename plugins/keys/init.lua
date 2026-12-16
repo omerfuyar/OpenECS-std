@@ -209,7 +209,7 @@ function Keys:bindingRow(binding)
   if binding.clash then
     buttons[#buttons + 1] = ui.button("Use this one", {
       id = "use:" .. id,
-      tooltip = "Bind the key to this function in your settings, so it runs",
+      tooltip = "Bind the key to this action",
       onClick = function()
         setKey(binding.scope, binding.key, func)
         self:refresh()
@@ -218,7 +218,7 @@ function Keys:bindingRow(binding)
   elseif func ~= false then
     buttons[#buttons + 1] = ui.button("Remove", {
       id = "remove:" .. id,
-      tooltip = "Take the key away from the function",
+      tooltip = "Remove this key binding",
       onClick = function()
         unbind(binding)
         self:refresh()
@@ -229,7 +229,7 @@ function Keys:bindingRow(binding)
   if changed then
     buttons[#buttons + 1] = ui.button("Reset", {
       id = "reset:" .. id,
-      tooltip = "Back to the key of the preset or the defaults",
+      tooltip = "Reset to default key",
       onClick = function()
         setKey(binding.scope, binding.key, nil)
         self:refresh()
@@ -246,7 +246,7 @@ function Keys:bindingRow(binding)
       func ~= false and ui.key(binding.key, {
         id = "key:" .. id,
         grow = 1,
-        tooltip = "Click, then press the new key",
+        tooltip = "Click, then press a new key",
         onChange = function(key)
           self:rebind(binding, key)
         end,
@@ -326,7 +326,7 @@ function Keys:addRow()
         id = "new:key",
         width = 0,
         grow = 1,
-        tooltip = chosen and "Click, then press the key for " .. chosen or "Choose a function first",
+        tooltip = chosen and "Click, then press a key for " .. chosen or "Select an action first",
         onChange = function(key)
           if chosen then
             setKey(scopes[self.newScope or 1], key, chosen)
@@ -357,7 +357,7 @@ function Keys:view()
   end
 
   if #sections == 0 then
-    sections[1] = ui.text(self.query ~= "" and "No key matches the search." or "The tool binds no keys.", { style = STYLES.note })
+    sections[1] = ui.text(self.query ~= "" and "No matching key bindings." or "No key bindings registered.", { style = STYLES.note })
   end
 
   return ui.column({ style = STYLES.view }, {

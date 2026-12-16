@@ -13,12 +13,12 @@ local STATE_VERSION = 5
 
 -- OpenECS's folders and its log, as ecs.path.known names them, in the order the section shows them (DESIGN 16)
 local FOLDERS = {
-  { folder = "openecs", title = "OpenECS's folder", tooltip = "Everything of yours: settings, presets, plugins, the log and the tools' folders" },
-  { folder = "tool", title = "This tool's folder", tooltip = "This tool's settings, its last session and its data" },
-  { folder = "presets", title = "Your presets", tooltip = "The presets that you add, which the launcher lists" },
-  { folder = "plugins", title = "Your plugins", tooltip = "The plugins that you add, which every tool finds" },
-  { folder = "log", title = "The log", tooltip = "What OpenECS reported since it started" },
-  { folder = "install", title = "OpenECS's program", tooltip = "The program, with the plugins and presets that it ships" },
+  { folder = "openecs", title = "OpenECS's folder", tooltip = "OpenECS data folder (settings, presets, plugins, logs, and tools)" },
+  { folder = "tool", title = "This tool's folder", tooltip = "This tool's settings, session, and data folder" },
+  { folder = "presets", title = "Your presets", tooltip = "Custom presets folder" },
+  { folder = "plugins", title = "Your plugins", tooltip = "Shared custom plugins folder" },
+  { folder = "log", title = "The log", tooltip = "Log file from this session" },
+  { folder = "install", title = "OpenECS's program", tooltip = "OpenECS installation folder" },
 }
 
 local lists = {} -- every open list's state, by its panel handle

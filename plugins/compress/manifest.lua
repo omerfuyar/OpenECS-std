@@ -3,6 +3,6 @@ return {
   name = "compress",
   version = "0.1.0",
   api = 9,
-  description = "Packs and unpacks data with gzip, zlib, deflate and zstd, reads and writes zip archives, and makes and reads tar archives; a standard plugin",
+  description = "Compression (gzip, zlib, deflate, zstd) and zip/tar archives",
   type = "native",
 }

@@ -3,7 +3,7 @@ return {
   name = "gltf",
   version = "0.1.0",
   api = 9,
-  description = "Reads glTF 2.0 models and gives their parts and vertex data; a standard plugin",
+  description = "glTF 2.0 model loader",
   depends = { fs = "0.1" },
   type = "native",
 }

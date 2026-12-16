@@ -11,13 +11,13 @@ local STYLES = ui.styles()
 ecs.setting.declare({
   name = "mergeTime",
   type = "number",
-  description = "Seconds within which a change with the same merge key joins the change before it, so one undo takes back a whole drag",
+  description = "Time window in seconds to merge consecutive edits (eg. a drag) into one undo step",
   default = 1,
 })
 ecs.setting.declare({
   name = "limit",
   type = "integer",
-  description = "How many records a history keeps at most; a change past it drops the oldest",
+  description = "Maximum undo entries kept per history (oldest entries are dropped first)",
   default = 1000,
 })
 
@@ -352,7 +352,7 @@ function List:view()
 
   if not kept then
     return ui.column({ style = STYLES.view }, {
-      ui.text("No history yet. A panel that keeps one shows its changes here once it has the focus.", { style = STYLES.note, wrap = true }),
+      ui.text("No undo history yet. Changes from the focused panel appear here.", { style = STYLES.note, wrap = true }),
     })
   end
 
@@ -389,14 +389,14 @@ function List:view()
   return ui.column({ style = STYLES.view, gap = 6 }, {
     ui.dropdown(selected, names, {
       id = "history",
-      tooltip = "The history that shows; it follows the focused panel's until one is chosen here",
+      tooltip = "History to inspect (follows focused panel by default)",
       onChange = function(index)
         self.chosen = names[index]
       end,
     }),
     ui.list({
       id = "records", grow = 1, selected = count + 1 - kept.position, count = count + 1, first = first,
-      tooltip = "A click undoes or redoes until that record is the last one done",
+      tooltip = "Click to jump to this state",
       onSelect = function(item)
         services.goTo(kept.handle, count + 1 - item)
       end,
