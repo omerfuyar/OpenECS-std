@@ -1,0 +1,586 @@
+-- ui's typing in fields, Tab, and the keys of lists, scrolls and controls (DESIGN 5).
+
+local shared = require("parts.shared")
+
+local ecs, size, TAKES_TYPING, fontSize, fontOf = shared.ecs, shared.size, shared.TAKES_TYPING, shared.fontSize, shared.fontOf
+local measureText, board, inside, lineHeight, clamp = shared.measureText, shared.board, shared.inside, shared.lineHeight, shared.clamp
+local isEnter, nextCharacter, previousCharacter = shared.isEnter, shared.nextCharacter, shared.previousCharacter
+local wordStartBefore, wordEndAfter, snapNumber = shared.wordStartBefore, shared.wordEndAfter, shared.snapNumber
+local formatNumber, readNumber, CONTAINERS, paddingOf = shared.formatNumber, shared.readNumber, shared.CONTAINERS, shared.paddingOf
+local listKept, itemSpan, overflows, selection = shared.listKept, shared.itemSpan, shared.overflows, shared.selection
+local choiceRects, sliderValue, fieldText, linkSpans = shared.choiceRects, shared.sliderValue, shared.fieldText, shared.linkSpans
+local interactive, linkAt, scrollable, isListItem = shared.interactive, shared.linkAt, shared.scrollable, shared.isListItem
+local isList, findById, findAround, call, stopEditing = shared.isList, shared.findById, shared.findAround, shared.call, shared.stopEditing
+local leaveField, combination, MODIFIER_KEYS = shared.leaveField, shared.combination, shared.MODIFIER_KEYS
+local openDropdown, openColorPicker = shared.openDropdown, shared.openColorPicker
+
+-- starts editing a field or key element, as a click on it does
+local function startEditing(panel, state, node)
+  if state.editing ~= node.id then
+    leaveField(panel, state)
+    state.editing, state.typed, state.cursorPosition = node.id, node.text, #node.text + 1
+    panel:setTextInput(node.type == "field")
+  end
+end
+
+-- does what a click on an element does; x and y are where, for a selector and a text's links, and nil for a key, and clicks is the press's
+-- place in a row of quick presses, which a clickable element's onClick gets: 2 for a double click, and 1 for a key
+local function activate(panel, state, node, x, y, clicks)
+  x, y = board.into(node, x, y)
+
+  if node.type == "text" then
+    -- a key gives the link that Tab stopped at
+    local span = not x and linkSpans(node)[state.keyLink or 1]
+    local link = span and span.link or linkAt(node, x, y)
+
+    if link then
+      call(node.onLink, link)
+    end
+  elseif node.type == "button" or CONTAINERS[node.type] then
+    call(node.onClick, clicks or 1)
+  elseif node.type == "toggle" then
+    call(node.onChange, not node.on)
+  elseif node.type == "selector" then
+    for i, rect in ipairs(choiceRects(node)) do
+      if x >= rect.x and x < rect.x + rect.width and node.choices[i] ~= node.value then
+        call(node.onChange, node.choices[i])
+      end
+    end
+  elseif node.type == "dropdown" then
+    openDropdown(panel, state, node)
+  elseif node.type == "color" then
+    openColorPicker(panel, state, node)
+  elseif TAKES_TYPING[node.type] then
+    startEditing(panel, state, node)
+  end
+end
+
+-- puts text in place of the selection, or at the cursor
+local function replace(state, text)
+  local first, last = selection(state)
+  first, last = first or state.cursorPosition, last or state.cursorPosition
+  state.typed = state.typed:sub(1, first - 1) .. text .. state.typed:sub(last)
+  state.cursorPosition, state.anchor = first + #text, nil
+end
+
+-- the byte position in a field's text nearest to a position across it, in layout units
+local function positionAt(node, text, textX, x)
+  local font, textSize = fontOf(node), node.size or fontSize()
+  local at, left = 1, textX
+
+  while at <= #text do
+    local after = nextCharacter(text, at)
+    local right = textX + measureText(font, inside.shown(node, text:sub(1, after - 1)), textSize)
+
+    if x < (left + right) / 2 then
+      return at
+    end
+
+    at, left = after, right
+  end
+
+  return at
+end
+
+-- where an edited field's text starts, or a field's that is not edited
+local function textStart(node, state)
+  if state.editing == node.id then
+    return (fieldText(node, state))
+  end
+
+  return node.layout.x + size.paddingX
+end
+
+-- a key element that is edited takes the next key press as its combination; Escape keeps the one it had
+local function captureKey(panel, state, node, event)
+  if event.type ~= "keyDown" or MODIFIER_KEYS[event.key] then
+    return event.type == "keyUp" or event.type == "text"
+  end
+
+  if event.key ~= "Escape" and combination(event) ~= node.text then
+    call(node.onChange, combination(event))
+  end
+
+  stopEditing(panel, state)
+  return true
+end
+
+-- Up and Down change an edited number field's number by its step, or by 1, from what is typed, or from its value if that is not a number, and give it at once
+local function stepNumber(node, state, up)
+  local number = snapNumber(node, (readNumber(state.typed) or node.value) + (up and 1 or -1) * ((node.step and node.step > 0) and node.step or 1))
+  state.typed = formatNumber(number)
+  state.cursorPosition, state.anchor = #state.typed + 1, nil
+  node.onChange(state.typed)
+  node.onSubmit(state.typed)
+end
+
+-- the cursor's place after a move key in an edited field: Home and End go to the ends, Ctrl moves by words, and the arrows by characters
+local function movedCursor(text, at, key, ctrl)
+  if key == "Home" then
+    return 1
+  elseif key == "End" then
+    return #text + 1
+  elseif ctrl and key == "Right" then
+    return wordEndAfter(text, at)
+  elseif ctrl then
+    return wordStartBefore(text, at)
+  elseif key == "Left" then
+    return at > 1 and previousCharacter(text, at) or 1
+  end
+
+  return at <= #text and nextCharacter(text, at) or at
+end
+
+local MOVE_KEYS = { Left = true, Right = true, Home = true, End = true }
+
+-- handles a key or text event while a field is edited
+local moveSelection -- chooses another item of a list; defined with the list's keys
+local revealItem -- scrolls a list so that an item shows; defined with scrollIntoView
+
+local function editField(panel, state, node, event)
+  -- the cursor is a byte position before which text goes; a character may take several bytes
+  -- the selection lies between the anchor and the cursor, and what is typed replaces it
+  local typed, at = state.typed, state.cursorPosition
+  local first, last = selection(state)
+  local key = event.type == "keyDown" and event.key or nil
+  local edited = false
+
+  if event.type == "text" then
+    replace(state, event.text)
+    edited = true
+  elseif (key == "Backspace" or key == "Delete") and first then
+    replace(state, "")
+    edited = true
+  elseif key == "Backspace" and at > 1 then
+    local previous = event.ctrl and wordStartBefore(typed, at) or previousCharacter(typed, at)
+    state.typed, state.cursorPosition = typed:sub(1, previous - 1) .. typed:sub(at), previous
+    edited = true
+  elseif key == "Delete" and at <= #typed then
+    state.typed = typed:sub(1, at - 1) .. typed:sub(event.ctrl and wordEndAfter(typed, at) or nextCharacter(typed, at))
+    edited = true
+  elseif (key == "Left" or key == "Right") and first and not event.shift and not event.ctrl then
+    -- an arrow ends a selection at its side
+    state.cursorPosition, state.anchor = key == "Left" and first or last, nil
+  elseif MOVE_KEYS[key] then
+    -- Shift keeps the anchor, so the move selects
+    state.anchor = event.shift and (state.anchor or at) or nil
+    state.cursorPosition = movedCursor(typed, at, key, event.ctrl)
+  elseif key == "A" and event.ctrl then
+    state.anchor, state.cursorPosition = 1, #typed + 1
+  elseif (key == "C" or key == "X") and event.ctrl and node.secret then
+    -- a secret is not copied, nor cut, so it reaches no clipboard
+  elseif (key == "C" or key == "X") and event.ctrl and first then
+    ecs.clipboard.setText(typed:sub(first, last - 1))
+
+    if key == "X" then
+      replace(state, "")
+      edited = true
+    end
+  elseif key == "V" and event.ctrl then
+    -- a field holds one line, so the lines of the pasted text are joined by spaces
+    local pasted = (ecs.clipboard.getText() or ""):gsub("\r?\n", " ")
+
+    if pasted ~= "" then
+      replace(state, pasted)
+      edited = true
+    end
+  elseif key and isEnter(event) then
+    -- onSubmit gives false to keep typing, such as for a text it cannot read
+    if not (node.onSubmit and node.onSubmit(state.typed) == false) then
+      stopEditing(panel, state)
+    end
+  elseif node.isSearch and node.results and (key == "Up" or key == "Down") then
+    local results = findById(state.root, node.results)
+
+    if results then
+      -- the search keeps the keys, and walks its results' list and the lists after it, from the one whose item is chosen
+      moveSelection(state, results, key == "Up" and -1 or 1, true)
+    end
+  elseif key == "Escape" and node.isSearch and state.typed ~= "" then
+    state.typed, state.cursorPosition, state.anchor = "", 1, nil
+    edited = true
+  elseif key == "Escape" then
+    stopEditing(panel, state)
+  elseif node.isNumber and (key == "Up" or key == "Down") then
+    stepNumber(node, state, key == "Up")
+  elseif event.type ~= "keyUp" and event.type ~= "keyDown" then
+    return false
+  end
+
+  if edited then
+    call(node.onChange, state.typed)
+  end
+
+  panel:redraw()
+  return true
+end
+
+-- handles a key or text event while a field or key element is edited
+local function handleTyping(panel, state, event)
+  local node = state.root and findById(state.root, state.editing)
+
+  if not node then
+    stopEditing(panel, state)
+    return false
+  end
+
+  if node.type == "key" then
+    return captureKey(panel, state, node, event)
+  end
+
+  return editField(panel, state, node, event)
+end
+
+-- the elements that Tab goes through, in the order of the tree: the interactive ones, each list once, in place of its items and what is in
+-- them, which Left and Right reach, and each scroll element with more than it shows, which the keys scroll
+local function tabOrder(node, list)
+  -- Tab goes through the elements of a board's chosen blocks only
+  if node.type == "block" and not board.chosen(node) then
+    return list
+  end
+
+  -- a pin is dragged, and takes no keys
+  if isList(node) or scrollable(node) or node.type == "board" or (interactive(node) and node.type ~= "pin" and not isListItem(node)) then
+    list[#list + 1] = node
+  end
+
+  if isListItem(node) then
+    return list
+  end
+
+  for _, child in ipairs(node.children or {}) do
+    tabOrder(child, list)
+  end
+
+  return list
+end
+
+-- scrolls a scroll element so that an element in it shows whole, or its top when it is taller than the scroll element
+local function scrollIntoView(state, scroll, node)
+  local top = node.layout.y - scroll.layout.y + scroll.layout.offset
+  local offset = state.scroll[scroll.id] or 0
+  state.scroll[scroll.id] = math.min(math.max(offset, top + node.layout.height - scroll.layout.height), top)
+end
+
+-- scrolls a list so that an item shows: one that is built as it is, and another by the heights the list keeps, and again at the next show,
+-- where the item is built
+function revealItem(state, list, index)
+  if list.items[index] then
+    scrollIntoView(state, list, list.items[index])
+
+    -- a list in a section shows all its items, and the scroll element around it scrolls them into view
+    local around = list.layout and not overflows(list) and findAround(state.root, list.id, function(node)
+      return node.type == "scroll" and node ~= list
+    end, nil)
+
+    if around then
+      scrollIntoView(state, around, list.items[index])
+    end
+
+    return
+  end
+
+  local kept = listKept(state, list.id)
+  local top, height = itemSpan(kept, index, paddingOf(list))
+  local offset = state.scroll[list.id] or 0
+  state.scroll[list.id] = math.min(math.max(offset, top + height - kept.view), top)
+  state.revealed[list.id] = index
+end
+
+-- gives the keys to the next interactive element, or to the one before; a field or key element takes typing then
+local function moveKeyTarget(panel, state, back)
+  local list = tabOrder(state.root, {})
+
+  if #list == 0 then
+    return false
+  end
+
+  local index = 0
+
+  for i, node in ipairs(list) do
+    index = node.id == state.keyTarget and i or index
+  end
+
+  if back then
+    index = index <= 1 and #list or index - 1
+  else
+    index = index % #list + 1
+  end
+
+  -- Tab leaves an edited field as Return does: what was typed goes to onSubmit, which gives false to keep typing; a search, whose
+  -- Return goes to a result, and a text that did not change submit nothing
+  local edited = state.editing and findById(state.root, state.editing)
+
+  if edited and edited.type == "field" and not edited.isSearch and edited.onSubmit and state.typed ~= edited.text then
+    if edited.onSubmit(state.typed) == false then
+      return true
+    end
+  end
+
+  local node = list[index]
+  stopEditing(panel, state)
+  state.keyTarget, state.showRing = node.id, true
+  state.keyLink, state.keyColumn = 1, 0
+
+  if TAKES_TYPING[node.type] then
+    startEditing(panel, state, node)
+  end
+
+  local scroll = findAround(state.root, node.id, function(candidate)
+    return candidate.type == "scroll"
+  end, nil)
+
+  if scroll then
+    scrollIntoView(state, scroll, node)
+  end
+
+  panel:redraw()
+  return true
+end
+
+-- the next choice of a selector, one way along it
+local function nudgeSelector(node, forward)
+  local index = 0
+
+  for i, choice in ipairs(node.choices) do
+    index = choice == node.value and i or index
+  end
+
+  local choice = node.choices[clamp(index + (forward and 1 or -1), 1, #node.choices)]
+
+  if choice ~= nil and choice ~= node.value then
+    call(node.onChange, choice)
+  end
+end
+
+-- the next value of a slider, one way along it: a step, or a twentieth of its span
+local function nudgeSlider(node, forward)
+  local amount = (node.step and node.step > 0) and node.step or (node.max - node.min) / 20
+  local value = clamp(node.value + (forward and amount or -amount), node.min, node.max)
+
+  if value ~= node.value then
+    call(node.onChange, value, false)
+    call(node.onSubmit, value)
+  end
+end
+
+-- chooses the item of a list a number of items away from the chosen one, and scrolls it into view; a search that keeps the keys gives
+-- searching, and starts from the list of the panel whose item is chosen, its results' list or one after it
+function moveSelection(state, list, step, searching)
+  local lists, at = {}, nil
+
+  local function collect(node)
+    if isList(node) then
+      lists[#lists + 1] = node
+      return
+    end
+
+    for _, child in ipairs(node.children or {}) do
+      collect(child)
+    end
+  end
+
+  collect(state.root)
+
+  for i, other in ipairs(lists) do
+    at = other == list and i or at
+  end
+
+  if searching and not list.selected then
+    for i = at or 1, #lists do
+      if lists[i].selected then
+        list, at = lists[i], i
+        break
+      end
+    end
+  end
+
+  -- Down on the last item, or Up on the first, gives the keys to the next list of the panel, or the one before, that has items, and
+  -- chooses its first item, or its last, so a window of sections, each with a list, is walked as one list (DESIGN 5)
+  if list.selected and (list.selected + step < 1 or list.selected + step > list.count) then
+    local index = at and at + step
+
+    while index and lists[index] and lists[index].count == 0 do
+      index += step
+    end
+
+    local other = index and lists[index]
+
+    if other then
+      local item = step > 0 and 1 or other.count
+
+      if not searching then
+        state.keyTarget, state.showRing = other.id, true
+      end
+
+      call(other.onSelect, item)
+      revealItem(state, other, item)
+    end
+
+    return
+  end
+
+  if list.count == 0 then
+    return
+  end
+
+  local index = clamp(list.selected and list.selected + step or (step > 0 and 1 or list.count), 1, list.count)
+  call(list.onSelect, index)
+  revealItem(state, list, index)
+end
+
+-- the parts of a list's chosen item that Left and Right go through: the interactive elements in it, in the order of the tree, such as a tree
+-- node's arrow and marks
+local function rowParts(list, parts)
+  local function collect(node)
+    for _, child in ipairs(node.children or {}) do
+      if interactive(child) then
+        parts[#parts + 1] = child
+      end
+
+      collect(child)
+    end
+  end
+
+  local item = list.selected and list.items[list.selected]
+
+  if item then
+    collect(item)
+  end
+
+  return parts
+end
+
+-- the list that Up, Down and Return act on: the one that has the keys or holds the element that has them
+local function keyList(state)
+  local target = state.keyTarget and findById(state.root, state.keyTarget)
+
+  if target and isList(target) then
+    return target
+  end
+
+  return target and findAround(state.root, target.id, isList, nil)
+end
+
+-- what Return does on a list's chosen item: the list's onOpen, as a double click does, or its onClick, or else the item's own onClick
+local function activateItem(list)
+  local item = list.selected and list.items[list.selected]
+
+  if list.selected and list.onOpen then
+    list.onOpen(list.selected)
+    return true
+  elseif list.selected and list.onItemClick then
+    list.onItemClick(list.selected)
+    return true
+  elseif item and item.onClick then
+    item.onClick(1)
+    return true
+  end
+
+  return false
+end
+
+-- scrolls the scroll element that has the keys, or holds the element that has them: the arrows by a line, Page Up and Page Down by a page less a line,
+-- and Home and End to its ends; a list's arrows choose its items instead
+local function scrollWithKey(state, node, key)
+  local function isScroll(candidate)
+    return candidate.type == "scroll"
+  end
+
+  local scroll = node and (isScroll(node) and node or findAround(state.root, node.id, isScroll, nil))
+
+  if not scroll or not overflows(scroll) then
+    return false
+  end
+
+  local line = lineHeight(fontOf(scroll), fontSize())
+  local page = math.max(scroll.layout.height - line, line)
+  local steps = { Up = -line, Down = line, PageUp = -page, PageDown = page, Home = -math.huge, End = math.huge }
+
+  if not steps[key] then
+    return false
+  end
+
+  local farthest = scroll.layout.contentHeight - scroll.layout.height
+  state.scroll[scroll.id] = clamp((state.scroll[scroll.id] or 0) + steps[key], 0, farthest)
+  return true
+end
+
+-- handles a key press when no field is edited: Tab moves the keys, Return or Space presses the element that has them, Left and Right change a
+-- selector or a slider, and go through a text's links, Escape takes the keys away. In a list, Up and Down choose an item, Left and Right go
+-- through the parts of the chosen one, Space presses the part, and Return opens or activates the item; in a tree, Right opens the chosen
+-- node and Left closes it first, while the ring is on the node itself
+local function handleKeyDown(panel, state, event)
+  if event.key == "Tab" then
+    return moveKeyTarget(panel, state, event.shift)
+  end
+
+  local node = state.keyTarget and findById(state.root, state.keyTarget)
+
+  if node and node.type == "board" and board.key(node, event) then
+    panel:redraw()
+    return true
+  end
+
+  local list = keyList(state)
+  local enter = isEnter(event) or event.key == "Space"
+  local leftOrRight = event.key == "Left" or event.key == "Right"
+  local links = node and node.type == "text" and #linkSpans(node) or 0
+  local parts = list and node == list and rowParts(list, {})
+  local column = parts and math.min(state.keyColumn or 0, #parts)
+
+  if event.key == "Escape" and node then
+    state.keyTarget, state.showRing = nil, false
+  elseif parts and leftOrRight and column == 0 and inside.foldWithKey(list, event.key == "Right") then
+    state.showRing = true
+  elseif parts and leftOrRight and #parts > 0 then
+    state.keyColumn, state.showRing = clamp(column + (event.key == "Right" and 1 or -1), 0, #parts), true
+  elseif parts and event.key == "Space" then
+    if column == 0 then
+      return false
+    end
+
+    activate(panel, state, parts[column], nil)
+  elseif links > 1 and leftOrRight then
+    state.keyLink = clamp((state.keyLink or 1) + (event.key == "Right" and 1 or -1), 1, links)
+  elseif node and node.type == "selector" and leftOrRight then
+    nudgeSelector(node, event.key == "Right")
+  elseif node and node.type == "slider" and leftOrRight then
+    nudgeSlider(node, event.key == "Right")
+  elseif node and node.type == "curve" and (event.key == "Delete" or event.key == "Backspace") and state.curveChosen and state.curveChosen.id == node.id then
+    inside.curveRemove(state, node, state.curveChosen.index)
+  elseif node and node.type == "gradient" and (event.key == "Delete" or event.key == "Backspace") and node.selected then
+    inside.gradientRemove(node, node.selected)
+  elseif node and enter and node.type ~= "selector" and node.type ~= "slider" and node.type ~= "scroll" then
+    activate(panel, state, node, node.type ~= "text" and node.layout.x or nil)
+  elseif list and (event.key == "Up" or event.key == "Down") then
+    moveSelection(state, list, event.key == "Up" and -1 or 1)
+  elseif not (list and isEnter(event) and activateItem(list)) and not scrollWithKey(state, node, event.key) then
+    return false
+  end
+
+  panel:redraw()
+  return true
+end
+
+-- sets a slider from the pointer, and calls onChange if its value changes, with true second as a drag gave it; the drag keeps the value,
+-- which the slider shows until the release, also when the panel takes it only at onSubmit
+local function slide(state, node, x)
+  local value = sliderValue(node, x)
+
+  if value ~= (state.slid or node.value) then
+    state.slid, node.value = value, value
+    call(node.onChange, value, true)
+  end
+end
+
+-- a curve's height, when it has none of its own, the room around its points, how near a press finds a point or a handle's end, how many
+-- samples across the box draw its smooth ways, and how long a handle is each side of its point, in layout units
+inside.CURVE = { height = 80, inset = 5, reach = 7, steps = 64, handle = 16 }
+
+-- the ways from a curve's point to the next that a point keeps
+inside.CURVE_BLENDS = { smooth = true, linear = true, steps = true }
+
+shared.startEditing, shared.activate, shared.positionAt, shared.textStart = startEditing, activate, positionAt, textStart
+shared.revealItem, shared.handleTyping, shared.scrollIntoView, shared.rowParts = revealItem, handleTyping, scrollIntoView, rowParts
+shared.keyList, shared.handleKeyDown, shared.slide = keyList, handleKeyDown, slide
