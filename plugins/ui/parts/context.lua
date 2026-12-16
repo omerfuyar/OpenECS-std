@@ -109,7 +109,8 @@ function context.bytes(host, key, size, init, persist)
 
   entry.used = state.generation
   entry.persist = persist == true
-  return tonumber(ffi.cast("intptr_t", entry.bytes))
+  -- an int64, not a number: a double would cut an address above 53 bits
+  return ffi.cast("int64_t", ffi.cast("intptr_t", entry.bytes))
 end
 
 -- after a show: the states that its build did not ask for go, and the next build starts a new generation
