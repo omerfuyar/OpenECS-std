@@ -15,6 +15,9 @@ local CONTAINERS = { column = true, row = true, scroll = true, block = true }
 -- elements that take the whole width of a column when nothing says otherwise
 local WIDE = { field = true, key = true, dropdown = true, selector = true, slider = true, separator = true, graph = true, curve = true, gradient = true }
 
+-- the scroll elements that are measured again beside their scroll bar, while they are (arrange)
+local besideBar = setmetatable({}, { __mode = "k" })
+
 -- the axis of a container: true for a row
 local function horizontal(node)
   return node.type == "row"
@@ -137,11 +140,12 @@ local function measureChildren(node, state, room)
     return measureWrapped(node, state, width - 2 * paddingOf(node))
   end
 
-  -- a column's children may take its width less its padding, and a scroll element's less its scroll bar too; a row's take what they need
+  -- a column's children may take its width less its padding, and a scroll element's less its scroll bar too when its content does not fit,
+  -- which arrange finds; a row's take what they need
   local inner = nil
 
   if not horizontal(node) and width then
-    inner = width - 2 * paddingOf(node) - (node.type == "scroll" and size.scrollbarWidth + 4 or 0)
+    inner = width - 2 * paddingOf(node) - (besideBar[node] and size.scrollbarWidth + 4 or 0)
   end
 
   for _, child in ipairs(node.children) do
@@ -499,8 +503,17 @@ local function arrange(node, x, y, width, height, state)
   local gap = node.gap or 0
   local row = horizontal(node)
 
-  -- the content of a scroll element is as tall as it needs, and moves up by the offset
+  -- the content of a scroll element is as tall as it needs, and moves up by the offset; content that does not fit is measured again beside
+  -- the scroll bar, which takes its room only then, so content that fits keeps the whole width
   if node.type == "scroll" then
+    if layout.contentHeight > height and layout.room and not layout.besideBar then
+      besideBar[node], layout.measured = true, false
+      measure(node, state, layout.room)
+      besideBar[node] = nil
+      layout.besideBar = true
+      layout.x, layout.y, layout.width, layout.height = x, y, width, height
+    end
+
     layout.offset = clamp(state.scroll[node.id] or 0, 0, math.max(0, layout.contentHeight - height))
 
     if layout.contentHeight > height then
