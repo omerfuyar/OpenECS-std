@@ -227,7 +227,8 @@ function Keys:bindingRow(binding)
   end
 
   if changed then
-    buttons[#buttons + 1] = ui.button("Reset", {
+    -- ui's reset icon, as a button that gives a value its default again is everywhere (DESIGN 5)
+    buttons[#buttons + 1] = ui.button({ ui.icon("reset") }, {
       id = "reset:" .. id,
       tooltip = "Reset to default key",
       onClick = function()
@@ -235,6 +236,10 @@ function Keys:bindingRow(binding)
         self:refresh()
       end,
     })
+  end
+
+  for _, shown in ipairs({ "row:", "key:", "use:", "remove:", "reset:" }) do
+    self.shown[#self.shown + 1] = shown .. id
   end
 
   return ui.row({ id = "row:" .. id, padding = 6, gap = 12 }, {
@@ -341,8 +346,9 @@ end
 
 -- the list's elements: the search, the row that adds a key, then a section for each plugin whose functions the keys run, the core's first;
 -- ui keeps which sections are closed, and a search shows them all open (DESIGN 5)
-function Keys:view()
+function Keys:view(surface)
   local sections, rows = {}, {}
+  self.shown, self.scale = {}, surface.scale
 
   for i, binding in ipairs(self.bindings) do
     rows[#rows + 1] = self:bindingRow(binding)
@@ -391,6 +397,17 @@ function Keys:event(event)
   end
 end
 
+-- what a test reads of the panel, which no session keeps (OpenECS DESIGN 4.1): the rectangles of the rows' keys and buttons in the last
+-- show, by id, in the panel's surface pixels
+function Keys:testState()
+  local rects, scale = {}, self.scale or 1
+  for _, id in ipairs(self.shown or {}) do
+    local rect = ui.rect(self.panel, id)
+    rects[id] = rect and { x = rect.x * scale, y = rect.y * scale, width = rect.width * scale, height = rect.height * scale }
+  end
+  return { rects = rects }
+end
+
 ecs.panel.registerType(ui.panelType({
   name = "list",
   title = "Keys",
@@ -400,6 +417,7 @@ ecs.panel.registerType(ui.panelType({
   destroy = Keys.destroy,
   view = Keys.view,
   event = Keys.event,
+  testState = Keys.testState,
 }))
 
 -- the keys of a plugin that is enabled or disabled, and a new prefix, show at once
