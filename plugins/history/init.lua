@@ -404,9 +404,9 @@ function List:view()
   })
 end
 
-function List:saveState()
-  -- not read back; a test reads what shows: the history, the texts of the rows built, from the row first, and where the list of records is,
-  -- in layout units
+-- a test reads what shows: the history, the texts of the rows built, from the row first, and where the list of records is, in layout
+-- units; the session keeps nothing of the list
+function List:testState()
   local kept = self:shown()
   return { shown = kept and kept.name or nil, rows = self.rows, first = self.first, records = ui.rect(self.panel, "records"), before = ui.rect(self.panel, "record:0") }
 end
@@ -418,7 +418,7 @@ ecs.panel.registerType(ui.panelType({
   redrawOn = { "history.changed", "ecs.focusChanged" },
   create = List.create,
   view = List.view,
-  saveState = List.saveState,
+  testState = List.testState,
   destroy = List.destroy,
 }))
 

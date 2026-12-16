@@ -518,7 +518,13 @@ end
 
 -- the level it shows from, its order, the sources it hides, how many entries show and are built, each source's count, the first ten
 -- entries' texts, and where the bar's dropdowns and Clear are, which a test reads
+-- what the panel reads back when it opens again
 function Console:saveState()
+  return { show = self.show, sort = self.sort, hiddenSources = self.hiddenSources }
+end
+
+-- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
+function Console:testState()
   local filtered = self:filter()
   local order, count = {}, nil
   for i = 1, math.min(10, #filtered.shown) do
@@ -543,6 +549,7 @@ ecs.panel.registerType({
   draw = Console.draw,
   event = Console.event,
   saveState = Console.saveState,
+  testState = Console.testState,
   destroy = Console.destroy,
 })
 

@@ -506,9 +506,9 @@ local function arrange(node, x, y, width, height, state)
   -- the content of a scroll element is as tall as it needs, and moves up by the offset; content that does not fit is measured again beside
   -- the scroll bar, which takes its room only then, so content that fits keeps the whole width
   if node.type == "scroll" then
-    if layout.contentHeight > height and layout.room and not layout.besideBar then
+    if layout.contentHeight > height and not layout.besideBar then
       besideBar[node], layout.measured = true, false
-      measure(node, state, layout.room)
+      measure(node, state, layout.room or width)
       besideBar[node] = nil
       layout.besideBar = true
       layout.x, layout.y, layout.width, layout.height = x, y, width, height

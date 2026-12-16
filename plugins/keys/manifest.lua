@@ -2,7 +2,7 @@
 return {
   name = "keys",
   version = "0.1.0",
-  api = 8,
+  api = 9,
   description = "Key bindings viewer and editor",
   depends = { ui = "0.1", draw = "0.1" },
   type = "lua",

@@ -2056,9 +2056,15 @@ static inline SHUResult Ui__PanelSave(void *data)
     return made->type->desc.type.Save(made->state);
 }
 
+static inline SHUResult Ui__PanelTestState(void *data, ECSValue *retTestState)
+{
+    Ui__Panel *made = data;
+    return made->type->desc.type.TestState(made->state, retTestState);
+}
+
 /// @brief Completes a panel type's description with ui's part, for ECSPanelType_Register, as Lua's ui.panelType does: its Draw shows what View
 /// describes, then runs AfterShow, its Event gives each event to BeforeEvent, then to ui, and its Destroy forgets the panel; its SaveState saves
-/// ui's part beside the type's own. Its surface is the GPU when ui.surfaceType says so. The type's own functions get the plugin's own state, which its
+/// ui's part beside the type's own, and its TestState gives the type's own alone. Its surface is the GPU when ui.surfaceType says so. The type's own functions get the plugin's own state, which its
 /// Create gives. ECSPanelType_Register(plugin, Ui_PanelType(&ui, &desc)) registers it, so the type is the plugin's own.
 /// @param ui The plugin's Ui, which Ui_Init prepared; it must live as long as the type, as a static one does.
 /// @return What ECSPanelType_Register takes; an empty description, which it refuses, when the description has no View, or has a Draw, or this file
@@ -2090,6 +2096,7 @@ static inline const ECSPanelTypeDesc *Ui_PanelType(Ui *ui, const UiPanelTypeDesc
     type->completed.Event = Ui__PanelEvent;
     type->completed.SaveState = Ui__PanelSaveState;
     type->completed.Save = desc->type.Save != nullptr ? Ui__PanelSave : nullptr;
+    type->completed.TestState = desc->type.TestState != nullptr ? Ui__PanelTestState : nullptr;
     return &type->completed;
 }
 

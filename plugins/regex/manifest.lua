@@ -2,7 +2,7 @@
 return {
   name = "regex",
   version = "0.1.0",
-  api = 8,
+  api = 9,
   description = "UTF-8 regular expressions (PCRE2)",
   type = "native",
 }

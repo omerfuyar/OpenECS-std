@@ -2,7 +2,7 @@
 return {
   name = "ui",
   version = "0.1.0",
-  api = 8,
+  api = 9,
   description = "UI widgets, layout engine, and panel helpers",
   depends = { draw = "0.1", gpu = "0.1", image = "0.1" },
   type = "lua",

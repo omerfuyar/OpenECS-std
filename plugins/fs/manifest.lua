@@ -2,7 +2,7 @@
 return {
   name = "fs",
   version = "0.1.0",
-  api = 8,
+  api = 9,
   description = "Filesystem operations, file watching, and file kinds",
   type = "native",
 }

@@ -1392,7 +1392,14 @@ function Files:event(event)
 end
 
 -- what a restored panel takes back, and the pictures, marks, chosen files, navigation state and drop hover which a test reads
+-- what the panel reads back when it opens again
 function Files:saveState()
+  return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, chosen = self:selectedList(), treeShown = self.treeShown,
+    treeWidth = self.treeWidth, treeChosen = self.treeChosen }
+end
+
+-- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
+function Files:testState()
   return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, chosen = self:selectedList(),
     treeShown = self.treeShown, treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = self.icons, marks = self.marks,
     message = self.message, canBack = self:canBack(), canForward = self:canForward(), dropTarget = self.dropTarget,
@@ -1415,6 +1422,7 @@ ecs.panel.registerType({
   draw = Files.draw,
   event = Files.event,
   saveState = Files.saveState,
+  testState = Files.testState,
   destroy = Files.destroy,
 })
 
