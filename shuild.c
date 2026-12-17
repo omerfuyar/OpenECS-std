@@ -172,11 +172,11 @@ static const PluginNeeds PLUGIN_NEEDS[] = {
 
 // the flags, which shuild reads and prints the help of
 static const SHUFlag FLAGS[] = {
-    SHU_FLAG_REQUIRED("-o", "--output", "FOLDER", &CONFIG.output, "OpenECS's build folder, named from this folder, such as ../build/Debug/"),
-    SHU_FLAG_REQUIRED("-d", "--dependencies", "FOLDER", &CONFIG.dependencies, "OpenECS's built dependencies, named from this folder, such as ../.shu/Debug/dependencies/"),
-    SHU_FLAG_CHOICE("-b", "--build", "TYPE", &CONFIG.type, BUILD_TYPES, "Build type, Debug by default:"),
-    SHU_FLAG_STRING("-c", "--compiler", "CC", &CONFIG.compiler, "OpenECS's compiler: gcc (the default), clang, or one for Windows, such as x86_64-w64-mingw32-clang"),
-    SHU_FLAG_SWITCH("-h", "--help", &CONFIG.help, "Show this help"),
+    SHU_FLAG_REQUIRED("-o", "--output", "FOLDER", &CONFIG.output, "OpenECS's build folder relative to this folder (e.g. ../build/Debug/)."),
+    SHU_FLAG_REQUIRED("-d", "--dependencies", "FOLDER", &CONFIG.dependencies, "OpenECS's built dependencies folder relative to this folder (e.g. ../.shu/Debug/dependencies/)."),
+    SHU_FLAG_CHOICE("-b", "--build", "TYPE", &CONFIG.type, BUILD_TYPES, "Build type. (default 'Debug')"),
+    SHU_FLAG_STRING("-c", "--compiler", "CC", &CONFIG.compiler, "Compiler or cross-compiler (such as x86_64-w64-mingw32-clang). (default 'gcc')"),
+    SHU_FLAG_SWITCH("-h", "--help", &CONFIG.help, "Show this help message."),
 };
 
 #pragma endregion Setup
@@ -224,8 +224,8 @@ static bool ReadArguments(int argc, char **argv)
 
     if (CONFIG.help)
     {
+        printf("Builds the OpenECS standard plugins. Normally invoked by OpenECS's shuild.c; see OpenECS's README.md.\n\n");
         SHU_FlagsPrintHelp(FLAGS);
-        printf("\nOpenECS's shuild.c runs this build; see OpenECS's README.md.\n");
         return false;
     }
 
