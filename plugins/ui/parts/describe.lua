@@ -24,7 +24,7 @@ end
 
 -- a described element's C functions, as the Lua functions that its element takes: a list, a table and a tree give an item and where; another
 -- element gives the place
-function services.describedFunctions(props, items)
+function services.describedFunctions(props, items, board)
   local onDrag, onDragOver, onDrop, onMenu = services.callC(props.onDrag), services.callC(props.onDragOver), services.callC(props.onDrop), services.callC(props.onMenu)
   local id = props.id
 
@@ -48,15 +48,21 @@ function services.describedFunctions(props, items)
       onMenu({ item = item, x = x, y = y })
     end
   else
-    -- a board gives the block under the place as the item, and another element its id
+    -- a board gives the block under the place as the item, or none beside the blocks, as Lua gets nil, and another element its id
+    local function item(block)
+      if board then
+        return block
+      end
+      return id
+    end
     props.onDragOver = onDragOver and function(dataType, value, x, y, block)
-      return onDragOver({ item = block or id, dataType = dataType, value = value, x = x, y = y })
+      return onDragOver({ item = item(block), dataType = dataType, value = value, x = x, y = y })
     end
     props.onDrop = onDrop and function(dataType, value, x, y, block)
-      onDrop({ item = block or id, dataType = dataType, value = value, x = x, y = y })
+      onDrop({ item = item(block), dataType = dataType, value = value, x = x, y = y })
     end
     props.onMenu = onMenu and function(x, y, block)
-      onMenu({ item = block or id, x = x, y = y })
+      onMenu({ item = item(block), x = x, y = y })
     end
   end
 end
@@ -120,7 +126,7 @@ local function build(panel, description)
     props.id = description.value
   end
 
-  services.describedFunctions(props, elementType == "list" or elementType == "table" or elementType == "tree")
+  services.describedFunctions(props, elementType == "list" or elementType == "table" or elementType == "tree", elementType == "board")
   local callbacks = shallowCopy(CALLBACKS[elementType] or {})
 
   for _, callback in ipairs(ASKED[elementType] or {}) do

@@ -2,7 +2,7 @@
 return {
   name = "web",
   version = "0.1.0",
-  api = 9,
+  api = 10,
   description = "Non-blocking HTTP/HTTPS client and WebSockets",
   type = "native",
 }
