@@ -35,7 +35,7 @@ local handlers = {} -- the tool's unsaved, save and open
 local repo = {} -- what the last read of the repository found (read)
 local unticked = {} -- the changed files that the next commit leaves out, by path
 local message = "" -- the commit's message, as typed
-local notice = nil -- the outcome of the last action, { kind, text }, which shows until the next
+local notice = nil -- the outcome of the last action, { kind, text }, which the console shows, kept for a test
 local busy = nil -- what the long command that runs does, such as "Fetching", for the panel
 local fetchedAt = nil -- when the last fetch of the folder's repository ended, as hours and minutes
 local commitFiles = {} -- the files of each commit that History showed, by hash
@@ -51,8 +51,15 @@ local function redact(text)
   return (text:gsub("(%a[%w+.-]*://)[^/@%s]+@", "%1"))
 end
 
+-- an action's outcome goes to the log, which the console shows with the plugin as its source, as every plugin's does, so it does not push
+-- the panel's rows down (OpenECS-std DESIGN 35)
+local LOG = { error = ecs.log.error, warning = ecs.log.warn, done = ecs.log.info, info = ecs.log.info }
+
 local function say(kind, text)
   notice = text and { kind = kind, text = redact(text:gsub("^%s+", ""):gsub("%s+$", "")) } or nil
+  if notice then
+    LOG[kind](notice.text)
+  end
   changed()
 end
 
@@ -788,7 +795,8 @@ function Git:changesTab()
       end, onSubmit = function(text)
         message = text
       end }),
-      ui.button("Commit", { id = "commit", tooltip = "Commit checked files", disabled = running ~= nil and busy ~= nil, onClick = commit }),
+      ui.button("Commit", { id = "commit", tooltip = message:match("^%s*$") and "Write what changed in the message first" or "Commit checked files",
+        disabled = (running ~= nil and busy ~= nil) or message:match("^%s*$") ~= nil, onClick = commit }),
     }),
   }
   if repo.merging then
@@ -841,7 +849,7 @@ function Git:incomingTab()
       ui.field(self.url or "", { id = "url", grow = 1, placeholder = "Remote URL", onChange = function(text)
         self.url = text
       end }),
-      ui.button("Add remote", { id = "setUrl", tooltip = "Add URL as remote origin", onClick = function()
+      ui.button("Add remote", { id = "setUrl", tooltip = "Add URL as remote origin", disabled = (self.url or ""):match("^%s*$") ~= nil, onClick = function()
         if setRemote(self.url or "") then
           self.url = ""
         end
@@ -911,7 +919,8 @@ function Git:branchesTab()
       ui.field(self.branchName or "", { id = "branchName", grow = 1, placeholder = "New branch name", onChange = function(text)
         self.branchName = text
       end }),
-      ui.button("New branch", { id = "newBranch", tooltip = "Create a new branch from here and switch to it", onClick = function()
+      ui.button("New branch", { id = "newBranch", tooltip = "Create a new branch from here and switch to it",
+        disabled = (self.branchName or ""):match("^%s*$") ~= nil, onClick = function()
         if newBranch(self.branchName or "") then
           self.branchName = ""
         end
@@ -1010,13 +1019,9 @@ function Git:view()
     children[#children + 1] = ui.tabs(self.tab, labels, { id = "tabs", onChange = function(tab)
       self.tab = tab
     end })
+    -- the tab's rows scroll below the branch, the conflicts and the tabs, so a short panel reaches them all
     local tab = ({ self.changesTab, self.incomingTab, self.historyTab, self.branchesTab })[self.tab](self)
-    for _, child in ipairs(tab) do
-      children[#children + 1] = child
-    end
-  end
-  if notice and folder ~= "" then
-    table.insert(children, 2, ui.notice(notice.kind, notice.text))
+    children[#children + 1] = ui.scroll({ id = "body", grow = 1 }, { ui.column({ gap = 6, grow = 1 }, tab) })
   end
   return ui.column({ style = STYLES.view, gap = 6 }, children)
 end
