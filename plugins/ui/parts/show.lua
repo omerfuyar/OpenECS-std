@@ -12,6 +12,7 @@ local listKept, itemHeight, itemSpan, arrange = shared.listKept, shared.itemHeig
 local cursorRect, paint, find, interactive, scrollable = shared.cursorRect, shared.paint, shared.find, shared.interactive, shared.scrollable
 local isList, findById, stopEditing, leaveField = shared.isList, shared.findById, shared.stopEditing, shared.leaveField
 local startEditing, revealItem, handleTyping = shared.startEditing, shared.revealItem, shared.handleTyping
+local openDropdown, openColorPicker = shared.openDropdown, shared.openColorPicker
 local scrollIntoView, rowParts, keyList, handleKeyDown = shared.scrollIntoView, shared.rowParts, shared.keyList, shared.handleKeyDown
 local hideTooltip, followTooltip, inspected = shared.hideTooltip, shared.followTooltip, shared.inspected
 local paintInspector, handlePointerMove, handlePointerDown = shared.paintInspector, shared.handlePointerMove, shared.handlePointerDown
@@ -75,15 +76,19 @@ local function handleEventIn(panel, event)
     state.boardDrag = nil
     return panned
   elseif event.type == "wheel" then
-    -- the wheel scrolls the innermost scroll element under the pointer, or zooms the board
+    -- the wheel scrolls the innermost scroll element under the pointer, or zooms the board; across, as Shift turns it, it moves a board's
+    -- view sideways, and a scroll element, which scrolls only up and down, lets it pass
+    local across, down = event.scrollX or 0, event.scrollY or 0
     local scroll = find(state.root, x, y, function(node)
-      return scrollable(node) or node.type == "board"
+      return (down ~= 0 and scrollable(node)) or node.type == "board"
     end)
 
-    if scroll and scroll.type == "board" then
-      return board.zoom(panel, scroll, x, y, event.scrollY)
+    if scroll and scroll.type == "board" and down == 0 then
+      return board.slide(panel, scroll, across * size.wheelStep)
+    elseif scroll and scroll.type == "board" then
+      return board.zoom(panel, scroll, x, y, down)
     elseif scroll then
-      state.scroll[scroll.id] = (state.scroll[scroll.id] or 0) - event.scrollY * size.wheelStep
+      state.scroll[scroll.id] = (state.scroll[scroll.id] or 0) - down * size.wheelStep
       panel:redraw()
       return true
     end
@@ -759,7 +764,8 @@ function services.tooltip(panel)
   return state.tooltipShown and state.tooltip or nil
 end
 
--- gives a field, a key element or a list the keys, as a click on it does; before the panel's first show, the element gets them at that show
+-- gives a field, a key element or a list the keys, as a click on it does, and opens a dropdown's or a colour's popup, as Return on it does;
+-- before the panel's first show, the element gets them at that show
 function services.edit(panel, id)
   local state = panelState(panel)
   local node = state.root and findById(state.root, id)
@@ -775,6 +781,15 @@ function services.edit(panel, id)
     stopEditing(panel, state)
     state.keyTarget, state.showRing, state.keyColumn = node.id, false, 0
     panel:redraw()
+  elseif node and (node.type == "dropdown" or node.type == "color") then
+    stopEditing(panel, state)
+    state.keyTarget, state.showRing, state.keyColumn = node.id, false, 0
+
+    if node.type == "dropdown" then
+      openDropdown(panel, state, node)
+    else
+      openColorPicker(panel, state, node)
+    end
   end
 end
 

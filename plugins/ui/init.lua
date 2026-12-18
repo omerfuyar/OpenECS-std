@@ -271,10 +271,10 @@ ecs.service.register({
   },
   edit = {
     sig = "void(handle<ecs.panel> panel, string id)",
-    doc = "Give an element the keys\n"
+    doc = "Give an element the keys, or open a dropdown's or a colour's popup\n"
         .. "@param panel The panel that shows the element, often the focused panel that a key passes\n"
-        .. "@param id The id of a field, a key element or a list, tree or table in the last layout, or else in the next one, such as an element"
-        .. " that shows from the next draw; another id does nothing",
+        .. "@param id The id of a field, a key element, a dropdown, a colour or a list, tree or table in the last layout, or else in the next"
+        .. " one, such as an element that shows from the next draw; another id does nothing",
     fn = services.edit,
   },
   anchored = {

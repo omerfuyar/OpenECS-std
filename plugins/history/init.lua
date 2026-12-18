@@ -386,29 +386,39 @@ function List:view()
     self.rows[#self.rows + 1] = spans[1] .. (spans[2] and spans[2].text or "")
   end
 
-  return ui.column({ style = STYLES.view, gap = 6 }, {
-    ui.dropdown(selected, names, {
-      id = "history",
-      tooltip = "History to inspect (follows focused panel by default)",
-      onChange = function(index)
-        self.chosen = names[index]
-      end,
+  -- the history's dropdown and Clear are a bar along the top, as the console's search and Clear are, over the records
+  return ui.column({}, {
+    ui.row({ style = STYLES.bar, gap = 8, align = "center", wrap = true }, {
+      ui.dropdown(selected, names, {
+        id = "history",
+        grow = 1,
+        tooltip = "History to inspect (follows focused panel by default)",
+        onChange = function(index)
+          self.chosen = names[index]
+        end,
+      }),
+      ui.button("Clear", { id = "clear", disabled = count == 0, tooltip = "Remove all records of this history", onClick = function()
+        services.clear(kept.handle)
+      end }),
     }),
-    ui.list({
-      id = "records", grow = 1, selected = count + 1 - kept.position, count = count + 1, first = first,
-      tooltip = "Click to jump to this state",
-      onSelect = function(item)
-        services.goTo(kept.handle, count + 1 - item)
-      end,
-    }, rows),
+    ui.column({ style = STYLES.view, grow = 1 }, {
+      ui.list({
+        id = "records", grow = 1, selected = count + 1 - kept.position, count = count + 1, first = first,
+        tooltip = "Click to jump to this state",
+        onSelect = function(item)
+          services.goTo(kept.handle, count + 1 - item)
+        end,
+      }, rows),
+    }),
   })
 end
 
--- a test reads what shows: the history, the texts of the rows built, from the row first, and where the list of records is, in layout
--- units; the session keeps nothing of the list
+-- a test reads what shows: the history, the texts of the rows built, from the row first, and where the list of records and Clear are, in
+-- layout units; the session keeps nothing of the list
 function List:testState()
   local kept = self:shown()
-  return { shown = kept and kept.name or nil, rows = self.rows, first = self.first, records = ui.rect(self.panel, "records"), before = ui.rect(self.panel, "record:0") }
+  return { shown = kept and kept.name or nil, rows = self.rows, first = self.first, records = ui.rect(self.panel, "records"), before = ui.rect(self.panel, "record:0"),
+    clear = ui.rect(self.panel, "clear") }
 end
 
 ecs.panel.registerType(ui.panelType({

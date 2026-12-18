@@ -95,7 +95,15 @@ end
 local function resolve(program)
   local endings = { "" }
   if isWindows then
+    -- Windows starts only a file with one of PATHEXT's endings, so a name without one, such as code, takes the first of them, code.cmd,
+    -- and never a file of no ending beside it, such as VS Code's script for other systems
+    local given = program:match("%.[^./\\]+$")
+    endings = {}
     for ending in (os.getenv("PATHEXT") or ".COM;.EXE;.BAT;.CMD"):gmatch("[^;]+") do
+      if given and given:lower() == ending:lower() then
+        endings = { "" }
+        break
+      end
       endings[#endings + 1] = ending
     end
   end

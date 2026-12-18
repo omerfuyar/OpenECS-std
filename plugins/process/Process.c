@@ -156,9 +156,35 @@ static SDL_Process *ProcessCreate(const char **arguments, const char *folder, SD
         SDL_SetStringProperty(properties, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, folder);
     }
 
+#if defined(SDL_PLATFORM_WINDOWS)
+    // a program of the console, such as git or a .cmd file's cmd.exe, would get a console window of its own, which flashes; SDL's background
+    // starts it without one, and its exit code then comes from Windows (ProcessExitCode). Elsewhere background means a detached program.
+    SDL_SetBooleanProperty(properties, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+#endif
+
     SDL_Process *process = SDL_CreateProcessWithProperties(properties);
     SDL_DestroyProperties(properties);
     return process;
+}
+
+/// @brief The exit code of a program that exited, from the code that SDL gave: SDL gives 0 for a program in the background, which every program
+/// is on Windows (ProcessCreate), so there Windows gives it, by the program's id, which stays its own until SDL_DestroyProcess.
+static int ProcessExitCode(SDL_Process *process, int code)
+{
+#if defined(SDL_PLATFORM_WINDOWS)
+    DWORD id = (DWORD)SDL_GetNumberProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PID_NUMBER, 0);
+    HANDLE program = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+    DWORD exitCode = 0;
+
+    if (program != nullptr)
+    {
+        code = GetExitCodeProcess(program, &exitCode) ? (int)exitCode : code;
+        CloseHandle(program);
+    }
+#else
+    (void)process;
+#endif
+    return code;
 }
 
 /// @brief Takes everything a stream of a program holds now, without waiting, into a buffer that it replaces.
@@ -360,7 +386,7 @@ static bool ProcessExited(ProcessHandle *handle, i32 *retCode)
     {
         int code = 0;
         handle->exited = SDL_WaitProcess(handle->process, false, &code);
-        handle->code = code;
+        handle->code = handle->exited ? ProcessExitCode(handle->process, code) : 0;
     }
 
     *retCode = handle->exited ? handle->code : 0;
@@ -430,8 +456,8 @@ static SHUSlice ProcessRun(const ECSValue *command, const char *folder, const EC
     usz size = 0;
     int code = -1;
     void *rest = SDL_ReadProcess(process, &size, &code);
+    *retCode = ProcessExitCode(process, code);
     SDL_DestroyProcess(process);
-    *retCode = code;
 
     if (rest == nullptr)
     {

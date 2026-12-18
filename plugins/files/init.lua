@@ -1117,9 +1117,6 @@ function Files:draw(surface)
       ui.toggle(self.treeShown, { id = "folders", label = "Folders", tooltip = "Show folder tree", onChange = function(on)
         self.treeShown = on
       end }),
-      ui.toggle(self.locked, { id = "lock", label = "Lock", tooltip = "Keep current folder when other panels select a file", onChange = function(on)
-        self.locked = on
-      end }),
       ui.search(self.search or "", { grow = 1, placeholder = "Search files", onChange = function(text)
         self.search = text ~= "" and text or nil
       end }),
@@ -1128,6 +1125,10 @@ function Files:draw(surface)
       end }),
       ui.button("›", { id = "forward", disabled = not self:canForward(), tooltip = "Forward (Alt+Right / MouseForward)", onClick = function()
         self:stepHistory(1)
+      end }),
+      -- Lock is at the right end, as every lockable panel's is
+      ui.toggle(self.locked, { id = "lock", label = "Lock", tooltip = "Keep current folder when other panels select a file", onChange = function(on)
+        self.locked = on
       end }),
     })
     -- the tree, the divider that a drag moves, and the grid, side by side
@@ -1414,7 +1415,9 @@ function Files:testState()
   return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, chosen = self:selectedList(),
     treeShown = self.treeShown, treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = self.icons, marks = self.marks,
     message = self.message, canBack = self:canBack(), canForward = self:canForward(), dropTarget = self.dropTarget,
-    marquee = self.marquee and self.marquee.active or nil, cursor = self.panel.cursor }
+    marquee = self.marquee and self.marquee.active or nil, cursor = self.panel.cursor,
+    bar = { search = ui.rect(self.panel, "search"), back = ui.rect(self.panel, "back"), forward = ui.rect(self.panel, "forward"),
+      lock = ui.rect(self.panel, "lock") } }
 end
 
 function Files:destroy()
