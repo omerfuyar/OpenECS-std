@@ -90,9 +90,6 @@ local function read(setting, typed)
   elseif setting.type == "number" then
     local value = tonumber(typed)
     return value, value == nil and "a number" or nil
-  elseif setting.type == "color" then
-    local valid = typed:match("^#%x%x%x%x%x%x$") or typed:match("^#%x%x%x%x%x%x%x%x$")
-    return valid and typed or nil, "a colour, such as #18191C or #18191CFF"
   elseif setting.type == "list" or setting.type == "table" then
     -- a Lua table, read without access to anything
     local chunk = load("return " .. typed, "=" .. setting.name, "t", {})
@@ -199,6 +196,9 @@ function Settings:control(setting)
     return ui.dropdown(selected, setting.choices, { id = id, grow = 1, onChange = function(choice) self:set(setting, setting.choices[choice]) end })
   elseif setting.type == "key" then
     return ui.key(setting.value, { id = id, grow = 1, onChange = function(key) self:set(setting, key) end })
+  elseif setting.type == "color" then
+    -- a colour is a swatch, as in every panel; its picker takes a typed colour too
+    return ui.color(setting.value, { id = id, grow = 1, alpha = #setting.value == 9, onChange = function(color) self:set(setting, color) end })
   elseif setting.type == "path" or setting.type == "folder" then
     -- a path is typed, or chosen with the file or folder dialog, which gives it as if it were typed
     return ui.path(setting.value, {
@@ -232,18 +232,6 @@ function Settings:control(setting)
       self:set(setting, value)
     end,
   })
-
-  -- a colour has a picker beside its field
-  if setting.type == "color" then
-    local picker = ui.color(setting.value, {
-      id = "color:" .. setting.name,
-      alpha = #setting.value == 9,
-      onChange = function(color)
-        self:set(setting, color)
-      end,
-    })
-    return ui.row({ gap = 6, grow = 1 }, { picker, fieldElement })
-  end
 
   return fieldElement
 end

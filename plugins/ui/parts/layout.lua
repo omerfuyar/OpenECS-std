@@ -551,7 +551,9 @@ local function arrange(node, x, y, width, height, state)
     local grow = child.grow == true and 1 or child.grow or 0
     local childSize = row and child.layout.naturalWidth or child.layout.naturalHeight
 
-    if grows > 0 and grow > 0 and node.type ~= "scroll" then
+    -- a scroll's growing children share the room that its view has beyond its content, as a column's do, so a bar in a scroll fills it;
+    -- a list's items keep their heights
+    if grows > 0 and grow > 0 and not (node.type == "scroll" and (node.items or room < 0)) then
       childSize = math.max(0, childSize + room * grow / grows)
     end
 
