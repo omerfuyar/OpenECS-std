@@ -402,6 +402,17 @@ function measure(node, state, room)
     width, height = size.fieldWidth, inside.GRADIENT.bar + inside.GRADIENT.marker + 2
   elseif TAKES_TYPING[node.type] then
     width, height = node.isNumber and size.numberWidth or size.fieldWidth, boxed
+
+    -- a colour's code: "#" and its digits at the widest hex digit, with the field's padding and the cursor (elements.color)
+    if node.codeDigits then
+      local widest = 0
+
+      for digit in ("0123456789ABCDEF"):gmatch(".") do
+        widest = math.max(widest, measureText(font, digit, textSize))
+      end
+
+      width = measureText(font, "#", textSize) + node.codeDigits * widest + 2 * size.paddingX + 2
+    end
   elseif node.type == "image" then
     -- an image of draw, or the image of a file's path
     layout.picture = node.picture or loadImageCached(node.path, state.scale)

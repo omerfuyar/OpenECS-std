@@ -382,9 +382,9 @@ ecs.service.register({
   },
   color = {
     sig = "value<ui.Element>(string color, value<ui.ColorProps?> props)",
-    doc = "A colour, as a swatch, which a click opens in a picker\n"
-        .. "@param color The colour, \"#RRGGBB\" or \"#RRGGBBAA\"; an empty text shows an empty swatch\n"
-        .. "@param props The element's properties (ui.ColorProps); onChange gets the colour a press in the picker ends on\n"
+    doc = "A colour, as a swatch that a click opens in a picker, and a field of its code at its right\n"
+        .. "@param color The colour, \"#RRGGBB\" or \"#RRGGBBAA\"; an empty text shows an empty swatch and field\n"
+        .. "@param props The element's properties (ui.ColorProps), with an id; onChange gets the colour a press in the picker ends on, or a typed one\n"
         .. "@return The colour element",
     fn = elements.color,
   },
