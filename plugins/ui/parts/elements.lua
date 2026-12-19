@@ -621,12 +621,48 @@ function inside.prepare(node, state, panel, inSection, inScroll, disabled)
   end
 end
 
--- a colour, "#RRGGBB" or "#RRGGBBAA": a swatch, which a click opens in a picker; onChange(color) gets the colour that a press
--- in the picker ends on, with its alpha only when alpha = true. An empty text shows an empty swatch, as values that differ show
+-- a colour, "#RRGGBB" or "#RRGGBBAA": a swatch, which a click opens in a picker, and at its right a field of its code, as wide as the
+-- code, where a code typed and Return set it (DESIGN 5); onChange(color) gets the colour that a press in the picker ends on, or that is
+-- typed, with its alpha only when alpha = true. An empty text shows an empty swatch and field, as values that differ show
 function elements.color(value, props)
-  local node = element("color", props)
-  node.value = tostring(value or "")
-  return node
+  props = props or {}
+  ecs.check(props.id, "A colour needs an id, which keeps what is typed in its code.")
+  local shown = tostring(value or "")
+  local rowProps, swatchProps = { id = props.id .. ":color", gap = 4, align = "center" }, {}
+
+  -- the row takes the place the colour has in its parent, and the swatch the rest of its props, so it grows when the colour does
+  for name, given in pairs(props) do
+    if name == "width" or name == "stretch" or name == "slot" or name == "fills" then
+      rowProps[name] = given
+    else
+      swatchProps[name] = given
+    end
+  end
+
+  rowProps.grow, rowProps.disabled = props.grow, props.disabled
+  local swatch = element("color", swatchProps)
+  swatch.value = shown
+  local code = elements.field(shown:upper(), {
+    id = props.id .. ":code",
+    fills = false,
+    disabled = props.disabled,
+    tooltip = props.alpha and "Colour code, #RRGGBB or #RRGGBBAA" or "Colour code, #RRGGBB",
+    -- a text that is not a colour keeps the field typing, as a number's does
+    onSubmit = function(text)
+      local color = inside.typedColor(text, props.alpha)
+
+      if color == nil then
+        return false
+      end
+
+      if color ~= shown:upper() and props.onChange then
+        props.onChange(color)
+      end
+    end,
+  })
+  -- the field is as wide as the longest code it takes, so it does not grow
+  code.codeDigits = props.alpha and 8 or 6
+  return elements.row(rowProps, { swatch, code })
 end
 
 -- A board shows blocks at their places, which its view moves and zooms, and wires between their pins (DESIGN 5). The plugin keeps the

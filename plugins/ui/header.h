@@ -1473,7 +1473,8 @@ static inline void Ui_OpenNotice(const char *kind, const char *text, const UiPro
     Ui_SetLabel(description, "value", text, props->spans);
 }
 
-/// @brief A colour, "#RRGGBB" or "#RRGGBBAA", in a buffer of a capacity, which the picker that a click opens changes; 10 bytes hold any. An empty buffer shows an empty swatch.
+/// @brief A colour, "#RRGGBB" or "#RRGGBBAA", in a buffer of a capacity: a swatch, whose picker a click opens, and a field of its code, where a typed code and Return
+/// change it; 10 bytes hold any. It needs an id. An empty buffer shows an empty swatch and field.
 /// @return Whether it changed.
 static inline bool Ui_Color(char *buffer, usz capacity, const UiProps *props)
 {

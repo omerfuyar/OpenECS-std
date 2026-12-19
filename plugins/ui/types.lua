@@ -120,10 +120,10 @@
 ---@field folds? table<string, false> The sections that ui keeps closed, by id.
 ---@field states? table<string, any> The components' states that persist, by their scoped key; a C state's bytes are a text.
 
----A colour element; a click opens a picker.
+---A colour element: a swatch, whose picker a click opens, and a field of its code.
 ---@class ui.ColorProps: ui.Props
 ---@field alpha? boolean Whether the picker has an alpha bar, and gives "#RRGGBBAA".
----@field onChange? fun(color: string) Gets the colour a press in the picker ends on, and each of the arrows, when it is another, as "#RRGGBB", or "#RRGGBBAA" with alpha.
+---@field onChange? fun(color: string) Gets the colour a press in the picker ends on, each of the arrows, and a typed code, when it is another, as "#RRGGBB", or "#RRGGBBAA" with alpha.
 
 ---A column of a table.
 ---@class ui.TableColumn
