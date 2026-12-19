@@ -1,5 +1,6 @@
 // The process standard plugin: runs programs with SDL's process functions, for terminals, build tools and linters (DESIGN 20).
 // A started program is a handle; a plugin takes what its output and errors hold when it wants, such as from a timer, as net does, so nothing blocks the tool.
+// A program launched on its own runs detached from the tool, which neither reads nor stops it.
 // It also opens a file or a folder with the system's program for it, and shows one in the system's file manager.
 
 #include "OpenECS.h"
@@ -126,9 +127,9 @@ static SDL_Environment *ProcessEnvironment(const ECSValue *environment, bool *re
     return made;
 }
 
-/// @brief Creates a program's process: its arguments, its folder unless it is empty, its environment unless it is nullptr, and how its input and
-/// output go.
-static SDL_Process *ProcessCreate(const char **arguments, const char *folder, SDL_Environment *environment, bool input, bool errorsToOutput)
+/// @brief The properties that create a program's process: its arguments, its folder unless it is empty, and its environment unless it is nullptr.
+/// Destroy them with SDL_DestroyProperties.
+static SDL_PropertiesID ProcessProperties(const char **arguments, const char *folder, SDL_Environment *environment)
 {
     SDL_PropertiesID properties = SDL_CreateProperties();
 
@@ -138,6 +139,20 @@ static SDL_Process *ProcessCreate(const char **arguments, const char *folder, SD
     }
 
     SDL_SetPointerProperty(properties, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)arguments);
+
+    if (folder[0] != '\0')
+    {
+        SDL_SetStringProperty(properties, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, folder);
+    }
+
+    return properties;
+}
+
+/// @brief Creates a program's process: its arguments, its folder unless it is empty, its environment unless it is nullptr, and how its input and
+/// output go.
+static SDL_Process *ProcessCreate(const char **arguments, const char *folder, SDL_Environment *environment, bool input, bool errorsToOutput)
+{
+    SDL_PropertiesID properties = ProcessProperties(arguments, folder, environment);
     SDL_SetNumberProperty(properties, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, input ? SDL_PROCESS_STDIO_APP : SDL_PROCESS_STDIO_NULL);
     SDL_SetNumberProperty(properties, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
 
@@ -149,11 +164,6 @@ static SDL_Process *ProcessCreate(const char **arguments, const char *folder, SD
     else
     {
         SDL_SetNumberProperty(properties, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, SDL_PROCESS_STDIO_APP);
-    }
-
-    if (folder[0] != '\0')
-    {
-        SDL_SetStringProperty(properties, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, folder);
     }
 
 #if defined(SDL_PLATFORM_WINDOWS)
@@ -172,13 +182,14 @@ static SDL_Process *ProcessCreate(const char **arguments, const char *folder, SD
 static int ProcessExitCode(SDL_Process *process, int code)
 {
 #if defined(SDL_PLATFORM_WINDOWS)
+    // without an id, 0 would name the system's idle process; STILL_ACTIVE is what Windows gives of a program that runs, so it is not taken as a code
     DWORD id = (DWORD)SDL_GetNumberProperty(SDL_GetProcessProperties(process), SDL_PROP_PROCESS_PID_NUMBER, 0);
-    HANDLE program = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+    HANDLE program = id != 0 ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id) : nullptr;
     DWORD exitCode = 0;
 
     if (program != nullptr)
     {
-        code = GetExitCodeProcess(program, &exitCode) ? (int)exitCode : code;
+        code = GetExitCodeProcess(program, &exitCode) && exitCode != STILL_ACTIVE ? (int)exitCode : code;
         CloseHandle(program);
     }
 #else
@@ -332,6 +343,38 @@ static ProcessHandle *ProcessStart(const ECSValue *command, const char *folder, 
     }
 
     return handle;
+}
+
+// the program is detached from the tool, as SDL's background does, with no input or output, and its process is let go at once: no handle
+// is left whose loss would kill it, so it suits a program that the user works in, such as a code editor
+static bool ProcessLaunch(const ECSValue *command, const char *folder, const ECSValue *environment, const char **retError)
+{
+    *retError = nullptr;
+    bool valid = false;
+    SDL_Environment *variables = ProcessEnvironment(environment, &valid, retError);
+    const char **arguments = valid ? ProcessArguments(command, retError) : nullptr;
+
+    if (arguments == nullptr)
+    {
+        SDL_DestroyEnvironment(variables);
+        return false;
+    }
+
+    SDL_PropertiesID properties = ProcessProperties(arguments, folder, variables);
+    SDL_SetBooleanProperty(properties, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+    SDL_Process *process = SDL_CreateProcessWithProperties(properties);
+    SDL_DestroyProperties(properties);
+    SDL_free((void *)arguments);
+    SDL_DestroyEnvironment(variables);
+
+    if (process == nullptr)
+    {
+        *retError = ProcessFail("the program cannot start");
+        return false;
+    }
+
+    SDL_DestroyProcess(process);
+    return true;
 }
 
 static SHUSlice ProcessRead(ProcessHandle *handle)
@@ -750,6 +793,13 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param environment Variables set for it, each NAME=VALUE, beside the tool's own; empty for the tool's alone\n"
          "@param error Why it cannot start; nothing if it starts\n"
          "@return The program; nothing if it cannot start. A program whose handle is gone is killed"},
+        {"launch", (ECSFunction)ProcessLaunch, "bool(value<string[]> command, string folder, value<string[]> environment, out string error)",
+         "Start a program that runs on its own, such as a code editor; the tool does not read it, wait for it or stop it\n"
+         "@param command The program, found on PATH unless it is a path, then its arguments\n"
+         "@param folder The folder it runs in; empty for the tool's\n"
+         "@param environment Variables set for it, each NAME=VALUE, beside the tool's own; empty for the tool's alone\n"
+         "@param error Why it cannot start; nothing if it starts\n"
+         "@return True if it started"},
         {"read", (ECSFunction)ProcessRead, "buffer(handle<process.process> process)",
          "Take what the program wrote to its output since the last read, without waiting\n"
          "@param process The program\n"

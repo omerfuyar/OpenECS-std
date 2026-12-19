@@ -161,7 +161,7 @@ local function openFile(file, line)
   local program = command[1] and resolve(command[1])
   if program then
     command[1] = program
-    if process.start(command, "", {}) then
+    if process.launch(command, "", {}) then
       return
     end
   end

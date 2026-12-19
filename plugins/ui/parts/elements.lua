@@ -628,18 +628,19 @@ function elements.color(value, props)
   props = props or {}
   ecs.check(props.id, "A colour needs an id, which keeps what is typed in its code.")
   local shown = tostring(value or "")
-  local rowProps, swatchProps = { id = props.id .. ":color", gap = 4, align = "center" }, {}
+  local rowProps, swatchProps = { id = props.id .. ":color", gap = 4, align = "center" }, { grow = 1 }
 
-  -- the row takes the place the colour has in its parent, and the swatch the rest of its props, so it grows when the colour does
+  -- the row takes the place the colour has in its parent, as a path's does, and the swatch the rest of its props and the row's room beside
+  -- the code, so it grows when the row does, given grow or filling a property
   for name, given in pairs(props) do
-    if name == "width" or name == "stretch" or name == "slot" or name == "fills" then
+    if name == "width" or name == "grow" or name == "stretch" or name == "slot" or name == "fills" then
       rowProps[name] = given
     else
       swatchProps[name] = given
     end
   end
 
-  rowProps.grow, rowProps.disabled = props.grow, props.disabled
+  rowProps.disabled = props.disabled
   local swatch = element("color", swatchProps)
   swatch.value = shown
   local code = elements.field(shown:upper(), {
@@ -662,7 +663,9 @@ function elements.color(value, props)
   })
   -- the field is as wide as the longest code it takes, so it does not grow
   code.codeDigits = props.alpha and 8 or 6
-  return elements.row(rowProps, { swatch, code })
+  local node = elements.row(rowProps, { swatch, code })
+  node.fills = node.fills ~= false
+  return node
 end
 
 -- A board shows blocks at their places, which its view moves and zooms, and wires between their pins (DESIGN 5). The plugin keeps the
