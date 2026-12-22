@@ -236,6 +236,13 @@ ecs.service.register({
         .. "@return The rectangle, in layout units, or nil if no element has the id or the panel was not shown yet",
     fn = services.rect,
   },
+  dropNote = {
+    sig = "value<string?>(handle<ecs.panel> panel)",
+    doc = "Give why the data dragged over a panel may not land where it is, which shows by the pointer: what onDragOver gave after false\n"
+        .. "@param panel The panel that the data is over\n"
+        .. "@return The text, or nil while the data may land or is not over the panel",
+    fn = services.dropNote,
+  },
   focus = {
     sig = "value<string?>(handle<ecs.panel> panel)",
     doc = "Give the id of the edited field\n"

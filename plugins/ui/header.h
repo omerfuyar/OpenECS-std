@@ -74,6 +74,7 @@ typedef struct UiDrop
     const ECSValue *value; // the dragged value
     f64 x;                 // the place on an element that is not a list, a table or a tree, in layout units; 0 on them
     f64 y;
+    const char *why; // onDragOver's, when it refuses: why, which ui shows by the pointer; it must live until the function returns
 } UiDrop;
 
 /// @brief A press on an item and a move of the drag threshold give the item, as onDrag does in Lua.
@@ -87,7 +88,7 @@ typedef bool (*UiDragFunction)(void *user, const ECSValue *item, const char **re
 /// @brief Says whether dragged data may land where it is, at each DragOver and at the drop, as onDragOver does in Lua.
 /// @param user The props' user.
 /// @param drop What onDrop would get; over an item, a new where gives the item that place, which the mark shows and onDrop gets.
-/// @return True to take the landing, false to refuse it: no mark, and a drop there goes to no onDrop.
+/// @return True to take the landing, false to refuse it: no mark, and a drop there goes to no onDrop; with drop->why set, ui says why by the pointer.
 typedef bool (*UiDragOverFunction)(void *user, UiDrop *drop);
 
 /// @brief Data dropped on an element, as onDrop gets it in Lua.
@@ -626,7 +627,7 @@ static inline UiDrop Ui__Drop(const ECSValue *args)
 }
 
 /// @brief Calls the C function of a token that a description gave ui, with the props' user and what ui gives, and fills what ui gets back: onDrag's
-/// type and value, onDragOver's false or new where, and nil for the others. ui.dispatcher keeps it, and ui calls it during the panel's events.
+/// type and value, onDragOver's false, a table of why or a new where, and nil for the others. ui.dispatcher keeps it, and ui calls it during the panel's events.
 static inline void Ui__Call(SHUSlice bytes, const ECSValue *args, ECSValue *retResult)
 {
     UiToken token;
@@ -662,7 +663,19 @@ static inline void Ui__Call(SHUSlice bytes, const ECSValue *args, ECSValue *retR
 
         if (!((UiDragOverFunction)token.function)(token.user, &drop))
         {
+            // a refusal that says why is a table of why, which ui gives Lua's way, false and why
+            ECSValue *why = nullptr;
             ECSValue_SetBool(retResult, false);
+
+            if (drop.why != nullptr && drop.why[0] != '\0')
+            {
+                ECSValue_SetTable(retResult);
+
+                if (ECSValue_SetTableField(retResult, "why", &why) || ECSValue_SetString(why, drop.why))
+                {
+                    ECSValue_SetBool(retResult, false);
+                }
+            }
         }
         else if (where != UI_BESIDE && drop.where != where && drop.where > UI_BESIDE && drop.where <= UI_INTO && ECSValue_SetString(retResult, UI__WHERE[drop.where]))
         {

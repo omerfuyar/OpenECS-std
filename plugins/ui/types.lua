@@ -69,7 +69,7 @@
 ---@field onMenu? fun(x: number, y: number) A release of the right button on it gives the place, in layout units, such as to open panel:openMenu there.
 ---@field onDrag? fun(): string?, any A press on it and a move of the drag threshold drag the type and the value that it gives as the core's data; nil drags nothing.
 ---@field onDrop? fun(dataType: string, value: any, x: number, y: number) Data dropped on it, which the panel accepts, gives its type, its value and the place, in layout units, or in its board's units in a board's block.
----@field onDragOver? fun(dataType: string, value: any, x: number, y: number): boolean? Whether data dragged over it may land there, asked at each move and at the drop: false refuses it, nothing or true takes it.
+---@field onDragOver? fun(dataType: string, value: any, x: number, y: number): boolean?, string? Whether data dragged over it may land there, asked at each move and at the drop: false refuses it, nothing or true takes it. A text after false says why, which shows by the pointer while the data is there.
 ---@field selectable? boolean false keeps a list's child, such as a heading, from being an item.
 ---@field slot? "heading"|"title"|"start"|"end" Where it stands in its parent: "heading" at a section's heading's right; "title" at a block's
 ---title's right; "start" before a property's label, and "end" after its control.
@@ -97,7 +97,7 @@
 ---@field onMenu? fun(item: integer?, x: number, y: number) A right click gives the item under it, which a right press chose if it was not, or nil beside the items, and the place.
 ---@field onDrag? fun(item: integer): string?, any A press on an item and a move of the drag threshold give the item; the type and the value that it gives are dragged as the core's data, and nil drags nothing.
 ---@field onDrop? fun(item: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) Data dropped on an item gives it, and whether it landed on its upper or lower half, or the place that onDragOver gave; nil and nil beside the items.
----@field onDragOver? fun(item: integer?, where: "before"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil Whether data dragged there may land, asked at each move and at the drop with what onDrop would get: false refuses it, nothing or true takes it, and over an item another where gives it that place, which the mark shows and onDrop gets.
+---@field onDragOver? fun(item: integer?, where: "before"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil, string? Whether data dragged there may land, asked at each move and at the drop with what onDrop would get: false refuses it, with a text after it that says why by the pointer, nothing or true takes it, and over an item another where gives it that place, which the mark shows and onDrop gets.
 
 ---A section: a box that folds, its heading an arrow, an icon and a title over its children. Without open, ui keeps whether it is open in
 ---the panel's saved state.
@@ -143,7 +143,7 @@
 ---@field onMenu? fun(row: integer?, x: number, y: number)
 ---@field onDrag? fun(row: integer): string?, any As a list's.
 ---@field onDrop? fun(row: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) As a list's.
----@field onDragOver? fun(row: integer?, where: "before"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil As a list's.
+---@field onDragOver? fun(row: integer?, where: "before"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil, string? As a list's.
 ---@field onSort? fun(column: string) A click on a title gives its column's id.
 ---@field sort? string The id of the column the rows are sorted by, which shows an arrow.
 ---@field ascending? boolean The arrow points up.
@@ -174,7 +174,7 @@
 ---@field onMenu? fun(id: any, x: number, y: number) A right click gives the node's id, or nil beside the nodes, and the place.
 ---@field onDrag? fun(id: any): string?, any As a list's, with the node's id.
 ---@field onDrop? fun(id: any, where: "before"|"into"|"after"|nil, dataType: string, value: any) Data dropped on a node gives its id, and where it landed: before it on its upper quarter, after it on its lower quarter, and into it between, or the place that onDragOver gave; nil and nil beside the nodes.
----@field onDragOver? fun(id: any, where: "before"|"into"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil As a list's, with the node's id.
+---@field onDragOver? fun(id: any, where: "before"|"into"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil, string? As a list's, with the node's id.
 ---@field onToggle? fun(id: any, open: boolean) A click on an arrow gives the node's id and its new state.
 ---@field onMark? fun(id: any, mark: any, on: boolean) A click on a node's mark gives the node's id, the mark's id and its new state.
 
@@ -198,7 +198,7 @@
 ---@field onOpen? fun(id: any) A double click on a block, or Return on the chosen one, gives its id.
 ---@field onMenu? fun(x: number, y: number, block: any?) A right click gives the place, in layout units, and the block under it, which a right press chose if it was not, or nil beside the blocks; ui.boardPoint gives the place on the board.
 ---@field onDrop? fun(dataType: string, value: any, x: number, y: number, block: any?) Data dropped on the board gives its type, its value, the place in the board's units, and the block under it or nil.
----@field onDragOver? fun(dataType: string, value: any, x: number, y: number, block: any?): boolean? As onDrop gets it, whether the data may land there.
+---@field onDragOver? fun(dataType: string, value: any, x: number, y: number, block: any?): boolean?, string? As onDrop gets it, whether the data may land there, and why not after false.
 
 ---A block of a board: a title bar over its children, at its place on the board.
 ---@class ui.BlockProps: ui.Props

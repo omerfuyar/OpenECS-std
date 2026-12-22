@@ -700,7 +700,25 @@ end
 -- quarter, after it in its lower quarter and into it between. The element's onDragOver, with what onDrop would get, refuses the landing with
 -- false, or gives an item another place. While data is dragged over the panel, the same element keeps the mark of where it would land, which
 -- paint draws, until the data leaves
+-- says why dragged data may not land where it is, by the pointer, as a tooltip, while the data is over that place (similar to Unreal's drag
+-- notes); nil takes it away. It follows the pointer, so it shows again at each move
+local function noteDrop(panel, state, text, x, y)
+  if text == nil and state.dropNote == nil then
+    return
+  end
+
+  hideTooltip(state)
+  state.dropNote = text
+
+  if text then
+    local scale = state.scale
+    state.tooltipShown = panel:showTooltip((x + 12) * scale, (y - 6) * scale, 24 * scale, text, nil)
+    state.tooltipHost = state.tooltipShown and panel or nil
+  end
+end
+
 local function handleDrop(panel, state, x, y, event)
+  local pointerX, pointerY = x, y
   local node = event.type ~= "dragLeave" and find(state.root, x, y, function(node)
     return node.onDrop ~= nil or (isListItem(node) and node.list.onDrop ~= nil)
   end) or nil
@@ -729,21 +747,27 @@ local function handleDrop(panel, state, x, y, event)
     end
   end
 
-  -- the tool's answer: nil or true takes the landing as it is, false refuses it, and an item takes another place
-  local answer = nil
+  -- the tool's answer: nil or true takes the landing as it is, false refuses it, with why after it if it says, and an item takes another place
+  local answer, why = nil, nil
 
   if not node then
     answer = false
   elseif where then
-    answer = node.list.onDragOver and node.list.onDragOver(node.itemIndex, where, event.dataType, event.value)
+    if node.list.onDragOver then
+      answer, why = node.list.onDragOver(node.itemIndex, where, event.dataType, event.value)
+    end
   elseif isList(node) then
-    answer = node.onDragOver and node.onDragOver(nil, nil, event.dataType, event.value)
-  else
-    answer = node.onDragOver and node.onDragOver(event.dataType, event.value, x, y, block)
+    if node.onDragOver then
+      answer, why = node.onDragOver(nil, nil, event.dataType, event.value)
+    end
+  elseif node.onDragOver then
+    answer, why = node.onDragOver(event.dataType, event.value, x, y, block)
   end
 
   ecs.check(answer == nil or answer == true or answer == false or answer == "before" or answer == "after" or answer == "into",
     "onDragOver gives nothing, true, false, \"before\", \"after\" or \"into\".")
+  ecs.check(why == nil or (answer == false and type(why) == "string"), "onDragOver gives why only after false, as a text.")
+  noteDrop(panel, state, event.type == "dragOver" and answer == false and why ~= "" and why or nil, pointerX, pointerY)
 
   if answer == false then
     node = nil
