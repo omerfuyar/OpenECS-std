@@ -2,6 +2,7 @@
 # Formats the plugins' C files with clang-format and checks them with clang-tidy (.clang-format, .clang-tidy), and checks the Lua files with
 # the Lua language server when it is installed, for agents before they commit.
 # With no files named, it takes the C files of plugins/ and the Lua files that differ from dev, committed or not.
+# Of the files named, it takes only C files and Lua files, so a document named with them is left as it is.
 # CLANG_FORMAT names clang-format, as format.sh's does, clang-format if it is not set.
 # It prints only the problems, and fails when clang-tidy or the Lua language server finds one.
 # It runs in the std/ folder of an OpenECS checkout. clang-tidy reads each file's compile command from the compilation database that shuild writes here in OpenECS's Debug build.
@@ -22,7 +23,7 @@ lua=
 for file in "$@"; do
     case "$file" in
     *.lua) [ -f "$file" ] && lua="$lua $file" ;;
-    *) [ -f "$file" ] && files="$files $file" ;;
+    *.c | *.h) [ -f "$file" ] && files="$files $file" ;;
     esac
 done
 
