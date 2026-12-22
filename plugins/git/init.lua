@@ -153,13 +153,17 @@ local function queue(fn)
 end
 
 -- Runs git in the task's folder and waits for it, without blocking the tool. Gives whether it succeeded, its output and its errors; an input
--- goes to its input, which is closed after it.
-local function git(args, input)
+-- goes to its input, which is closed after it, and an index names the index file that it works on in place of the repository's.
+local function git(args, input, index)
   local command = { "git", "-c", "core.quotePath=false" }
   for _, arg in ipairs(args) do
     command[#command + 1] = arg
   end
-  local program, why = process.start(command, taskFolder, ENVIRONMENT)
+  local environment = ENVIRONMENT
+  if index then
+    environment = { ENVIRONMENT[1], ENVIRONMENT[2], "GIT_INDEX_FILE=" .. index }
+  end
+  local program, why = process.start(command, taskFolder, environment)
   if not program then
     return false, "", tostring(why)
   end
@@ -328,13 +332,22 @@ local function read()
     if inside then
       prefix = prefix:gsub("[\r\n]+$", "")
       found.changes, found.conflicts = {}, {}
+      local byPath = {}
       local _, status = git({ "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", "." })
       for entry in status:gmatch("([^%z]+)%z") do
         local x, y, path = entry:sub(1, 1), entry:sub(2, 2), inFolder(entry:sub(4), prefix)
         if x == "U" or y == "U" or (x == "A" and y == "A") or (x == "D" and y == "D") then
           found.conflicts[#found.conflicts + 1] = { path = path, x = x, y = y }
         else
-          found.changes[#found.changes + 1] = { path = path, letter = letterOf(x, y), x = x, y = y }
+          -- a file that the index removes and that is still on the disk, such as one that Add to .gitignore took out of the
+          -- repository, is listed twice, removed and new: it is one change, a removal
+          local twice = byPath[path]
+          if twice and (x == "D" or twice.x == "D") then
+            twice.x, twice.y, twice.letter = "D", "?", "D"
+          else
+            byPath[path] = { path = path, letter = letterOf(x, y), x = x, y = y }
+            found.changes[#found.changes + 1] = byPath[path]
+          end
         end
       end
       table.sort(found.changes, function(a, b)
@@ -489,6 +502,42 @@ local function tickedPaths()
   return list
 end
 
+-- Commits the ticked files alone, whatever git's staging area holds, so staging is done behind the button, as git commit --only does: in an
+-- index of its own, made from the last commit, each file is added as it is on the disk, or taken out where the repository's index takes it
+-- out, such as a file that Add to .gitignore took out and that stays on the disk; then the repository's index takes those files from the
+-- new commit, and the files left unticked keep their changes. A task.
+local function commitPaths(paths, text)
+  local added, removed = {}, {}
+  local byPath = {}
+  for _, change in ipairs(repo.changes or {}) do
+    byPath[change.path] = change
+  end
+  for _, path in ipairs(paths) do
+    local list = byPath[path] and byPath[path].x == "D" and removed or added
+    list[#list + 1] = path
+  end
+  local _, index = git({ "rev-parse", "--git-path", "index.git-panel" })
+  index = index:gsub("[\r\n]+$", "")
+  index = (index:sub(1, 1) == "/" or index:match("^%a:[/\\]")) and index or taskFolder .. index
+  local hasHead = git({ "rev-parse", "-q", "--verify", "HEAD" })
+  local ok, out, err = git({ "read-tree", hasHead and "HEAD" or "--empty" }, nil, index)
+  if ok and #added > 0 then
+    ok, out, err = git({ "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul" }, table.concat(added, "\0") .. "\0", index)
+  end
+  if ok and #removed > 0 then
+    ok, out, err = git({ "--literal-pathspecs", "rm", "-q", "-r", "--cached", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul" },
+      table.concat(removed, "\0") .. "\0", index)
+  end
+  if ok then
+    ok, out, err = git({ "commit", "-q", "-m", text }, nil, index)
+  end
+  fs.remove(index)
+  if ok then
+    git({ "--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul" }, table.concat(paths, "\0") .. "\0")
+  end
+  return ok, out, err
+end
+
 local function commit()
   if message:match("^%s*$") then
     return say("warning", "Write what changed in the message first.")
@@ -512,12 +561,7 @@ local function commit()
       -- a merge commits what the pull brought with the conflicts' resolutions, all at once, as git makes no merge of some files
       ok, out, err = git({ "commit", "-q", "-m", text })
     else
-      -- the ticked files alone, whatever git's staging area held: staging is done behind the button
-      local input = table.concat(paths, "\0") .. "\0"
-      ok, out, err = git({ "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul" }, input)
-      if ok then
-        ok, out, err = git({ "--literal-pathspecs", "commit", "-q", "-m", text, "--pathspec-from-file=-", "--pathspec-file-nul" }, input)
-      end
+      ok, out, err = commitPaths(paths, text)
     end
     if ok then
       message = ""
