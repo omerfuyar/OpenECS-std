@@ -720,12 +720,13 @@ local function removeSubmodule(sub)
       ok, out, err = git({ "-C", repo.top or "", "rm", "-q", "-f", "--", sub.path })
     end
     if ok then
-      -- the submodule's repository, which git keeps in its own folder so that a deinit loses no commits, goes with it
+      -- the submodule's repository, which git keeps in its own folder so that a deinit loses no commits, goes to the system's trash, where
+      -- the user gets it back; deleting it would fail on Windows, where git's objects are read-only
       local _, kept = git({ "rev-parse", "--git-path", "modules/" .. sub.name })
       kept = kept:gsub("[\r\n]+$", "")
       kept = (kept:sub(1, 1) == "/" or kept:match("^%a:[/\\]")) and kept or taskFolder .. kept
       if fs.info(kept) then
-        local removed, problem = fs.remove(kept)
+        local removed, problem = fs.trash(kept)
         ok, err = removed, tostring(problem)
       end
     end
