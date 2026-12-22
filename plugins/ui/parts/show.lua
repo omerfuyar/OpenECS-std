@@ -88,7 +88,8 @@ local function handleEventIn(panel, event)
     elseif scroll and scroll.type == "board" then
       return board.zoom(panel, scroll, x, y, down)
     elseif scroll then
-      state.scroll[scroll.id] = (state.scroll[scroll.id] or 0) - down * size.wheelStep
+      local farthest = math.max(0, (scroll.layout.contentHeight or 0) - (scroll.layout.height or 0))
+      state.scroll[scroll.id] = clamp((state.scroll[scroll.id] or 0) - down * size.wheelStep, 0, farthest)
       panel:redraw()
       return true
     end
@@ -826,15 +827,22 @@ end
 -- the items of a long list that are in view, or near it, so a panel builds only those: first and last are numbers from 1, and last is less than
 -- first when none shows
 function services.range(panel, id, count)
+  if count <= 0 then
+    return 1, 0
+  end
+
   local state = panelState(panel)
   local kept = listKept(state, id)
-  local offset, view = state.scroll[id] or 0, kept.view > 0 and kept.view or state.height
+  local view = kept.view > 0 and kept.view or state.height
   local first, last, top = 1, 0, 0
 
   -- a panel not shown yet builds every item once, so the list learns its heights
   if not view then
     return 1, count
   end
+
+  local lastTop, lastHeight = itemSpan(kept, count, 0)
+  local offset = clamp(state.scroll[id] or 0, 0, math.max(0, lastTop + lastHeight - view))
 
   for i = 1, count do
     local bottom = top + itemHeight(kept, i)
