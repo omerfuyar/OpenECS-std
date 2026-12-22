@@ -409,7 +409,7 @@ ecs.service.register({
     sig = "value<ui.Element>(value<ui.BoardProps> props, value<ui.Element[]?> blocks)",
     doc = "Blocks at their places, which the view moves and zooms, and wires between their pins; the plugin keeps the places, the wires and the chosen blocks\n"
         .. "@param props The board's properties (ui.BoardProps), which must have an id\n"
-        .. "@param blocks The blocks, which ui.block makes, the last on top; none if nil\n"
+        .. "@param blocks The blocks, which ui.block makes, the last on top, and the frames behind them, which ui.frame makes; none if nil\n"
         .. "@return The board",
     fn = elements.board,
   },
@@ -420,6 +420,13 @@ ecs.service.register({
         .. "@param children The elements below the title bar, from the top; one that is false is left out; none if nil\n"
         .. "@return The block",
     fn = elements.block,
+  },
+  frame = {
+    sig = "value<ui.Element>(value<ui.FrameProps> props)",
+    doc = "A frame of a board: a titled box behind the blocks, whose title bar moves it with the blocks wholly inside it, and whose corner sizes it\n"
+        .. "@param props The frame's properties (ui.FrameProps), which must have an id, x, y, width and height\n"
+        .. "@return The frame",
+    fn = elements.frame,
   },
   pin = {
     sig = "value<ui.Element>(string id, value<ui.PinProps?> props)",

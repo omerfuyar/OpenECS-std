@@ -10,7 +10,7 @@ local wrapKept, layoutSpans, loadImageCached, spare = shared.wrapKept, shared.la
 -- Layout keeps its results in each node's layout table: its natural size, its rectangle in the surface, and what was measured to draw it.
 -- The node's own fields stay the props it was described with.
 
-local CONTAINERS = { column = true, row = true, scroll = true, block = true }
+local CONTAINERS = { column = true, row = true, scroll = true, block = true, frame = true }
 
 -- elements that take the whole width of a column when nothing says otherwise
 local WIDE = { field = true, key = true, dropdown = true, selector = true, slider = true, separator = true, graph = true, curve = true, gradient = true }

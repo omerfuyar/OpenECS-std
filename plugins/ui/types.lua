@@ -194,7 +194,7 @@
 ---@field minZoom? number The least zoom, 0.25 if missing.
 ---@field maxZoom? number The greatest zoom, 2 if missing.
 ---@field onSelect? fun(id: any, how: "toggle"|"range"|nil, between: any[]?) A press on a block gives its id, with Shift or Ctrl how "toggle"; a rectangle that a drag beside the blocks draws gives the first of its blocks, "range" and all of them, with the chosen ones before them with Shift or Ctrl; a click beside the blocks gives nil, "range" and none.
----@field onMove? fun(places: table<any, { x: number, y: number }>) A drag of blocks, at its release, or an arrow key on the chosen ones, gives their new places by id.
+---@field onMove? fun(places: table<any, { x: number, y: number, width: number?, height: number? }>) A drag of blocks, at its release, or an arrow key on the chosen ones, gives their new places by id; a frame's drag gives the blocks inside it too, and a drag of its corner its new width and height.
 ---@field onOpen? fun(id: any) A double click on a block, or Return on the chosen one, gives its id.
 ---@field onMenu? fun(x: number, y: number, block: any?) A right click gives the place, in layout units, and the block under it, which a right press chose if it was not, or nil beside the blocks; ui.boardPoint gives the place on the board.
 ---@field onDrop? fun(dataType: string, value: any, x: number, y: number, block: any?) Data dropped on the board gives its type, its value, the place in the board's units, and the block under it or nil.
@@ -207,6 +207,18 @@
 ---@field y number Its top on the board.
 ---@field title? string The title bar's text.
 ---@field color? ecs.Color The title bar's colour, "tabRow" if missing. A child with slot = "title", such as a small button, stands at the title bar's end.
+
+---A frame of a board: a titled box behind the blocks, at its place and of its size on the board. A drag of its title bar moves it with the
+---blocks wholly inside it, and a drag of its bottom right corner sizes it, each through the board's onMove, which gives a frame's width and
+---height too; a press on its title bar chooses it through onSelect, as a block's does.
+---@class ui.FrameProps: ui.Props
+---@field id string
+---@field x number Its left on the board, in the board's units.
+---@field y number Its top on the board.
+---@field width number Its width, in the board's units.
+---@field height number Its height, title bar included.
+---@field title? string The title bar's text.
+---@field color? ecs.Color The title bar's colour, and the box's, seen through, "tabRow" if missing.
 
 ---A pin of a block, where wires leave and arrive; it drags with onDrag, and takes a wire with onDrop.
 ---@class ui.PinProps: ui.Props

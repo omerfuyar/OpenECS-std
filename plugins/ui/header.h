@@ -1712,7 +1712,7 @@ static inline const char *Ui__BoardKey(char *buffer, usz capacity, const char *c
 }
 
 /// @brief Opens a board: blocks at their places, which the view moves and zooms, and wires between their pins, until Ui_Close; the next
-/// descriptions are its blocks, which Ui_OpenBlock opens. It takes what the board got, a choice and a move, which its blocks apply to their places
+/// descriptions are its blocks, which Ui_OpenBlock opens, and its frames, which Ui_Frame describes. It takes what the board got, a choice and a move, which its blocks apply to their places
 /// and to whether they are chosen. Its props need an id, which keeps the view.
 static inline void Ui_OpenBoard(const UiWire *wires, const UiProps *props)
 {
@@ -1750,20 +1750,22 @@ static inline void Ui_OpenBoard(const UiWire *wires, const UiProps *props)
     }
 }
 
-/// @brief Opens a block of the board that is open: a title bar of its props' title, in their colour, over the next descriptions, until Ui_Close, at x, y
-/// of the board. A drag of the board's blocks or an arrow writes their new places in x and y, and a press, a Ctrl click or a rectangle writes whether
-/// it is chosen in chosen. Its props need an id.
-/// @return Whether its place or its choice changed, which UI_CHANGED says too; UI_CHANGED of the board says whether any did.
-static inline bool Ui_OpenBlock(f64 *x, f64 *y, bool *chosen, const UiProps *props)
+/// @brief What the board that is open got for one of its blocks or frames by its props' id: its new place in x and y, and for a frame its new size in
+/// width and height, from a move, and whether it is chosen in chosen, from a choice. width and height may be nullptr, for a block.
+static inline void Ui__BoardItem(f64 *x, f64 *y, f64 *width, f64 *height, bool *chosen, const UiProps *props)
 {
     char key[32];
     const ECSValue *kept = Ui_current->kept;
     const ECSValue *place = ECSValue_GetTableField(ECSValue_GetTableField(ECSValue_GetTableField(kept, Ui__BoardKey(key, sizeof(key), "onMove")), "value"), props->id);
     const ECSValue *chose = ECSValue_GetTableField(kept, Ui__BoardKey(key, sizeof(key), "onSelect"));
-    f64 wasX = *x, wasY = *y;
-    bool was = *chosen;
     *x = ECSValue_GetNumber(ECSValue_GetTableField(place, "x"), *x);
     *y = ECSValue_GetNumber(ECSValue_GetTableField(place, "y"), *y);
+
+    if (width != nullptr && height != nullptr)
+    {
+        *width = ECSValue_GetNumber(ECSValue_GetTableField(place, "width"), *width);
+        *height = ECSValue_GetNumber(ECSValue_GetTableField(place, "height"), *height);
+    }
 
     if (ECSValue_GetType(chose) == ECSValueType_Table)
     {
@@ -1792,12 +1794,41 @@ static inline bool Ui_OpenBlock(f64 *x, f64 *y, bool *chosen, const UiProps *pro
             *chosen = pressed;
         }
     }
+}
 
+/// @brief Opens a block of the board that is open: a title bar of its props' title, in their colour, over the next descriptions, until Ui_Close, at x, y
+/// of the board. A drag of the board's blocks or an arrow writes their new places in x and y, and a press, a Ctrl click or a rectangle writes whether
+/// it is chosen in chosen. Its props need an id.
+/// @return Whether its place or its choice changed, which UI_CHANGED says too; UI_CHANGED of the board says whether any did.
+static inline bool Ui_OpenBlock(f64 *x, f64 *y, bool *chosen, const UiProps *props)
+{
+    f64 wasX = *x, wasY = *y;
+    bool was = *chosen;
+    Ui__BoardItem(x, y, nullptr, nullptr, chosen, props);
     ECSValue *description = Ui_Open("block", props);
     Ui_SetNumber(description, "x", *x);
     Ui_SetNumber(description, "y", *y);
     Ui_SetBool(description, "chosen", *chosen);
     return Ui__Note(Ui_current->changed, props->id, *x != wasX || *y != wasY || *chosen != was);
+}
+
+/// @brief Describes a frame of the board that is open: a titled box behind the blocks, of its props' title and colour, at x, y of the board and of
+/// width and height. A drag of its title bar writes its new place in x and y, as the blocks wholly inside it write theirs, a drag of its corner its
+/// new size in width and height, and a press or a Ctrl click on its title bar writes whether it is chosen in chosen. Its props need an id.
+/// @return Whether its place, its size or its choice changed, which UI_CHANGED says too.
+static inline bool Ui_Frame(f64 *x, f64 *y, f64 *width, f64 *height, bool *chosen, const UiProps *props)
+{
+    f64 wasX = *x, wasY = *y, wasWidth = *width, wasHeight = *height;
+    bool was = *chosen;
+    Ui__BoardItem(x, y, width, height, chosen, props);
+    UiProps sized = *props;
+    sized.width = *width;
+    sized.height = *height;
+    ECSValue *description = Ui_Add("frame", &sized);
+    Ui_SetNumber(description, "x", *x);
+    Ui_SetNumber(description, "y", *y);
+    Ui_SetBool(description, "chosen", *chosen);
+    return Ui__Note(Ui_current->changed, props->id, *x != wasX || *y != wasY || *width != wasWidth || *height != wasHeight || *chosen != was);
 }
 
 /// @brief A pin of a block, where the board's wires leave and arrive, anywhere in the block; its props' onDrag drags it, with its id as the item,
@@ -1884,6 +1915,7 @@ static inline const char *Ui_OpenedBlock(const char *id)
 #define UI_PICTURE(image, ...) Ui_SetHandle(Ui_Add("image", &(UiProps){__VA_ARGS__}), "value", "draw.image", (image))
 #define UI_LABEL(...) ((const UiSpan[]){__VA_ARGS__, {0}})
 #define UI_PIN(id, ...) Ui_Pin((id), &(UiProps){__VA_ARGS__})
+#define UI_FRAME(x, y, width, height, chosen, ...) Ui_Frame((x), (y), (width), (height), (chosen), &(UiProps){__VA_ARGS__})
 #define UI_ICON(name, ...) Ui_SetString(Ui_Add("icon", &(UiProps){__VA_ARGS__}), "value", (name))
 
 /// @brief Whether the column or row with an id, whose props have onClick = true, was clicked since the last draw.

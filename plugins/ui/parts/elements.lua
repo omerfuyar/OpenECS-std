@@ -680,7 +680,7 @@ function elements.board(props, blocks)
   end
 
   for _, block in ipairs(node.children) do
-    ecs.check(block.type == "block", "A board holds blocks, which ui.block makes.")
+    ecs.check(block.type == "block" or block.type == "frame", "A board holds blocks and frames, which ui.block and ui.frame make.")
   end
 
   return node
@@ -705,6 +705,17 @@ function elements.block(props, children)
   node.children[1] = elements.row({ id = props.id .. ":title", padding = size.paddingY, gap = size.paddingY, align = "center", background = node.color or "tabRow" }, title)
   node.children[2] = elements.column({ id = props.id .. ":body", padding = node.padding or styles.item.padding, gap = node.gap or styles.item.padding / 2 }, body)
   node.padding, node.gap = nil, nil
+  return node
+end
+
+-- a frame of a board: a titled box behind the blocks, at x, y of the board and of its width and height, whose title bar moves it with the
+-- blocks wholly inside it, and whose corner sizes it (DESIGN 5). It holds no elements: the blocks inside it are the board's
+function elements.frame(props)
+  local node = element("frame", props, {})
+  ecs.check(node.id and type(node.x) == "number" and type(node.y) == "number" and type(node.width) == "number" and type(node.height) == "number",
+    "A frame needs an id, its place on the board as x and y, and its width and height.")
+  node.children[1] = elements.row({ id = props.id .. ":title", padding = size.paddingY, align = "center", background = node.color or "tabRow" },
+    { elements.text(node.title or "", { grow = 1 }) })
   return node
 end
 
