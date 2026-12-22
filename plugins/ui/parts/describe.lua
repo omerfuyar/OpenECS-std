@@ -105,7 +105,7 @@ local ASKED = {
 local TAKES = {
   column = "children", row = "children", scroll = "children", list = "children",
   selector = "choices", tabs = "choices", dropdown = "choices",
-  table = "table", tree = "tree", section = "section", property = "property", notice = "notice", separator = "none", space = "none", board = "board", block = "block",
+  table = "table", tree = "tree", section = "section", property = "property", notice = "notice", separator = "none", space = "none", board = "board", block = "block", frame = "block",
 }
 
 -- an element from a description, built with the element functions, as Lua code builds it

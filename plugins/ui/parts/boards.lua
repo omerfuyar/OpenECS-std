@@ -91,6 +91,48 @@ function board.chosen(block)
   return on ~= nil and on.layout.chosen[block.id] == true
 end
 
+-- a frame's least size, in the board's units, which a drag of its corner keeps, and the side of its corner's square that the drag takes
+board.FRAME_MIN_WIDTH, board.FRAME_MIN_HEIGHT, board.FRAME_CORNER = 64, 48, 12
+
+-- a frame's box, seen through, in its colour: a theme colour's name is looked up, as draw looks it up, and a fifth of it shows
+function board.tint(color)
+  local hex = color or "tabRow"
+
+  if type(hex) == "string" and hex:sub(1, 1) ~= "#" then
+    hex = ecs.setting.get("ecs.color" .. hex:sub(1, 1):upper() .. hex:sub(2))
+  end
+
+  if type(hex) ~= "string" or not hex:match("^#%x%x%x%x%x%x") then
+    return nil
+  end
+
+  return hex:sub(1, 7) .. "33"
+end
+
+-- whether a box lies wholly inside another
+local function within(inner, outer)
+  return inner.x >= outer.x and inner.y >= outer.y and inner.x + inner.width <= outer.x + outer.width and inner.y + inner.height <= outer.y + outer.height
+end
+
+-- the frame at a point of the board, the last one on top, and the part of it there: "title", its title bar, or "corner", the square at its
+-- bottom right that sizes it; nil elsewhere, where a press is beside the blocks
+function board.frameAt(node, bx, by)
+  for i = #node.children, 1, -1 do
+    local frame = node.children[i]
+    local box = frame.layout
+
+    if frame.type == "frame" and bx >= box.x and by >= box.y and bx <= box.x + box.width and by <= box.y + box.height then
+      local title = frame.children[1].layout
+
+      if by <= title.y + title.height then
+        return frame, "title"
+      elseif bx >= box.x + box.width - board.FRAME_CORNER and by >= box.y + box.height - board.FRAME_CORNER then
+        return frame, "corner"
+      end
+    end
+  end
+end
+
 -- marks an element and what it holds as placed on a board, and keeps the board's pins by id
 function board.adopt(node, on, pins)
   node.layout.board = on
@@ -158,10 +200,22 @@ function board.arrange(node, state)
   layout.chosen, layout.pins, layout.view = chosen, {}, view
   view.zoom = clamp(view.zoom, node.minZoom or 0.25, node.maxZoom or 2)
 
+  local sizing = drag and drag.board == node.id and drag.moved and drag.resize
+
   for _, block in ipairs(node.children) do
     local box = block.layout
     local moved = moving and moving[block.id]
-    arrange(block, block.x + (moved and drag.dx or 0), block.y + (moved and drag.dy or 0), box.naturalWidth, box.naturalHeight, state)
+    local x, y = block.x + (moved and drag.dx or 0), block.y + (moved and drag.dy or 0)
+
+    -- a frame is as large as its width and height, which a drag of its corner changes while it drags
+    if block.type == "frame" then
+      local sized = sizing == block.id
+      arrange(block, x, y, math.max(board.FRAME_MIN_WIDTH, block.width + (sized and drag.dx or 0)),
+        math.max(board.FRAME_MIN_HEIGHT, block.height + (sized and drag.dy or 0)), state)
+    else
+      arrange(block, x, y, box.naturalWidth, box.naturalHeight, state)
+    end
+
     board.adopt(block, node, layout.pins)
   end
 
@@ -261,6 +315,25 @@ function inside.board()
   board.paintGrid(node, surface)
   board.view = { x = box.x - view.x * zoom, y = box.y - view.y * zoom, zoom = zoom }
   local pins = box.pins
+  local left, top = view.x, view.y
+  local right, bottom = left + box.width / zoom, top + box.height / zoom
+
+  -- the frames first, under the wires and the blocks: a box seen through, its title bar, and the mark of its corner
+  for _, frame in ipairs(node.children) do
+    local at = frame.layout
+
+    if frame.type == "frame" and at.x < right and at.x + at.width > left and at.y < bottom and at.y + at.height > top then
+      frame.background = board.tint(frame.color)
+      paint(frame, surface, state)
+      local c = board.FRAME_CORNER
+      triangle(surface, at.x + at.width - 2, at.y + at.height - c, at.x + at.width - 2, at.y + at.height - 2, at.x + at.width - c, at.y + at.height - 2,
+        frame.color or "tabRow")
+
+      if box.chosen[frame.id] then
+        draw.roundedOutline(surface, at.x - 1, at.y - 1, at.width + 2, at.height + 2, size.radius + 1, 2, "accent")
+      end
+    end
+  end
 
   for _, wire in ipairs(node.wires or {}) do
     local from, to = pins[wire.from], pins[wire.to]
@@ -272,13 +345,10 @@ function inside.board()
     end
   end
 
-  local left, top = view.x, view.y
-  local right, bottom = left + box.width / zoom, top + box.height / zoom
-
   for _, block in ipairs(node.children) do
     local at = block.layout
 
-    if at.x < right and at.x + at.width > left and at.y < bottom and at.y + at.height > top then
+    if block.type ~= "frame" and at.x < right and at.x + at.width > left and at.y < bottom and at.y + at.height > top then
       paint(block, surface, state)
 
       if box.chosen[block.id] then
@@ -370,8 +440,37 @@ function board.press(panel, state, event, node, x, y)
   leaveField(panel, state)
   state.keyTarget, state.showRing, state.pressed = node.id, false, nil
   local bx, by = board.point(node, x, y)
+  local frame, part = nil, nil
 
-  if block then
+  if not block then
+    frame, part = board.frameAt(node, bx, by)
+  end
+
+  if frame and part == "corner" then
+    -- a drag of a frame's corner sizes it, its corner on the grid
+    state.boardDrag = { board = node.id, resize = frame.id, x = bx, y = by, fromX = frame.x + frame.width, fromY = frame.y + frame.height,
+      dx = 0, dy = 0, moved = false }
+  elseif frame then
+    call(node.onSelect, frame.id, how, nil)
+
+    -- a frame moves with the blocks and the frames wholly inside it, and with the chosen ones when it is one of them
+    if not (how and chosen[frame.id]) then
+      local ids = { [frame.id] = true }
+
+      for _, other in ipairs(node.children) do
+        if other ~= frame and within(other.layout, frame.layout) then
+          ids[other.id] = true
+        end
+      end
+
+      for id in pairs(not how and chosen[frame.id] and chosen or {}) do
+        ids[id] = true
+      end
+
+      state.boardDrag = { board = node.id, block = frame.id, ids = ids, x = bx, y = by, fromX = frame.x, fromY = frame.y, dx = 0, dy = 0,
+        moved = false, alone = how == nil and chosen[frame.id] == true, clicks = event.clicks or 1, modified = event.ctrl or event.shift }
+    end
+  elseif block then
     call(node.onSelect, block.id, how, nil)
 
     if how or not chosen[block.id] then
@@ -479,13 +578,21 @@ function board.release(state, drag)
     for _, block in ipairs(node.children) do
       local box = block.layout
 
-      if not clicked and not seen[block.id] and box.x < right and box.x + box.width > left and box.y < bottom and box.y + box.height > top then
+      -- a rectangle chooses blocks, not the frames behind them
+      if block.type ~= "frame" and not clicked and not seen[block.id] and box.x < right and box.x + box.width > left and box.y < bottom and box.y + box.height > top then
         ids[#ids + 1] = block.id
       end
     end
 
     if not (clicked and drag.add) then
       call(node.onSelect, ids[1], "range", ids)
+    end
+  elseif drag.resize then
+    for _, frame in ipairs(node.children) do
+      if drag.moved and frame.id == drag.resize then
+        call(node.onMove, { [frame.id] = { x = frame.x, y = frame.y, width = math.max(board.FRAME_MIN_WIDTH, frame.width + drag.dx),
+          height = math.max(board.FRAME_MIN_HEIGHT, frame.height + drag.dy) } })
+      end
     end
   elseif drag.moved then
     local places = {}
@@ -559,6 +666,13 @@ function board.blockAt(node, x, y)
   local block = find(node, x, y, function(candidate)
     return candidate.type == "block"
   end)
+
+  -- a frame's title bar is its block there, for a menu and a drop
+  if not block then
+    local bx, by = board.point(node, x, y)
+    local frame, part = board.frameAt(node, bx, by)
+    block = part == "title" and frame or nil
+  end
 
   return block and block.id
 end
