@@ -758,6 +758,11 @@ function services.focus(panel)
   return panelState(panel).editing
 end
 
+-- why the data dragged over the panel may not land where it is, as onDragOver said, or nil
+function services.dropNote(panel)
+  return panelState(panel).dropNote
+end
+
 -- the id of the element whose tooltip shows, or nil
 function services.tooltip(panel)
   local state = panelState(panel)

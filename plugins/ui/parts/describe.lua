@@ -37,9 +37,17 @@ function services.describedFunctions(props, items, board)
     end
   end or nil
 
+  -- a C function's refusal that says why is a table of why, which Lua's gives as false and why
+  local function answered(answer)
+    if type(answer) == "table" then
+      return false, answer.why
+    end
+    return answer
+  end
+
   if items then
     props.onDragOver = onDragOver and function(item, where, dataType, value)
-      return onDragOver({ item = item, where = where, dataType = dataType, value = value })
+      return answered(onDragOver({ item = item, where = where, dataType = dataType, value = value }))
     end
     props.onDrop = onDrop and function(item, where, dataType, value)
       onDrop({ item = item, where = where, dataType = dataType, value = value })
@@ -56,7 +64,7 @@ function services.describedFunctions(props, items, board)
       return id
     end
     props.onDragOver = onDragOver and function(dataType, value, x, y, block)
-      return onDragOver({ item = item(block), dataType = dataType, value = value, x = x, y = y })
+      return answered(onDragOver({ item = item(block), dataType = dataType, value = value, x = x, y = y }))
     end
     props.onDrop = onDrop and function(dataType, value, x, y, block)
       onDrop({ item = item(block), dataType = dataType, value = value, x = x, y = y })
