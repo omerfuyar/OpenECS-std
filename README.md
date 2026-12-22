@@ -32,7 +32,7 @@ The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS):
 - **files:** a folder's files as a tree, to open, make, rename, move and delete them, with undo, which a tool tells how its files open, and which other plugins mark.
 - **viewer:** shows a file as what it is, through views: an image, a sound, a text, and the views that other plugins register.
 - **console:** a log that plugins add lines to, whose lines that name a file open it in a code editor.
-- **git:** a folder's version control with the git program, as Unity Version Control shows it: its changes to tick and commit, pulls and pushes, history, branches and conflicts, and marks of the changes in the files panel.
+- **git:** a folder's version control with the git program, as Unity Version Control shows it: its changes as a tree of folders to tick and commit, pulls and pushes, history, branches and conflicts, `.gitignore`, and the repository's remotes, identity, submodules and settings, and marks of the changes in the files panel.
 
 OpenECS ships all std plugins. This repository is a submodule of OpenECS, in its `std/` folder.
 
