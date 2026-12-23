@@ -1439,9 +1439,16 @@ static inline bool Ui_Key(char *buffer, usz capacity, const UiProps *props)
     return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
-/// @brief Opens a list, whose chosen item, from 1, is in selected; 0 for none. UI_CHANGED says whether a press chose another.
+/// @brief Opens a list, whose chosen item, from 1, is in selected; 0 for none. UI_CHANGED says whether a press chose another. A list whose
+/// selected is nullptr chooses nothing: Tab goes through its items that a click acts on and what is in them, and the arrows scroll it.
 static inline void Ui_OpenList(i32 *selected, const UiProps *props)
 {
+    if (selected == nullptr)
+    {
+        Ui_SetBool(Ui_Open("list", props), "chooses", false);
+        return;
+    }
+
     i32 was = *selected;
     *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(props->id, "onSelect"), "value"), *selected);
     Ui__Note(Ui_current->changed, props->id, *selected != was);

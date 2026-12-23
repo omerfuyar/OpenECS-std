@@ -135,7 +135,8 @@ local function build(panel, description)
   end
 
   services.describedFunctions(props, elementType == "list" or elementType == "table" or elementType == "tree", elementType == "board")
-  local callbacks = shallowCopy(CALLBACKS[elementType] or {})
+  -- a list that C gives no place for its chosen item chooses nothing
+  local callbacks = shallowCopy(description.chooses ~= false and CALLBACKS[elementType] or {})
 
   for _, callback in ipairs(ASKED[elementType] or {}) do
     if props[callback] == true then

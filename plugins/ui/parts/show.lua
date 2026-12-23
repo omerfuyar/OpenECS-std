@@ -304,7 +304,7 @@ function services.show(panel, surface, root)
     root = elements.column({ background = background, border = border, grow = 1 }, { root })
   end
   local width, height = surface.width / surface.scale, surface.height / surface.scale
-  state.scale = surface.scale
+  state.scale, state.height = surface.scale, height
   vars.textScale = surface.scale
 
   if vars.settingsChanged then
@@ -347,7 +347,6 @@ function services.show(panel, surface, root)
   inside.keepAnchors(state)
   state.scrolls = {}
   keepScrollOffsets(root, state)
-  state.height = height
 
   -- a long list whose built items do not reach the edges of its view, as items were shorter than the list guessed, is built again
   for _, list in ipairs(state.longLists or {}) do
@@ -833,11 +832,11 @@ function services.range(panel, id, count)
 
   local state = panelState(panel)
   local kept = listKept(state, id)
-  local view = kept.view > 0 and kept.view or state.height
+  -- a panel not shown yet builds as many as its window would show, and a popup, which has no place in a window, every one
+  local view = kept.view > 0 and kept.view or state.height or not state.popup and panel.place.windowHeight or 0
   local first, last, top = 1, 0, 0
 
-  -- a panel not shown yet builds every item once, so the list learns its heights
-  if not view then
+  if view <= 0 then
     return 1, count
   end
 
