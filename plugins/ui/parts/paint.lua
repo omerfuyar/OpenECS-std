@@ -115,19 +115,19 @@ local function paintSelector(node, surface, state, hover)
   draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, "button")
 
   for i, rect in ipairs(choiceRects(node)) do
-    local choice = node.choices[i]
+    local chosen = i == node.selected
     local over = hover and (state.pointerX or 0) >= rect.x and (state.pointerX or 0) < rect.x + rect.width
 
     -- the choice under the pointer lights, and takes the accent while it is pressed, as a button does
-    if choice == node.value or over then
+    if chosen or over then
       local pressed = over and state.pressed == node
-      draw.rounded(surface, rect.x, box.y, rect.width, box.height, size.radius, pressed and "accent" or choice == node.value and "selected" or "buttonHover")
+      draw.rounded(surface, rect.x, box.y, rect.width, box.height, size.radius, pressed and "accent" or chosen and "selected" or "buttonHover")
     end
 
     if node.labels and node.labels[i] then
       inside.choiceLabel(node, i, rect, surface, state, node.color)
     else
-      local shown = ellipsize(font, tostring(choice), textSize, rect.width - 2 * size.paddingX)
+      local shown = ellipsize(font, tostring(node.choices[i]), textSize, rect.width - 2 * size.paddingX)
       local width = measureText(font, shown, textSize)
       draw.text(surface, font, shown, rect.x + (rect.width - width) / 2, textY, textSize, node.color or "text")
     end
@@ -144,24 +144,24 @@ function inside.tabs()
   draw.fill(surface, box.x, box.y + box.height - 1, box.width, 1, "frame")
 
   for i, rect in ipairs(choiceRects(node)) do
-    local choice = node.choices[i]
+    local chosen = i == node.selected
     local over = hover and (state.pointerX or 0) >= rect.x and (state.pointerX or 0) < rect.x + rect.width
 
     -- the tab under the pointer lights, more while it is pressed, as a list's row does
-    if over and choice ~= node.value then
+    if over and not chosen then
       draw.rounded(surface, rect.x, box.y, rect.width, box.height - 1, size.radius, state.pressed == node and "selected" or "hover")
     end
 
-    if choice == node.value then
+    if chosen then
       draw.fill(surface, rect.x, box.y + box.height - 3, rect.width, 3, "accent")
     end
 
-    local color = choice == node.value and (node.color or "text") or "textDim"
+    local color = chosen and (node.color or "text") or "textDim"
 
     if node.labels and node.labels[i] then
       inside.choiceLabel(node, i, rect, surface, state, color)
     else
-      local shown = ellipsize(font, tostring(choice), textSize, rect.width - 2 * size.paddingX)
+      local shown = ellipsize(font, tostring(node.choices[i]), textSize, rect.width - 2 * size.paddingX)
       draw.text(surface, font, shown, rect.x + size.paddingX, textY, textSize, color)
     end
   end

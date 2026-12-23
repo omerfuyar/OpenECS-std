@@ -165,6 +165,35 @@ function acts.fold(heading)
   end
 end
 
+-- a click on the arrow of a tree's node opens or closes the node
+function acts.arrow(node)
+  local tree, index = node.tree, node.treeIndex
+
+  if tree.onToggle then
+    tree.onToggle(tree.ids[index], tree.folders[index] ~= "open")
+  end
+end
+
+-- a click on a mark of a tree's node gives the mark's new state
+function acts.mark(node)
+  local tree, mark = node.tree, node.mark
+
+  if tree.onMark then
+    tree.onMark(tree.ids[node.treeIndex], mark.id, not mark.on)
+  end
+end
+
+-- a click on a table's title gives its column to the table's onSort
+function acts.title(node)
+  node.sortBy(node.column)
+end
+
+-- the id of an element that gives none: its parent's, and its place among the parent's children. A character that no name holds is between them,
+-- as a plugin's ids are often names, such as those of the files log and log.1
+function inside.placeId(parent, place)
+  return parent .. "\1" .. place
+end
+
 local elements = {}
 
 function elements.column(props, children)
@@ -297,6 +326,7 @@ function elements.tree(nodes, props)
   end
 
   add(nodes or {}, 0, nil)
+  local treeInfo = { ids = ids, parents = parents, folders = folders, onToggle = props.onToggle, onMark = props.onMark }
 
   -- the row of a shown node
   local function buildRow(index)
@@ -309,11 +339,9 @@ function elements.tree(nodes, props)
     local arrow = elements.space({ width = size.checkSize, grow = 0 })
 
     if folder then
-      arrow = elements.row({ id = props.id .. ":" .. tostring(item.id) .. ":arrow", hoverBackground = "hover", onClick = function()
-        if props.onToggle then
-          props.onToggle(item.id, not shown)
-        end
-      end }, { element("disclosure", { open = shown }) })
+      arrow = elements.row({ id = props.id .. ":" .. tostring(item.id) .. ":arrow", hoverBackground = "hover", onClick = acts.arrow },
+        { element("disclosure", { open = shown }) })
+      arrow.acts, arrow.tree, arrow.treeIndex = true, treeInfo, index
     end
 
     local cells = {
@@ -334,12 +362,9 @@ function elements.tree(nodes, props)
           tooltip = mark.tooltip,
           keys = mark.keys,
           hoverBackground = "hover",
-          onClick = function()
-            if props.onMark then
-              props.onMark(item.id, mark.id, not mark.on)
-            end
-          end,
+          onClick = acts.mark,
         }, { elements.text(mark.label, { color = mark.on and "accent" or "textDim" }) })
+        cell.acts, cell.tree, cell.treeIndex, cell.mark = true, treeInfo, index, mark
         -- a press on a mark keeps the list's choice, and drags nothing
         cell.keepsChoice = true
         cells[#cells + 1] = cell
@@ -406,7 +431,6 @@ function elements.tree(nodes, props)
 
   -- the rows are built when the panel shows, for the shown nodes that ui.range names then: the list stands in for them until then
   local node = elements.list(listProps, {})
-  local treeInfo = { ids = ids, parents = parents, folders = folders, onToggle = props.onToggle }
   node.tree, node.dropInto = treeInfo, true
   spare.trees[#spare.trees + 1] = {
     node = node,
@@ -479,9 +503,13 @@ function elements.table(columns, rows, props)
         children[3] = element("disclosure", { open = not props.ascending, up = props.ascending == true })
       end
 
-      list[i] = elements.row({ id = not values and props.id .. ":title:" .. tostring(column.id) or nil, width = widths[i], onClick = not values and props.onSort and function()
-        props.onSort(column.id)
-      end or nil }, children)
+      local cell = elements.row({ id = not values and props.id .. ":title:" .. tostring(column.id) or nil, width = widths[i] }, children)
+
+      if not values and props.onSort then
+        cell.onClick, cell.acts, cell.sortBy, cell.column = acts.title, true, props.onSort, column.id
+      end
+
+      list[i] = cell
     end
 
     return list
@@ -607,7 +635,7 @@ function inside.prepare(node, state, panel, inSection, inScroll, disabled)
 
         if child then
           child.place = place + 1
-          child.id = child.id or node.id .. "." .. child.place
+          child.id = child.id or inside.placeId(node.id, child.place)
           inside.assignIds(child, state.ids)
           node.children[#node.children + 1] = child
         end
@@ -772,24 +800,27 @@ function inside.span(span)
   return setmetatable({ text = (span.icon or span.image) and "" or tostring(span.text or "") }, { __index = span })
 end
 
--- a label: a text, or a list of spans, as a text takes, so it can hold icons and images beside its words
+-- a label's spans and its plain text; a label is a text, or a list of spans, so it can hold icons and images beside its words, and a text
+-- alone has no spans
+local function readLabel(label)
+  if type(label) ~= "table" then
+    return nil, tostring(label)
+  end
+
+  local spans, plain = {}, {}
+
+  for i, span in ipairs(label) do
+    spans[i] = inside.span(span)
+    plain[i] = spans[i].text
+  end
+
+  return spans, table.concat(plain)
+end
+
 -- a text, or a list of spans; text keeps the plain text either way
 function elements.text(text, props)
   local node = element("text", props)
-
-  if type(text) == "table" then
-    local plain = {}
-    node.spans = {}
-
-    for i, span in ipairs(text) do
-      node.spans[i] = inside.span(span)
-      plain[i] = node.spans[i].text
-    end
-
-    node.text = table.concat(plain)
-  else
-    node.text = tostring(text)
-  end
+  node.spans, node.text = readLabel(text)
 
   -- a text with maxLines wraps, and shows at most that many lines
   ecs.check(node.maxLines == nil or (type(node.maxLines) == "number" and node.maxLines >= 1), "A text's maxLines is a number of lines, 1 or more.")
@@ -809,20 +840,7 @@ end
 -- a button whose label is a text, or a list of spans, as a text takes
 function elements.button(label, props)
   local node = element("button", props)
-
-  if type(label) == "table" then
-    node.spans = elements.text(label).spans
-    local plain = {}
-
-    for i, span in ipairs(node.spans) do
-      plain[i] = span.text
-    end
-
-    node.label = table.concat(plain)
-  else
-    node.label = tostring(label)
-  end
-
+  node.spans, node.label = readLabel(label)
   return node
 end
 
@@ -876,12 +894,13 @@ function elements.gradient(stops, props)
 end
 
 -- one of a few choices, side by side, or of a list of them in a popup
--- selected is the chosen one's number, from 1, and onChange gets the number of the one the user chooses, when it is another
+-- selected is the chosen one's number, from 1, and onChange gets the number of the one the user chooses, when it is another; two choices may
+-- show the same, as their numbers tell them apart
 local function choiceElement(elementType, selected, choices, props)
   local node = element(elementType, props)
-  local onChange = node.onChange
   node.choices = choices or {}
-  node.value, node.selected = node.choices[selected], nil
+  node.value = node.choices[selected]
+  node.selected = node.value ~= nil and selected or nil
 
   -- a selector's or tabs' tooltips and keys may be lists, one for each choice, which its tooltip shows over that choice
   ecs.check(node.tooltips == nil or (type(node.tooltips) == "table" and elementType == "selector"), "A selector's or tabs' tooltips are a list of texts, one for each choice.")
@@ -893,19 +912,7 @@ local function choiceElement(elementType, selected, choices, props)
     if type(choice) == "table" then
       ecs.check(elementType == "selector", "A dropdown's choices are texts.")
       node.labels = node.labels or {}
-      node.labels[i] = { spans = elements.text(choice).spans, font = node.font, size = node.size, layout = {} }
-    end
-  end
-
-  -- a dropdown's popup calls it after the panel's next show recycled the element, so it keeps the choices, not the element
-  local kept = node.choices
-
-  node.onChange = onChange and function(choice)
-    for i, each in ipairs(kept) do
-      if each == choice then
-        onChange(i)
-        return
-      end
+      node.labels[i] = { spans = readLabel(choice), font = node.font, size = node.size, layout = {} }
     end
   end
 
