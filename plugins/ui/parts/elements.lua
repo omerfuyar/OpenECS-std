@@ -950,9 +950,10 @@ local function readNumber(text)
   return number
 end
 
--- a field for a number, kept from min to max if they are given and rounded to step if it is given; onChange gets the number at each edit
--- that is a number or a sum, and onSubmit at Return; Up and Down change it by step, or by 1, and give it to both. A drag sideways gives
--- onChange each number with true second, so a tool can show a value that is dragged and wait for the typed one's Return
+-- a field for a number. What the user makes of it is kept from min to max if they are given and rounded to step if it is given: onChange
+-- gets the number at each edit that is a number or a sum, and onSubmit at Return; Up and Down change it by step, or by 1, and give it to
+-- both. A drag sideways gives onChange each number with true second, so a tool can show a value that is dragged and wait for the typed one's
+-- Return
 function elements.number(value, props)
   local node = elements.field("", props)
   local onChange, onSubmit = node.onChange, node.onSubmit
@@ -961,7 +962,8 @@ function elements.number(value, props)
   node.digits = node.digits or 3
   ecs.check(node.digits == nil or (type(node.digits) == "number" and node.digits >= 0 and node.digits <= 14 and node.digits % 1 == 0),
     "A number's digits are a whole number from 0 to 14.")
-  node.value = snapNumber(node, tonumber(value) or 0)
+  -- the field shows the number that it is given, also one that its limits and its step leave out, as a file may hold one
+  node.value = tonumber(value) or 0
   node.text = formatNumber(node.value)
 
   node.onChange = function(text, dragging)

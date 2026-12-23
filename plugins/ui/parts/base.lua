@@ -29,17 +29,18 @@ do
   end
 end
 
--- sizes in layout units, which the user can change as settings of the plugin
+-- sizes in layout units, which the user can change as settings of the plugin: each with its default, and its least and greatest value, at which a
+-- panel can still be used
 local SIZES = {
-  { "paddingX",       8,  "Horizontal padding inside buttons, fields, and lists" },
-  { "paddingY",       3,  "Vertical padding inside buttons, fields, and lists" },
-  { "checkSize",      14, "Size of checkboxes and slider knobs" },
-  { "fieldWidth",     120, "Default width of text fields and sliders" },
-  { "numberWidth",    64, "Default width of number fields" },
-  { "scrollbarWidth", 8,  "Width of scrollbars" },
-  { "radius",         3,  "Corner radius for widgets and popups (0 for square)" },
-  { "thumbMin",       24, "Minimum length of scrollbar thumbs" },
-  { "wheelStep",      48, "Scroll distance per mouse wheel step" },
+  { "paddingX",       8,   0,  40,   "Horizontal padding inside buttons, fields, and lists" },
+  { "paddingY",       3,   0,  40,   "Vertical padding inside buttons, fields, and lists" },
+  { "checkSize",      14,  6,  60,   "Size of checkboxes and slider knobs" },
+  { "fieldWidth",     120, 20, 1000, "Default width of text fields and sliders" },
+  { "numberWidth",    64,  20, 1000, "Default width of number fields" },
+  { "scrollbarWidth", 8,   4,  40,   "Width of scrollbars" },
+  { "radius",         3,   0,  30,   "Corner radius for widgets and popups (0 for square)" },
+  { "thumbMin",       24,  8,  200,  "Minimum length of scrollbar thumbs" },
+  { "wheelStep",      48,  1,  1000, "Scroll distance per mouse wheel step" },
 }
 
 local size = {}
@@ -57,7 +58,7 @@ local function readSizes()
 end
 
 for _, entry in ipairs(SIZES) do
-  ecs.setting.declare({ name = entry[1], type = "number", default = entry[2], description = entry[3] })
+  ecs.setting.declare({ name = entry[1], type = "number", default = entry[2], min = entry[3], max = entry[4], description = entry[5] })
 end
 
 -- whether the panels of ui.panelType draw on the GPU, where gpu can draw; a panel type takes it when it is registered, as its surface cannot

@@ -79,6 +79,15 @@ local function show(value)
   return tostring(value)
 end
 
+-- a setting's limits as its field's tooltip says them, such as "From 0.5 to 4", or nil when it has none
+local function limits(setting)
+  if setting.min and setting.max then
+    return ("From %s to %s"):format(show(setting.min), show(setting.max))
+  end
+
+  return setting.min and show(setting.min) .. " or more" or setting.max and show(setting.max) .. " or less" or nil
+end
+
 -- reads typed text as a value of a setting's type
 -- returns the value, or nil and what the value must be
 local function read(setting, typed)
@@ -165,10 +174,10 @@ local function step(setting, direction)
     end
 
     return choices[1]
-  elseif setting.type == "integer" then
-    return value + direction
-  elseif setting.type == "number" then
-    return value + direction
+  elseif setting.type == "integer" or setting.type == "number" then
+    -- the setting's step, or 1, within its limits; 14 digits give the number that a user would type, such as 1.15, not 1.1500000000000001
+    local stepped = tonumber(("%.14g"):format(value + direction * (setting.step or 1)))
+    return math.max(setting.min or -math.huge, math.min(setting.max or math.huge, stepped))
   end
 end
 
@@ -201,10 +210,22 @@ function Settings:control(setting)
         self:set(setting, path)
       end,
     })
-  elseif setting.type == "integer" then
-    return ui.number(setting.value, { id = id, grow = 1, step = 1, digits = 0, onSubmit = function(value) self:set(setting, value) end })
-  elseif setting.type == "number" then
-    return ui.number(setting.value, { id = id, grow = 1, digits = 3, onSubmit = function(value) self:set(setting, value) end })
+  elseif setting.type == "integer" or setting.type == "number" then
+    -- what is typed, dragged or stepped stays within the setting's limits, so no slip makes the tool unusable
+    local whole = setting.type == "integer"
+
+    return ui.number(setting.value, {
+      id = id,
+      grow = 1,
+      min = setting.min,
+      max = setting.max,
+      step = setting.step or whole and 1 or nil,
+      digits = whole and 0 or 3,
+      tooltip = limits(setting),
+      onSubmit = function(value)
+        self:set(setting, value)
+      end,
+    })
   end
 
   -- the other types are typed; a text that cannot be read shows as not valid, and Return saves one that can
@@ -397,12 +418,11 @@ end
 function Settings:testState()
   local chosen = self:chosenSetting()
 
-  -- whether the chosen setting's row shows whole in the window, which a test reads
+  -- whether the chosen setting's row shows whole in the window, which a test reads, and where its control is
   local row, list = chosen and ui.rect(self.panel, "row:" .. chosen.name), ui.rect(self.panel, "list")
   local inView = row ~= nil and list ~= nil and row.y >= list.y and row.y + row.height <= list.y + list.height
-  return { selected = self.chosen, inView = inView }
+  return { selected = self.chosen, inView = inView, control = chosen and ui.rect(self.panel, "value:" .. chosen.name) }
 end
-
 
 function Settings:event(event)
   if event.type == "shown" then
