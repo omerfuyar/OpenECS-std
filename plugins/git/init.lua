@@ -835,9 +835,10 @@ local function run(args, done, label)
 end
 
 -- Ignored files (OpenECS-std DESIGN 35). A line of .gitignore, as a pathspec of git's, matches names with a pattern, where *, ? and [ stand for
--- others; a backslash keeps a character as it is, and keeps a line's last space, which .gitignore leaves out otherwise.
+-- others: brackets keep each as it is, since git for Windows takes a backslash in a pathspec for a folder's end. A backslash, which no name
+-- on Windows holds, keeps itself, and a line's last space, which .gitignore leaves out otherwise.
 local function patternOf(text)
-  return (text:gsub("([\\%*%?%[])", "\\%1"):gsub(" $", "\\ "))
+  return (text:gsub("[*?[]", "[%0]"):gsub("\\", "\\\\"):gsub(" $", "\\ "))
 end
 
 -- opens the folder's .gitignore in the code editor, after making it when it is not there
