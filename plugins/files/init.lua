@@ -35,8 +35,10 @@ end
 -- every files panel draws again when it comes (redrawOn)
 ecs.event.declare("changed", "The shown folder's files changed, or another folder is shown")
 
--- each folder's entries without the hidden ones, folders first, then files, each by name; listed once, and again when its watch fires
+-- each folder's entries without the hidden ones, folders first, then files, each by name; listed once, and again when its watch fires;
+-- listing counts what changed in them, so a panel works its files out again only then (Files:list)
 local listed = {}
+local listing = 0
 
 local function entriesOf(dir)
   local entries = listed[dir]
@@ -63,8 +65,14 @@ local function pathOf(dir, name)
   return dir == "" and name or (dir .. "/" .. name)
 end
 
--- forgets the entries of a folder and of the folders in it, so they are listed again
+-- forgets the entries of a folder and of the folders in it, so they are listed again; every folder's without one
+---@param dir? string
 local function forget(dir)
+  listing += 1
+  if not dir then
+    listed = {}
+    return
+  end
   for listedDir in pairs(listed) do
     if listedDir == dir or listedDir:sub(1, #dir + 1) == dir .. "/" then
       listed[listedDir] = nil
@@ -78,9 +86,9 @@ local function watch()
   watching = fs.watch(folder, function(at, name, kind)
     local dir = at:sub(#folder + 1, -2)
     if name == "" then
-      listed = {}
+      forget()
     else
-      listed[dir] = nil
+      listed[dir], listing = nil, listing + 1
       if kind == "removed" then
         forget(pathOf(dir, name))
       end
@@ -88,7 +96,7 @@ local function watch()
     ecs.event.emit("files.changed")
   end, true)
   -- what came before the watch started is listed after it, so no change falls between
-  listed = {}
+  forget()
 end
 
 local function setFolder(path)
@@ -97,7 +105,7 @@ local function setFolder(path)
     watching:stop()
     watching = nil
   end
-  listed = {}
+  forget()
   folder = path
   if switching then
     for _, state in pairs(panels) do
@@ -126,9 +134,15 @@ local function hasFolders(dir)
   return false
 end
 
--- A folder's name in the tree with its mark after it: its own letter, or a dot when it holds a marked file, in the mark's colour (setMarks).
+-- The mark of a file or a folder (setMarks): its own, or a dot for a folder that holds a marked file; nil for none.
+local function markOf(path)
+  local full = folder .. path
+  return marked[full] or dots[full] and { letter = "•", color = dots[full] } or nil
+end
+
+-- a folder's name in the tree with its mark after it, in the mark's colour
 local function markedLabel(path, name)
-  local mark = marked[folder .. path] or dots[folder .. path] and { letter = "•", color = dots[folder .. path] }
+  local mark = markOf(path)
   return mark and { name, { text = " " .. mark.letter, bold = true, color = mark.color } } or name
 end
 
@@ -149,19 +163,19 @@ local function folderNodes(dir, open)
   return list
 end
 
--- Every file and folder under a folder whose name matches a search (ui.matches), for the grid's search: each a node of its path and name,
--- and children when it is a folder.
-local function found(dir, search, out)
+-- Puts the files and folders of a folder into a grid's list, tiles, by their paths, and into folders those that are folders: with a search,
+-- every one under it whose name matches (ui.matches), and without one those in it.
+local function addTiles(dir, search, tiles, folders)
   for _, entry in ipairs(entriesOf(dir)) do
     local path = pathOf(dir, entry.name)
-    if ui.matches(search, entry.name) then
-      out[#out + 1] = { id = path, label = entry.name, children = entry.type == "folder" and {} or nil }
+    if not search or ui.matches(search, entry.name) then
+      tiles[#tiles + 1] = path
+      folders[path] = entry.type == "folder" or nil
     end
-    if entry.type == "folder" then
-      found(path, search, out)
+    if search and entry.type == "folder" then
+      addTiles(path, search, tiles, folders)
     end
   end
-  return out
 end
 
 -- a folder's path that ends with a slash, or is empty for the top, from a node's id in the tree, which has no slash at its end
@@ -265,7 +279,7 @@ end
 
 -- after an undo or a redo, the panels list the folder again
 local function changedByHistory()
-  listed = {}
+  forget()
   ecs.event.emit("files.changed")
 end
 
@@ -405,7 +419,7 @@ Files.__index = Files
 
 -- after the panel's own change of the folder, its entries are listed again at once, without waiting for the watch
 function Files:say(ok, message)
-  listed = {}
+  forget()
   self.message = not ok and message or nil
   self.panel:redraw()
 end
@@ -916,10 +930,13 @@ function Files:selectAll()
   self:notifyChoose()
 end
 
+local PADDING = 8 -- the room around what the panel shows
 local TILE = 84
+local TILE_GAP = 4 -- the room between tiles
 local ICON = 48
 local TREE_WIDTH = 160 -- the tree's width at first, in layout units
 local DIVIDER = 6 -- the divider's width
+local BODY_GAP = 2 -- the room between the tree, the divider and the grid
 local NARROWEST = 60 -- the narrowest that a drag of the divider leaves the tree, and the grid
 
 -- a file's or a folder's icon in the grid, from its kind of fs's (DESIGN 10): a small picture of a file that a viewer shows as an image,
@@ -981,9 +998,57 @@ function Files:tree()
   })
 end
 
--- the grid: the path of the shown folder as a row of folders to click and to drop files on, then a tile for each of its files, in rows that wrap; a search shows
--- every file under the folder whose name matches it
-function Files:grid()
+-- Works out what the grid shows, in order, once the shown folder, the search or a file changed: the paths, tiles, and which are folders.
+function Files:list()
+  local dir, search = self.dir, self.search
+  if self.listing ~= listing or self.listedDir ~= dir or self.listedSearch ~= search then
+    self.tiles, self.folders = {}, {}
+    addTiles(dir:sub(1, -2), search, self.tiles, self.folders)
+    self.listing, self.listedDir, self.listedSearch = listing, dir, search
+  end
+end
+
+-- the tile of a file or a folder: its icon over its name
+function Files:tile(id)
+  local isDir = self.folders[id] == true
+  local picture, mark = icon(id, isDir), markOf(id)
+  -- a mark stands at the icon's top right, with as much room at its left, so the icon stays in the tile's middle (setMarks)
+  if mark then
+    picture = ui.row({ align = "start" }, {
+      ui.space({ width = 12, grow = 0 }),
+      picture,
+      ui.text({ { text = mark.letter, bold = true, color = mark.color } }, { width = 12 }),
+    })
+  end
+  return ui.column({
+    id = "tile:" .. id, width = TILE, padding = 4, gap = 4, align = "center", tooltip = id,
+    background = self.chosen[id] and "selected" or nil, hoverBackground = "hover",
+    onClick = function(clicks)
+      self:activate(id, clicks)
+    end,
+    onMenu = function()
+      if not (self.chosen[id] and #self:selectedList() > 1) then
+        self:choose(id)
+      end
+      menu(self, id, dropFolder(id))
+    end,
+    onDragOver = isDir and function()
+      self.dropTarget = "tile:" .. id
+      return true
+    end or nil,
+    onDrop = isDir and function(dataType, value)
+      self.dropTarget = nil
+      self:drop(dataType, value, id .. "/")
+    end or nil,
+  }, {
+    picture,
+    ui.text(id:match("[^/]*$"), { size = 12, maxLines = 2 }),
+  })
+end
+
+-- the grid, in a width: the path of the shown folder as a row of folders to click and to drop files on, then a tile for each of its files, in rows
+-- of as many as fit, of which ui builds those in view (DESIGN 5); a search shows every file under the folder whose name matches it
+function Files:grid(width)
   local dir = self.dir
   -- a file dropped on a folder of the path moves there, so a file leaves the shown folder without the tree
   local crumbs = { ui.button(folder:match("([^/\\]+)[/\\]$") or "/", { id = "crumb:", tooltip = "Open this folder", onClick = function()
@@ -1010,57 +1075,25 @@ function Files:grid()
       self:drop(dataType, value, at)
     end })
   end
-  local tiles = {}
-  self.tiles, self.icons, self.marks = {}, {}, {}
-  local entries = {}
-  if self.search then
-    entries = found(dir:sub(1, -2), self.search, {})
-  else
-    for _, entry in ipairs(entriesOf(dir:sub(1, -2))) do
-      local path = pathOf(dir:sub(1, -2), entry.name)
-      entries[#entries + 1] = { id = path, label = entry.name, children = entry.type == "folder" and {} or nil }
+  self:list()
+  -- each folder, and each search in one, has a list of its own, so ui keeps its place: a new one starts at its top, and Back finds one where it was
+  self.listID = "tiles:" .. dir .. (self.search and "?" .. self.search or "")
+  local tiles, columns = self.tiles, math.max(1, math.floor((width + TILE_GAP) / (TILE + TILE_GAP)))
+  local count = math.ceil(#tiles / columns)
+  local first, last = ui.range(self.panel, self.listID, count)
+  local rows, built = {}, {}
+  for row = first, last do
+    local cells = {}
+    for i = (row - 1) * columns + 1, math.min(row * columns, #tiles) do
+      built[#built + 1] = tiles[i]
+      cells[#cells + 1] = self:tile(tiles[i])
     end
+    rows[#rows + 1] = ui.row({ gap = TILE_GAP, align = "start" }, cells)
   end
-  for _, entry in ipairs(entries) do
-    local id = entry.id
-    self.tiles[#self.tiles + 1] = id
-    local picture, pictureName = icon(id, entry.children ~= nil)
-    self.icons[id] = pictureName
-    -- a mark stands at the icon's top right, with as much room at its left, so the icon stays in the tile's middle (setMarks)
-    local mark = marked[folder .. id] or dots[folder .. id] and { letter = "•", color = dots[folder .. id] }
-    self.marks[id] = mark and mark.letter or nil
-    if mark then
-      picture = ui.row({ align = "start" }, {
-        ui.space({ width = 12, grow = 0 }),
-        picture,
-        ui.text({ { text = mark.letter, bold = true, color = mark.color } }, { width = 12 }),
-      })
-    end
-    tiles[#tiles + 1] = ui.column({
-      id = "tile:" .. id, width = TILE, padding = 4, gap = 4, align = "center", tooltip = id,
-      background = (self.chosen and self.chosen[id]) and "selected" or nil, hoverBackground = "hover",
-      onClick = function(clicks)
-        self:activate(id, clicks)
-      end,
-      onMenu = function()
-        if not (self.chosen and self.chosen[id] and #self:selectedList() > 1) then
-          self:choose(id)
-        end
-        menu(self, id, dropFolder(id))
-      end,
-      onDragOver = entry.children and function()
-        self.dropTarget = "tile:" .. id
-        return true
-      end or nil,
-      onDrop = entry.children and function(dataType, value)
-        self.dropTarget = nil
-        self:drop(dataType, value, id .. "/")
-      end or nil,
-    }, {
-      picture,
-      ui.text(entry.label, { size = 12, maxLines = 2 }),
-    })
+  if count == 0 then
+    rows[1] = ui.text(self.search and "No matching files." or "Empty folder.", { style = STYLES.note, selectable = false })
   end
+  self.columns, self.built = columns, built
   local marquee = self.marquee and self.marquee.active and {
     x = math.min(self.marquee.startX, self.marquee.x),
     y = math.min(self.marquee.startY, self.marquee.y),
@@ -1069,7 +1102,8 @@ function Files:grid()
   } or nil
   return ui.column({ id = "files", grow = 1, stretch = true, gap = 6, padding = 0 }, {
     ui.row({ gap = 4, align = "center", wrap = true }, crumbs),
-    ui.scroll({ id = "grid", grow = 1, marquee = marquee, onMenu = function()
+    -- what a drop and a right click beside the tiles get is around the list, since a list's own would be a row's
+    ui.column({ id = "grid", grow = 1, onMenu = function()
       menu(self, nil, dir)
     end, onDragOver = function()
       self.dropTarget = "grid"
@@ -1078,10 +1112,19 @@ function Files:grid()
       self.dropTarget = nil
       self:drop(dataType, value, dir)
     end }, {
-      #tiles > 0 and ui.row({ gap = 4, wrap = true }, tiles)
-        or ui.text(self.search and "No matching files." or "Empty folder.", { style = STYLES.note }),
+      ui.list({ id = self.listID, grow = 1, gap = TILE_GAP, marquee = marquee, count = count, first = first }, rows),
     }),
   })
+end
+
+-- scrolls the grid to a file's or a folder's tile, when it shows one
+function Files:revealTile(id)
+  for i, tile in ipairs(self.tiles) do
+    if tile == id then
+      ui.revealItem(self.panel, self.listID, math.ceil(i / self.columns))
+      return
+    end
+  end
 end
 
 function Files:draw(surface)
@@ -1131,21 +1174,29 @@ function Files:draw(surface)
         self.locked = on
       end }),
     })
-    -- the tree, the divider that a drag moves, and the grid, side by side
+    -- the tree, the divider that a drag moves, and the grid, side by side; the grid leaves the scroll bar its room (ui's DESIGN 5) also
+    -- while none shows, so the tiles stay where they are when it comes
     local body = {}
+    local width = surface.width / surface.scale - 2 * PADDING - (tonumber(ecs.setting.get("ui.scrollbarWidth")) or 8) - 4
     if self.treeShown then
+      width -= self.treeWidth + DIVIDER + 2 * BODY_GAP
       body[1] = self:tree()
       -- the divider is clickable, so it lights up under the pointer; Files.event takes its drag
       body[2] = ui.row({ id = "divider", width = DIVIDER, stretch = true, align = "center", hoverBackground = "hover",
         tooltip = "Drag to resize folder tree", onClick = function() end }, { ui.separator({ id = "dividerLine", vertical = true, stretch = true }) })
     end
-    body[#body + 1] = self:grid()
-    children[#children + 1] = ui.row({ id = "body", grow = 1, stretch = true, gap = 2 }, body)
+    body[#body + 1] = self:grid(width)
+    children[#children + 1] = ui.row({ id = "body", grow = 1, stretch = true, gap = BODY_GAP }, body)
   end
-  ui.show(self.panel, surface, ui.column({ padding = 8, gap = 6 }, children))
+  ui.show(self.panel, surface, ui.column({ padding = PADDING, gap = 6 }, children))
+  -- while the grid has the keys, its list has ui's, and not the pressed tile, so Page Down goes on once the tile is out of view, and in another folder
+  if self.gridKeys and self.keyed ~= self.listID and not ui.focus(self.panel) then
+    self.keyed = self.listID
+    ui.edit(self.panel, self.listID)
+  end
   -- a file that files.reveal showed, and a folder that the grid opened, are scrolled to once the folders above them are laid out open
   if self.revealing then
-    ui.reveal(self.panel, "grid", "tile:" .. self.revealing)
+    self:revealTile(self.revealing)
     self.revealing = nil
   end
   if self.revealingFolder then
@@ -1157,7 +1208,7 @@ function Files:draw(surface)
 end
 
 function Files.create(panel, saved, version)
-  local state = setmetatable({ panel = panel, open = { [""] = true }, dir = "", tiles = {}, chosen = {}, locked = false, treeShown = true,
+  local state = setmetatable({ panel = panel, open = { [""] = true }, dir = "", tiles = {}, folders = {}, built = {}, columns = 1, chosen = {}, locked = false, treeShown = true,
     treeWidth = TREE_WIDTH, history = { "" }, historyAt = 1 }, Files)
   if version == STATE_VERSION and type(saved) == "table" then
     state.locked = saved.locked == true
@@ -1225,7 +1276,7 @@ end
 -- the grid's keys: Left and Right choose the tile before or after the chosen one, Up and Down the one in the row above or below, and
 -- Return opens it; true when it took the key
 function Files:gridKey(key)
-  local tiles = self.tiles
+  local tiles, columns = self.tiles, self.columns
   if #tiles == 0 then
     return false
   end
@@ -1239,16 +1290,10 @@ function Files:gridKey(key)
     end
     return true
   end
-  -- a row holds as many tiles as have the first one's top
-  local first, columns = ui.rect(self.panel, "tile:" .. tiles[1]), 0
-  for _, id in ipairs(tiles) do
-    local rect = ui.rect(self.panel, "tile:" .. id)
-    columns += (rect and first and rect.y == first.y) and 1 or 0
-  end
-  local step = ({ Left = -1, Right = 1, Up = -math.max(columns, 1), Down = math.max(columns, 1) })[key]
+  local step = ({ Left = -1, Right = 1, Up = -columns, Down = columns })[key]
   local to = at and math.max(1, math.min(#tiles, at + step)) or 1
   self:choose(tiles[to])
-  ui.reveal(self.panel, "grid", "tile:" .. tiles[to])
+  self:revealTile(tiles[to])
   return true
 end
 
@@ -1263,7 +1308,7 @@ function Files:event(event)
   elseif event.type == "pointerDown" then
     self.pressed, self.collapseOnUp, self.marquee, self.pressX, self.pressY = nil, nil, nil, event.x, event.y
     -- a press in the grid gives it the keys, and one in the tree gives them to the tree, for Delete and F2 (target)
-    self.gridKeys = self:within("grid", event)
+    self.gridKeys, self.keyed = self:within("grid", event), nil
     self.treeKeys = self.treeShown and self:within("tree", event)
     -- a press on the divider starts a drag of the tree's width
     if event.button == 1 and self.treeShown and self:within("divider", event) then
@@ -1272,7 +1317,7 @@ function Files:event(event)
     -- in the grid, a press chooses/toggles/ranges the tile under it, or starts a marquee rectangle on empty space
     if event.button == 1 and self.gridKeys then
       local hit = nil
-      for _, id in ipairs(self.tiles) do
+      for _, id in ipairs(self.built) do
         if self:within("tile:" .. id, event) then
           hit = id
           break
@@ -1330,9 +1375,12 @@ function Files:event(event)
       local left, right = math.min(m.startX, m.x), math.max(m.startX, m.x)
       local top, bottom = math.min(m.startY, m.y), math.max(m.startY, m.y)
       self.chosen = {}
-      local first = nil
+      local first, rects = nil, {}
+      for _, id in ipairs(self.built) do
+        rects[id] = ui.rect(self.panel, "tile:" .. id)
+      end
       for _, id in ipairs(self.tiles) do
-        local rect = ui.rect(self.panel, "tile:" .. id)
+        local rect = rects[id]
         local hits = rect ~= nil and rect.x < right and rect.x + rect.width > left and rect.y < bottom and rect.y + rect.height > top
         local on
         if m.mode == "add" then
@@ -1412,8 +1460,12 @@ end
 
 -- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
 function Files:testState()
+  local icons, marks = {}, {}
+  for _, id in ipairs(self.tiles) do
+    icons[id], marks[id] = select(2, icon(id, self.folders[id] == true)), markOf(id)?.letter
+  end
   return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, chosen = self:selectedList(),
-    treeShown = self.treeShown, treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = self.icons, marks = self.marks,
+    treeShown = self.treeShown, treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = icons, marks = marks, count = #self.tiles, built = #self.built,
     message = self.message, canBack = self:canBack(), canForward = self:canForward(), dropTarget = self.dropTarget,
     marquee = self.marquee and self.marquee.active or nil, cursor = self.panel.cursor,
     bar = { search = ui.rect(self.panel, "search"), back = ui.rect(self.panel, "back"), forward = ui.rect(self.panel, "forward"),

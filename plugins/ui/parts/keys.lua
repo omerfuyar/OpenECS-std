@@ -235,25 +235,39 @@ local function handleTyping(panel, state, event)
   return editField(panel, state, node, event)
 end
 
--- the elements that Tab goes through, in the order of the tree: the interactive ones, each list once, in place of its items and what is in
--- them, which Left and Right reach, and each scroll element with more than it shows, which the keys scroll
-local function tabOrder(node, list)
+-- whether a press, or Up and Down, choose an item of a list; one without onSelect is to the keys what a scroll element is
+local function chooses(node)
+  return isList(node) and node.onSelect ~= nil
+end
+
+-- the elements that Tab goes through, in the order of the tree: the interactive ones, each list that chooses once, in place of its items and
+-- what is in them, which Left and Right reach, and each scroll element with more than it shows, which the keys scroll; and before, how many of
+-- them come before the element that has the keys, target, from which Tab goes on also when it is none of them
+local function tabOrder(node, list, target)
   -- Tab goes through the elements of a board's chosen blocks only
   if node.type == "block" and not board.chosen(node) then
     return list
   end
 
-  -- a pin is dragged, and takes no keys
-  if isList(node) or scrollable(node) or node.type == "board" or (interactive(node) and node.type ~= "pin" and not isListItem(node)) then
-    list[#list + 1] = node
-  end
+  local item = isListItem(node)
 
-  if isListItem(node) then
+  if item and chooses(node.list) then
+    -- a part of an item, which a press gave the keys, stands where its list does
+    list.before = target and findById(node, target) and #list or list.before
     return list
   end
 
+  if node.id == target then
+    list.before = #list
+  end
+
+  -- a pin is dragged, and takes no keys, and an item that no click acts on is no more than its text
+  if chooses(node) or scrollable(node) or node.type == "board" or (interactive(node) and node.type ~= "pin" and (not item or node.onClick ~= nil)) then
+    list[#list + 1] = node
+  end
+
   for _, child in ipairs(node.children or {}) do
-    tabOrder(child, list)
+    tabOrder(child, list, target)
   end
 
   return list
@@ -293,23 +307,15 @@ end
 
 -- gives the keys to the next interactive element, or to the one before; a field or key element takes typing then
 local function moveKeyTarget(panel, state, back)
-  local list = tabOrder(state.root, {})
+  local list = tabOrder(state.root, {}, state.keyTarget)
 
   if #list == 0 then
     return false
   end
 
-  local index = 0
-
-  for i, node in ipairs(list) do
-    index = node.id == state.keyTarget and i or index
-  end
-
-  if back then
-    index = index <= 1 and #list or index - 1
-  else
-    index = index % #list + 1
-  end
+  local before = list.before or 0
+  local current = list.before and list[before + 1]
+  local index = back and before or before + (current and current.id == state.keyTarget and 2 or 1)
 
   -- Tab leaves an edited field as Return does: what was typed goes to onSubmit, which gives false to keep typing; a search, whose
   -- Return goes to a result, and a text that did not change submit nothing
@@ -321,7 +327,7 @@ local function moveKeyTarget(panel, state, back)
     end
   end
 
-  local node = list[index]
+  local node = list[(index - 1) % #list + 1]
   stopEditing(panel, state)
   state.keyTarget, state.showRing = node.id, true
   state.keyLink, state.keyColumn = 1, 0
@@ -375,7 +381,7 @@ function moveSelection(state, list, step, searching)
 
   local function collect(node)
     if isList(node) then
-      lists[#lists + 1] = node
+      lists[#lists + 1] = chooses(node) and node or nil
       return
     end
 
@@ -466,15 +472,16 @@ local function keyList(state)
   return target and findAround(state.root, target.id, isList, nil)
 end
 
--- what Return does on a list's chosen item: the list's onOpen, as a double click does, or its onClick, or else the item's own onClick
-local function activateItem(list)
-  local item = list.selected and list.items[list.selected]
+-- what Return does on a list's item of a number, the chosen one or one that Tab stopped at: the list's onOpen, as a double click does, or its
+-- onClick, or else the item's own onClick
+local function activateItem(list, index)
+  local item = index and list.items[index]
 
-  if list.selected and list.onOpen then
-    list.onOpen(list.selected)
+  if index and list.onOpen then
+    list.onOpen(index)
     return true
-  elseif list.selected and list.onItemClick then
-    list.onItemClick(list.selected)
+  elseif index and list.onItemClick then
+    list.onItemClick(index)
     return true
   elseif item and item.onClick then
     if item.acts then
@@ -559,11 +566,13 @@ local function handleKeyDown(panel, state, event)
     inside.curveRemove(state, node, state.curveChosen.index)
   elseif node and node.type == "gradient" and (event.key == "Delete" or event.key == "Backspace") and node.selected then
     inside.gradientRemove(node, node.selected)
+  elseif node and isListItem(node) and isEnter(event) then
+    activateItem(node.list, node.itemIndex)
   elseif node and enter and node.type ~= "selector" and node.type ~= "slider" and node.type ~= "scroll" then
     activate(panel, state, node, node.type ~= "text" and node.layout.x or nil)
-  elseif list and (event.key == "Up" or event.key == "Down") then
+  elseif list and chooses(list) and (event.key == "Up" or event.key == "Down") then
     moveSelection(state, list, event.key == "Up" and -1 or 1)
-  elseif not (list and isEnter(event) and activateItem(list)) and not scrollWithKey(state, node, event.key) then
+  elseif not (list and isEnter(event) and activateItem(list, list.selected)) and not scrollWithKey(state, node, event.key) then
     return false
   end
 
