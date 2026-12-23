@@ -82,15 +82,7 @@ end
 -- reads typed text as a value of a setting's type
 -- returns the value, or nil and what the value must be
 local function read(setting, typed)
-  if setting.type == "integer" then
-    -- a number is whole when it has no fraction, as LuaJIT's numbers are all doubles
-    local value = tonumber(typed)
-    value = value and value % 1 == 0 and value or nil
-    return value, value == nil and "a whole number" or nil
-  elseif setting.type == "number" then
-    local value = tonumber(typed)
-    return value, value == nil and "a number" or nil
-  elseif setting.type == "list" or setting.type == "table" then
+  if setting.type == "list" or setting.type == "table" then
     -- a Lua table, read without access to anything
     local chunk = load("return " .. typed, "=" .. setting.name, "t", {})
     local ok, value = false, nil
@@ -209,6 +201,10 @@ function Settings:control(setting)
         self:set(setting, path)
       end,
     })
+  elseif setting.type == "integer" then
+    return ui.number(setting.value, { id = id, grow = 1, step = 1, digits = 0, onSubmit = function(value) self:set(setting, value) end })
+  elseif setting.type == "number" then
+    return ui.number(setting.value, { id = id, grow = 1, digits = 3, onSubmit = function(value) self:set(setting, value) end })
   end
 
   -- the other types are typed; a text that cannot be read shows as not valid, and Return saves one that can

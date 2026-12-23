@@ -318,7 +318,8 @@ local function handlePointerMove(panel, state, x, y, shift)
     local travel = node.layout.height - length
 
     if travel > 0 then
-      state.scroll[node.id] = (y - node.layout.y - state.grab) / travel * (node.layout.contentHeight - node.layout.height)
+      local farthest = math.max(0, node.layout.contentHeight - node.layout.height)
+      state.scroll[node.id] = clamp((y - node.layout.y - state.grab) / travel * farthest, 0, farthest)
     end
 
     panel:redraw()
@@ -439,11 +440,12 @@ end
 local function grabScrollbar(panel, state, scroll, y)
   local box = scroll.layout
   local start, length = thumb(scroll)
+  local travel = box.height - length
 
   if y < start or y >= start + length then
-    local travel = box.height - length
-    state.scroll[scroll.id] = travel > 0 and (y - box.y - length / 2) / travel * (box.contentHeight - box.height) or 0
-    start = box.y + (y - box.y - length / 2)
+    local farthest = math.max(0, box.contentHeight - box.height)
+    start = clamp(y - length / 2, box.y, box.y + travel)
+    state.scroll[scroll.id] = travel > 0 and clamp((start - box.y) / travel * farthest, 0, farthest) or 0
   end
 
   state.dragging, state.grab = scroll.id, y - start
