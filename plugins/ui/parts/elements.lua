@@ -1098,8 +1098,8 @@ end
 -- and the controls' part on the right, so the controls of every property start at one place, whatever the labels. A field, a number, a
 -- path, a dropdown and a slider grow to fill the controls' part, sharing it when there are several; a check box, a colour or a button keeps
 -- its width, at the part's right when nothing grows. A child with slot = "start", such as a lock, stands before the label, in the label's
--- part, and one with slot = "end", such as a reset, after the controls, taking its room from them. A label too long for its part is cut;
--- the tooltip is the label's, such as what the property means. A note, such as a setting's description, is a dimmed line under the row,
+-- part, and one with slot = "end", such as a reset, after the controls, taking its room from them. A label too long for its part goes on to a second line, and
+-- is cut at its end; the tooltip is the label's, such as what the property means. A note, such as a setting's description, is a dimmed line under the row,
 -- which wraps: the property is then a column of the two, which takes the id, the padding and the background
 function elements.property(label, props, children)
   props = props or {}
@@ -1149,7 +1149,7 @@ function elements.property(label, props, children)
     end
   end
 
-  local text = elements.text(type(label) == "table" and label or tostring(label or ""), { tooltip = props.tooltip, maxLines = 1, width = 0, grow = 1 })
+  local text = elements.text(type(label) == "table" and label or tostring(label or ""), { tooltip = props.tooltip, maxLines = 2, width = 0, grow = 1 })
   text.place = count + 1
   left.children[#left.children + 1] = text
 
