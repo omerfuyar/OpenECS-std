@@ -13,10 +13,12 @@
 ---@field serial integer its place among every entry added, which orders it and names its box
 ---@field file string? the first file that it names
 ---@field line integer? the line of that file
----@field links console.Link[]? more links, which the plugin that added it gives
+---@field links console.Link[]? its links: those that the plugin that added it gives, then those that its text gives
 
----A link of an entry's, after its place: a text, and what a click on it does.
+---A link of an entry's, after its place.
 ---@class console.Link
 ---@field text string
 ---@field tooltip string?
----@field onClick fun()
+---@field link any? what a click on it gives onLink of console.add, such as the path of what it leads to
+---@field setting string? the setting that a link of the entry's text opens in Settings
+---@field folder string? the folder that a link of the entry's text opens
