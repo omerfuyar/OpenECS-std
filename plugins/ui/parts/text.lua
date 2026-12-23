@@ -15,10 +15,11 @@ local function clamp(value, low, high)
   return math.min(math.max(value, low), high)
 end
 
--- a value rounded to a step from a start, when the step is above 0, and kept from low to high
+-- a value rounded to a step from a start, when the step is above 0, and kept from low to high; 14 digits give the number that a user would
+-- type, such as 0.85, where adding steps of 0.05 gives 0.85000000000000009
 local function snap(value, low, high, step, start)
   if step and step > 0 then
-    value = start + math.floor((value - start) / step + 0.5) * step
+    value = tonumber(("%.14g"):format(start + math.floor((value - start) / step + 0.5) * step))
   end
 
   return clamp(value, low, high)

@@ -13,12 +13,17 @@ ecs.setting.declare({
   type = "number",
   description = "Time window in seconds to merge consecutive edits (eg. a drag) into one undo step",
   default = 1,
+  min = 0,
+  max = 60,
+  step = 0.1,
 })
 ecs.setting.declare({
   name = "limit",
   type = "integer",
   description = "Maximum undo entries kept per history (oldest entries are dropped first)",
   default = 1000,
+  min = 1,
+  max = 100000,
 })
 
 ecs.event.declare("changed", "A history's records changed: a push, an undo, a redo, a drop or a clear; the value names the history")
@@ -202,7 +207,7 @@ local function record(kept, label, merge, tags, undo, redo, undoData, redoData)
       label = label or "", merge = merge, tags = copied, undo = undo, redo = redo, undoData = undoData, redoData = redoData,
     }
     kept.position = #kept.records
-    local limit = math.max(1, tonumber(ecs.setting.get("history.limit")) or 1000)
+    local limit = ecs.setting.get("history.limit")
 
     while #kept.records > limit do
       table.remove(kept.records, 1)
@@ -214,7 +219,7 @@ local function record(kept, label, merge, tags, undo, redo, undoData, redoData)
 
   if merge then
     kept.mergeOpen = true
-    kept.mergeTimer = ecs.timer.start(tonumber(ecs.setting.get("history.mergeTime")) or 1, false, function()
+    kept.mergeTimer = ecs.timer.start(ecs.setting.get("history.mergeTime"), false, function()
       kept.mergeTimer, kept.mergeOpen = nil, false
     end)
   end

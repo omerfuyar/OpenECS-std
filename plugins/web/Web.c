@@ -532,8 +532,7 @@ static bool WebSetMethod(CURL *easy, const char *method, SHUSlice body)
 /// @brief The timeout of the setting web.timeout, in milliseconds.
 static long WebTimeout(void)
 {
-    f64 timeout = ECSValue_GetNumber(ECSSetting_Get("web.timeout"), 30.0);
-    return (long)(SDL_max(timeout, 0.0) * 1000.0);
+    return (long)(ECSValue_GetNumber(ECSSetting_Get("web.timeout"), 30.0) * 1000.0);
 }
 
 /// @brief Sets a request's limits from web.timeout: how long it may take to connect, and how long its bytes may stop coming, so a large
@@ -942,6 +941,8 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         .type = ECSSettingType_Number,
         .description = "Timeout in seconds for connecting and stalled transfers (0 for no timeout)",
         .defaultNumber = 30.0,
+        .min = 0.0,
+        .max = 3600.0,
     };
 
     const struct
