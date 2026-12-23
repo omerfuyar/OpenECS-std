@@ -256,7 +256,6 @@ end
 -- time is given for a line of the log, and is now for what a plugin adds
 function add(text, level, links, source, onLink, time)
   text = tostring(text):gsub("\r?\n$", "")
-  level = RANKS[level] and level or "info"
   source = source and source ~= "" and source or DEFAULT_SOURCE
   local logged = time ~= nil
   time = time or tostring(os.date("%H:%M:%S"))
@@ -586,11 +585,13 @@ ecs.service.register({
   add = {
     sig = "void(string text, string level, value<console.Link[]?> links, string source, keep fn<void(value link)> onLink)",
     doc = "Add an entry to the console, which stacks on the last one when it is equal, from the same source\n"
-      .. "@param text The entry's text, which may hold many lines\n@param level debug, info, warn or error; info when it is none of them\n"
+      .. "@param text The entry's text, which may hold many lines\n@param level debug, info, warn or error; info when empty or nil\n"
       .. "@param links Links to show after the place that the entry names, such as to the object that raised an error; nil for none\n"
       .. "@param source Where it comes from, such as \"game\", which the console's checkboxes show or hide; \"output\" when empty or nil\n"
       .. "@param onLink What a click on one of the links calls, with that one's link; needed with links",
     fn = function(text, level, links, source, onLink)
+      level = level and level ~= "" and level or "info"
+      ecs.check(RANKS[level], "console.add takes the level debug, info, warn or error.")
       links = type(links) == "table" and #links > 0 and links or nil
       ecs.check(not links or type(onLink) == "function", "console.add takes, with links, the function that gets a clicked one's link.")
       add(text, level, links, source, onLink)
