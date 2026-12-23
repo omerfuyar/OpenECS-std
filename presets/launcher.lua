@@ -1,7 +1,7 @@
--- what OpenECS starts with when the command line names no preset and no session: a list of presets and saved sessions
+-- what OpenECS starts with when the command line names no preset and no session: a list of the tools
 ---@type ecs.Preset
 return {
-  format = 2,
+  format = 5,
   name = "launcher",
   version = "0.1.0",
   app = { id = "openecs.launcher", name = "OpenECS", categories = { "Development" } },
