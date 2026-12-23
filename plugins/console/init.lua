@@ -200,21 +200,20 @@ local function openFolder(path)
   end
 end
 
--- The links that an entry's text gives of itself: the first setting that it names, declared by a plugin, such as console.editor,
--- which the Settings window opens at, and the first folder that it names, which the system's file manager opens; each unless the
--- adder gave a link of the same text.
-local function linksOfText(text, given)
+-- An entry's links: those that its adder gave, then those that its text gives of itself: the first setting that it names, declared by a
+-- plugin, such as console.editor, which the Settings window opens at, and the first folder that it names, which the system's file manager
+-- opens, each unless the adder gave a link of the same text; nil for none.
+local function linksOf(text, given)
   local out, texts = {}, {}
   for _, link in ipairs(given or {}) do
-    texts[link.text] = true
+    ecs.check(type(link) == "table" and type(link.text) == "string", "console.add takes links with a text.")
+    out[#out + 1], texts[link.text] = { text = link.text, tooltip = link.tooltip, link = link.link }, true
   end
   for name in text:gmatch("[%a_][%w_]*%.[%w_.]*[%w_]") do
     if ecs.setting.explain(name) then
       local label = "Open the setting " .. name
       if not texts[label] then
-        out[#out + 1] = { text = label, tooltip = "Open Settings at " .. name, onClick = function()
-          settings.show(name)
-        end }
+        out[#out + 1] = { text = label, tooltip = "Open Settings at " .. name, setting = name }
       end
       break
     end
@@ -231,21 +230,32 @@ local function linksOfText(text, given)
       end
       if info and info.type == "folder" then
         if not texts["Open the folder"] then
-          out[#out + 1] = { text = "Open the folder", tooltip = "Open " .. full .. " in the file manager", onClick = function()
-            openFolder(full)
-          end }
+          out[#out + 1] = { text = "Open the folder", tooltip = "Open " .. full .. " in the file manager", folder = full }
         end
         break
       end
     end
   end
-  return out
+  return #out > 0 and out or nil
+end
+
+-- what a click on a link of an entry's adder calls, by the entry: beside the entry, as console.entries gives it as a value
+local followers = setmetatable({}, { __mode = "k" }) ---@type table<console.Entry, fun(link: any)>
+
+-- Goes where a link of an entry leads: to the setting or the folder that the text names, or where its adder takes it.
+local function follow(entry, link)
+  if link.setting then
+    settings.show(link.setting)
+  elseif link.folder then
+    openFolder(link.folder)
+  else
+    followers[entry](link.link)
+  end
 end
 
 -- time is given for a line of the log, and is now for what a plugin adds
-function add(text, level, links, source, time)
+function add(text, level, links, source, onLink, time)
   text = tostring(text):gsub("\r?\n$", "")
-  links = type(links) == "table" and #links > 0 and links or nil
   level = RANKS[level] and level or "info"
   source = source and source ~= "" and source or DEFAULT_SOURCE
   local logged = time ~= nil
@@ -253,22 +263,13 @@ function add(text, level, links, source, time)
   local last = entries[#entries]
   if last and last.text == text and last.level == level and last.source == source then
     last.count, last.time = last.count + 1, time
-    last.links = links or last.links
+    if links then
+      last.links, followers[last] = linksOf(text, links), onLink
+    end
   else
     local file, number = text:match("([%w_%-./\\]+%.%a+):(%d+)")
-    -- the links of the adder first, then those that the text gives of itself
-    local own = linksOfText(text, links)
-    if #own > 0 then
-      local all = {}
-      for _, link in ipairs(links or {}) do
-        all[#all + 1] = link
-      end
-      for _, link in ipairs(own) do
-        all[#all + 1] = link
-      end
-      links = all
-    end
-    entries[#entries + 1] = { text = text, level = level, source = source, logged = logged, time = time, count = 1, file = file, line = tonumber(number), links = links, serial = added + 1 }
+    local entry = { text = text, level = level, source = source, logged = logged, time = time, count = 1, file = file, line = tonumber(number), links = linksOf(text, links), serial = added + 1 }
+    entries[#entries + 1], followers[entry] = entry, onLink
   end
   added += 1
   countUnseen(level, source)
@@ -281,11 +282,11 @@ end
 -- every line of the log, which the core's setting ecs.log chooses, with its plugin as its source; the Show dropdown hides the
 -- lower levels
 ecs.event.subscribe("ecs.logged", function(_, line)
-  add(line.message, line.level, nil, line.plugin, (line.time:gsub("%.%d+$", "")))
+  add(line.message, line.level, nil, line.plugin, nil, (line.time:gsub("%.%d+$", "")))
 end)
 
--- The links that the plugin that added an entry gave, in a row.
-local function linksOf(entry)
+-- An entry's links in a row.
+local function linkRow(entry)
   if not entry.links then
     return false
   end
@@ -293,7 +294,7 @@ local function linksOf(entry)
   for _, link in ipairs(entry.links) do
     out[#out + 1] = ui.text({ { text = link.text, link = "action" } }, {
       style = STYLES.note, tooltip = link.tooltip, onLink = function()
-        link.onClick()
+        follow(entry, link)
       end,
     })
   end
@@ -312,7 +313,7 @@ local function entryBox(entry, chosen)
           openFile(entry.file, entry.line, entry.logged)
         end,
       }) or false,
-      linksOf(entry),
+      linkRow(entry),
       ui.space(),
       -- the count of an entry added again in a row, bold, larger, in its level's colour or the accent, so it stands out
       entry.count > 1 and ui.text({ { text = "×" .. entry.count, bold = true, color = color or "accent" } },
@@ -327,7 +328,7 @@ local function goTo(entry)
   if entry.file then
     openFile(entry.file, entry.line, entry.logged)
   elseif entry.links then
-    entry.links[1].onClick()
+    follow(entry, entry.links[1])
   end
 end
 
@@ -582,9 +583,19 @@ ecs.panel.registerType({
 })
 
 ecs.service.register({
-  add = { sig = "void(string text, string level, value<console.Link[]?> links, string source)", doc = "Add an entry to the console, which stacks on the last one when it is equal, from the same source\n@param text The entry's text, which may hold many lines\n@param level debug, info, warn or error; info when it is none of them\n@param links Lua only, or nil: more links after the place it names, each a table of its text, tooltip and onClick (console.Link)\n@param source Where it comes from, such as \"game\", which the console's checkboxes show or hide; \"output\" when empty or nil", fn = function(text, level, links, source)
-    add(text, level, links, source)
-  end },
+  add = {
+    sig = "void(string text, string level, value<console.Link[]?> links, string source, keep fn<void(value link)> onLink)",
+    doc = "Add an entry to the console, which stacks on the last one when it is equal, from the same source\n"
+      .. "@param text The entry's text, which may hold many lines\n@param level debug, info, warn or error; info when it is none of them\n"
+      .. "@param links Links to show after the place that the entry names, such as to the object that raised an error; nil for none\n"
+      .. "@param source Where it comes from, such as \"game\", which the console's checkboxes show or hide; \"output\" when empty or nil\n"
+      .. "@param onLink What a click on one of the links calls, with that one's link; needed with links",
+    fn = function(text, level, links, source, onLink)
+      links = type(links) == "table" and #links > 0 and links or nil
+      ecs.check(not links or type(onLink) == "function", "console.add takes, with links, the function that gets a clicked one's link.")
+      add(text, level, links, source, onLink)
+    end,
+  },
   clear = { sig = "void()", doc = "Clear the console", fn = function()
     entries = {}
     redraw()

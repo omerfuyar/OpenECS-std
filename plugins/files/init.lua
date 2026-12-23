@@ -17,7 +17,9 @@ local folder = "" -- the shown folder, ending with a slash
 local watching = nil -- the watch of the folder, or nil
 local panels = {} ---@type table<ecs.Panel, table>
 
-local handlers = {} ---@type files.Handlers
+-- what the tool does with the files, each a function or nil (setHandlers), and what takes each other type of dropped data (acceptDrops)
+local handlers = {} ---@type { choose?: fun(path: string, paths: string[]), open?: fun(path: string), rename?: (fun(from: string, to: string): boolean?, string?), deleteNote?: fun(path: string): string? }
+local drops = {} ---@type table<string, fun(data: any, folder: string): boolean?, string?>
 local menu
 local given = nil -- the history that the tool gives (setHistory), or nil for the tool's default one
 
@@ -626,23 +628,21 @@ function Files:dropFiles(paths, dir)
   end
 end
 
--- Data dropped on a folder of the panel's, dir: a list of files as dropFiles takes it, and another type through the tool's handler of
--- that type, which gets the value and the folder (DESIGN 29).
+-- Data dropped on a folder of the panel's, dir: a list of files as dropFiles takes it, and another type through what takes it, which gets the
+-- data and the folder (DESIGN 29).
 function Files:drop(dataType, value, dir)
   if dataType == "file-list" then
     self:dropFiles(value, dir)
-  elseif handlers.drops and handlers.drops[dataType] and folder ~= "" then
-    self:say(handlers.drops[dataType](value, dir))
+  elseif drops[dataType] and folder ~= "" then
+    self:say(drops[dataType](value, dir))
   end
 end
 
--- The types of data that a files panel takes: lists of files, and those that the tool's handlers name, in the order of their names.
+-- The types of data that a files panel takes: lists of files, and those that a plugin takes, in the order of their names.
 local function dropTypes()
   local types = { "file-list" }
-  for dataType in pairs(handlers.drops or {}) do
-    if dataType ~= "file-list" then
-      types[#types + 1] = dataType
-    end
+  for dataType in pairs(drops) do
+    types[#types + 1] = dataType
   end
   table.sort(types)
   return types
@@ -1539,12 +1539,36 @@ ecs.service.register({
   folder = { sig = "string()", doc = "The shown folder\n@return The folder's path, ending with a slash, or an empty text", fn = function()
     return folder
   end },
-  setHandlers = { sig = "void(value<files.Handlers> handlers)", doc = "Say what a click and a rename do, how a file of no plugin's opens, and what other data a drop takes\n@param handlers The handlers (files.Handlers)", fn = function(given)
-    handlers = given or {}
-    for panel in pairs(panels) do
-      panel:acceptDrops(dropTypes())
-    end
-  end },
+  setHandlers = {
+    sig = "void(keep fn<void(string path, value<string[]> paths)> choose, keep fn<void(string path)> open, "
+      .. "keep fn<bool(string from, string to, out string error)> rename, keep fn<string(string path)> deleteNote)",
+    doc = "Say what the tool does with the files of the files panels, which get each file's path in the shown folder; nil for what it does not do\n"
+      .. "@param choose Shows the files that a click, a key or a rectangle chose, such as in a preview: the first, and all of them\n"
+      .. "@param open Opens a file whose kind no plugin opens (fs.registerKind), at a double click\n"
+      .. "@param rename Renames or moves a file in place of the panel, and gives false and why when it cannot\n"
+      .. "@param deleteNote Gives a text that the question before a delete adds, such as the files that name the file; empty for none",
+    fn = function(choose, open, rename, deleteNote)
+      handlers = { choose = choose, open = open, rename = rename, deleteNote = deleteNote }
+      for name, handler in pairs(handlers) do
+        ecs.check(type(handler) == "function", ("files.setHandlers takes functions, and its %s is a %s."):format(name, type(handler)))
+      end
+    end,
+  },
+  acceptDrops = {
+    sig = "void(string dataType, keep fn<bool(value data, string folder, out string error)> drop)",
+    doc = "Take a type of dropped data besides files in the files panels, such as what a panel of the tool drags\n"
+      .. "@param dataType The type of the data\n"
+      .. "@param drop Gets the data and the folder that it lands in, a path in the shown folder that ends with a slash or is empty, and gives false and why "
+      .. "when it cannot, which the panel shows; nil to take the type no more",
+    fn = function(dataType, drop)
+      ecs.check(type(dataType) == "string" and dataType ~= "file-list", "files.acceptDrops takes a type of data besides file-list, which the panels take themselves.")
+      ecs.check(drop == nil or type(drop) == "function", "files.acceptDrops takes the function that gets the dropped data.")
+      drops[dataType] = drop
+      for panel in pairs(panels) do
+        panel:acceptDrops(dropTypes())
+      end
+    end,
+  },
   setMarks = {
     sig = "void(string source, value<files.Marks> marks)",
     doc = "Mark files with a letter in a colour, such as a change that version control sees, in place of the marks that the source gave before\n"
