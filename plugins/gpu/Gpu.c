@@ -107,15 +107,16 @@ static struct
     } depthTextures[GPU_DEPTH_TEXTURES]; // by size
     usz nextDepthTexture;                // the one a new size replaces
     bool ttfStarted;
-    TTF_TextEngine *textEngine;           // keeps the glyphs of text in textures on the device, or nullptr without a GPU renderer
-    const char *(*FontFile)(void *font);  // draw.fontFile, which gives the file of a draw.font
-    const char *(*FontStyle)(void *font); // draw.fontStyle, which gives its style in words
-    GpuFont *fonts;                       // stb_ds array of every font file and size that text was drawn in
-    GpuAtlas *atlases;                    // stb_ds array of the text engine's textures, as the renderer sees them
-    GpuKeptText *keptTexts;               // stb_ds string map of the texts that gpu.text laid out, by font and words
-    u64 textDraws;                        // the count of gpu.text's draws
-    char *textKey;                        // stb_ds array: the key of the text being looked for, kept between draws
-    SDL_FPoint *textPoints;               // stb_ds array: the vertices of the text being drawn, kept between draws
+    TTF_TextEngine *textEngine;                  // keeps the glyphs of text in textures on the device, or nullptr without a GPU renderer
+    const char *(*FontFile)(void *font);         // draw.fontFile, which gives the file of a draw.font
+    const char *(*FontStyle)(void *font);        // draw.fontStyle, which gives its style in words
+    const char *(*ExpandTabs)(const char *text); // draw.expandTabs, which gives a text as draw draws and measures it
+    GpuFont *fonts;                              // stb_ds array of every font file and size that text was drawn in
+    GpuAtlas *atlases;                           // stb_ds array of the text engine's textures, as the renderer sees them
+    GpuKeptText *keptTexts;                      // stb_ds string map of the texts that gpu.text laid out, by font and words
+    u64 textDraws;                               // the count of gpu.text's draws
+    char *textKey;                               // stb_ds array: the key of the text being looked for, kept between draws
+    SDL_FPoint *textPoints;                      // stb_ds array: the vertices of the text being drawn, kept between draws
     bool glslangStarted;
     SDL_SharedObject *d3dcompiler; // Windows' HLSL compiler, d3dcompiler_47.dll, loaded the first time a shader needs DXBC
     void *compiled;                // the SPIR-V that gpu.compile gave last, kept until its next call
@@ -1046,7 +1047,7 @@ static TTF_Text *GpuMakeText(void *font, const char *text, f32 pixels)
     }
 
     TTF_Font *opened = GpuFindOrOpenFont(GPU.FontFile(font), pixels, GpuReadStyle(GPU.FontStyle(font)));
-    return opened == nullptr ? nullptr : TTF_CreateText(GPU.textEngine, opened, text, 0);
+    return opened == nullptr ? nullptr : TTF_CreateText(GPU.textEngine, opened, GPU.ExpandTabs(text), 0);
 }
 
 /// @brief Finds the text of a draw.font at a size in pixels that gpu.text laid out before, or lays it out and keeps it. A text is kept until
@@ -1096,7 +1097,7 @@ static TTF_Text *GpuFindOrKeepText(void *font, const char *text, f32 pixels)
         return GPU.keptTexts[found].text;
     }
 
-    TTF_Text *made = TTF_CreateText(GPU.textEngine, opened, text, 0);
+    TTF_Text *made = TTF_CreateText(GPU.textEngine, opened, GPU.ExpandTabs(text), 0);
 
     if (made == nullptr)
     {
@@ -2147,6 +2148,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     SHU_ReturnResult(ECSPlugin_Register(plugin, &desc), GpuFree(nullptr););
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&GPU.FontFile, "draw.fontFile", "string(handle<draw.font> font)"), GpuFree(nullptr););
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&GPU.FontStyle, "draw.fontStyle", "string(handle<draw.font> font)"), GpuFree(nullptr););
+    SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&GPU.ExpandTabs, "draw.expandTabs", "string(string text)"), GpuFree(nullptr););
     SHU_ReturnResult(ECSHandle_RegisterType(plugin, "texture", GpuTextureDestroy), GpuFree(nullptr););
     SHU_ReturnResult(ECSHandle_RegisterType(plugin, "buffer", GpuBufferDestroy), GpuFree(nullptr););
     SHU_ReturnResult(ECSHandle_RegisterType(plugin, "shader", GpuShaderDestroy), GpuFree(nullptr););

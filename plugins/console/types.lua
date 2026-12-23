@@ -7,6 +7,7 @@
 ---@field text string what was added, which may hold many lines
 ---@field level string debug, info, warn or error
 ---@field source string where it comes from: what the plugin that added it says, such as "game", or the plugin whose log line it is
+---@field logged boolean it is a line of the log
 ---@field time string when it was added last, as hours, minutes and seconds
 ---@field count integer how many times it was added in a row
 ---@field serial integer its place among every entry added, which orders it and names its box

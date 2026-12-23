@@ -747,6 +747,13 @@ function elements.graph(values, props)
   return node
 end
 
+-- an icon's name is one that is registered; the message lists the names, so it is made only for a name that is not
+local function checkIcon(name)
+  if inside.icons[name] == nil then
+    ecs.check(false, ("'%s' is not an icon: %s."):format(tostring(name), inside.iconNames()))
+  end
+end
+
 -- a span of a text: a text, a table of its text and its style, or a picture a line high, an icon or an image, given as its element or
 -- as a table with its icon's name or its image's path; a picture's text is empty
 function inside.span(span)
@@ -758,7 +765,10 @@ function inside.span(span)
     return { text = "", image = span.path }
   end
 
-  ecs.check(span.icon == nil or inside.icons[span.icon] ~= nil, ("'%s' is not an icon: %s."):format(tostring(span.icon), inside.iconNames()))
+  if span.icon ~= nil then
+    checkIcon(span.icon)
+  end
+
   return setmetatable({ text = (span.icon or span.image) and "" or tostring(span.text or "") }, { __index = span })
 end
 
@@ -1093,7 +1103,7 @@ end
 -- a small picture, a line of text high, in its colour: one of the icons registered, ui's own, such as an eye, a padlock or a tool's mark,
 -- or another plugin's (DESIGN 5)
 function elements.icon(name, props)
-  ecs.check(inside.icons[name] ~= nil, ("'%s' is not an icon: %s."):format(tostring(name), inside.iconNames()))
+  checkIcon(name)
   local node = element("icon", props)
   node.name = name
   return node
@@ -1101,7 +1111,7 @@ end
 
 -- a property: a label and its controls on one row (DESIGN 5). The row is split at a fixed share, the label's part on the left, two fifths,
 -- and the controls' part on the right, so the controls of every property start at one place, whatever the labels. A field, a number, a
--- path, a dropdown and a slider grow to fill the controls' part, sharing it when there are several; a check box, a colour or a button keeps
+-- path, a dropdown, a slider and a colour grow to fill the controls' part, sharing it when there are several; a check box or a button keeps
 -- its width, at the part's right when nothing grows. A child with slot = "start", such as a lock, stands before the label, in the label's
 -- part, and one with slot = "end", such as a reset, after the controls, taking its room from them. A label too long for its part goes on to a second line, and
 -- is cut at its end; the tooltip is the label's, such as what the property means. A note, such as a setting's description, is a dimmed line under the row,

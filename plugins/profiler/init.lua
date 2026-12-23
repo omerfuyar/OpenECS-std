@@ -269,14 +269,14 @@ function Profiler:view()
     ui.toggle(self.paused, {
       id = "pause",
       label = "Pause",
-      tooltip = "Pause updating profiler numbers",
+      tooltip = "Keep the numbers as they are",
       onChange = function(on)
         self.paused = on
       end,
     }),
     ui.button("Copy report", {
       id = "copy",
-      tooltip = "Copy full profile report as text",
+      tooltip = "Copy the numbers of every tab as text",
       onClick = function()
         if self.profile then
           ecs.clipboard.setText(report(self.profile))

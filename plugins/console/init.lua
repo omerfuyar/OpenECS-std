@@ -145,13 +145,29 @@ local function words(command)
   end
 end
 
----Opens a file at a line in the user's code editor.
----@param file string a path; a relative one starts at the console's folder
----@param line integer?
-local function openFile(file, line)
-  if not file:match("^/") and not file:match("^%a:[/\\]") then
-    file = folder .. file
+-- The path of a file that an entry names. A relative one starts at the console's folder, or else at a plugin's name, as an error in a
+-- plugin's code names its file, such as ui/init.lua (OpenECS DESIGN 9.6). A line of the log is about a plugin's file first.
+local function pathOf(file, logged)
+  if file:match("^/") or file:match("^%a:[/\\]") then
+    return file
   end
+  local plugin, rest = file:match("^([%w_]+)[/\\](.+)$")
+  if plugin and (logged or not isFile(folder .. file)) then
+    for _, info in ipairs(ecs.plugins.list()) do
+      if info.name == plugin and isFile(info.folder .. rest) then
+        return info.folder .. rest
+      end
+    end
+  end
+  return folder .. file
+end
+
+---Opens a file at a line in the user's code editor.
+---@param file string a path, as pathOf takes it
+---@param line integer?
+---@param logged boolean? the log names it
+local function openFile(file, line, logged)
+  file = pathOf(file, logged)
   local command = {}
   for _, word in ipairs(words(tostring(ecs.setting.get("console.editor")))) do
     command[#command + 1] = (word:gsub("{file}", function()
@@ -226,11 +242,13 @@ local function linksOfText(text, given)
   return out
 end
 
+-- time is given for a line of the log, and is now for what a plugin adds
 function add(text, level, links, source, time)
   text = tostring(text):gsub("\r?\n$", "")
   links = type(links) == "table" and #links > 0 and links or nil
   level = RANKS[level] and level or "info"
   source = source and source ~= "" and source or DEFAULT_SOURCE
+  local logged = time ~= nil
   time = time or tostring(os.date("%H:%M:%S"))
   local last = entries[#entries]
   if last and last.text == text and last.level == level and last.source == source then
@@ -250,7 +268,7 @@ function add(text, level, links, source, time)
       end
       links = all
     end
-    entries[#entries + 1] = { text = text, level = level, source = source, time = time, count = 1, file = file, line = tonumber(number), links = links, serial = added + 1 }
+    entries[#entries + 1] = { text = text, level = level, source = source, logged = logged, time = time, count = 1, file = file, line = tonumber(number), links = links, serial = added + 1 }
   end
   added += 1
   countUnseen(level, source)
@@ -286,12 +304,12 @@ end
 local function entryBox(entry, chosen)
   local color = COLORS[entry.level]
   return ui.column({ id = "entry" .. entry.serial, padding = 4, gap = 2, background = chosen and "selected" or "tabRow", border = color or "frame" }, {
-    ui.row({ gap = 8 }, {
+    ui.row({ gap = 8, wrap = true }, {
       ui.text(entry.time, { style = STYLES.note }),
-      ui.text(entry.source, { style = STYLES.note, tooltip = "Source" }),
+      ui.text(entry.source, { style = STYLES.note, tooltip = "Where this entry comes from" }),
       entry.file and ui.text({ { text = entry.file .. ":" .. (entry.line or 1), link = "open" } }, {
         style = STYLES.note, tooltip = "Open in code editor", onLink = function()
-          openFile(entry.file, entry.line)
+          openFile(entry.file, entry.line, entry.logged)
         end,
       }) or false,
       linksOf(entry),
@@ -307,7 +325,7 @@ end
 -- Goes to what an entry is about: the file and line it names, or else its first link, such as the object that raised it.
 local function goTo(entry)
   if entry.file then
-    openFile(entry.file, entry.line)
+    openFile(entry.file, entry.line, entry.logged)
   elseif entry.links then
     entry.links[1].onClick()
   end
@@ -453,35 +471,38 @@ function Console:draw(surface)
     end
   end
   self.offered = levels
-  header[#header + 1] = ui.text("Show", { style = STYLES.note })
-  -- each dropdown is as wide as its longest choice
-  header[#header + 1] = ui.dropdown(chosen, choices, {
+  -- a dropdown wraps with its name, and is as wide as its longest choice
+  local function named(name, dropdown)
+    header[#header + 1] = ui.row({ gap = 8, align = "center" }, { ui.text(name, { style = STYLES.note }), dropdown })
+  end
+  named("Show", ui.dropdown(chosen, choices, {
     id = "show", tooltip = "Minimum log level to show (empty levels are hidden)", onChange = function(choice)
       self.show = levels[choice]
     end,
-  })
+  }))
   -- the Sort dropdown orders the entries; a change shows the edge where new ones come
-  header[#header + 1] = ui.text("Sort", { style = STYLES.note })
-  header[#header + 1] = ui.dropdown(SORT_RANKS[self.sort], SORT_NAMES, {
-    id = "sort", tooltip = "Sort order for log entries", onChange = function(choice)
+  named("Sort", ui.dropdown(SORT_RANKS[self.sort], SORT_NAMES, {
+    id = "sort", onChange = function(choice)
       self.sort, self.follow = SORTS[choice], true
     end,
-  })
-  header[#header + 1] = ui.button("Clear", { id = "clear", tooltip = "Clear all log entries", onClick = function()
+  }))
+  header[#header + 1] = ui.button("Clear", { id = "clear", onClick = function()
     entries = {}
     redraw()
   end })
   -- a checkbox for each source shows its entries or hides them
   local sources = { ui.text("Sources", { style = STYLES.note }) }
   for _, source in ipairs(filtered.sources) do
-    sources[#sources + 1] = ui.toggle(not self.hiddenSources[source], {
-      id = "source:" .. source, look = "check", label = source, tooltip = "Filter entries from this source",
-      onChange = function(on)
-        self.hiddenSources[source] = not on or nil
-      end,
+    sources[#sources + 1] = ui.row({ gap = 8, align = "center" }, {
+      ui.toggle(not self.hiddenSources[source], {
+        id = "source:" .. source, look = "check", label = source, tooltip = "Show the entries of this source",
+        onChange = function(on)
+          self.hiddenSources[source] = not on or nil
+        end,
+      }),
+      -- its count, bold in the accent, so it stands out from the name
+      ui.text({ { text = tostring(filtered.bySource[source]), bold = true, color = "accent" } }, { id = "count:" .. source }),
     })
-    -- its count, bold in the accent, so it stands out from the name
-    sources[#sources + 1] = ui.text({ { text = tostring(filtered.bySource[source]), bold = true, color = "accent" } }, { id = "count:" .. source })
   end
   if #filtered.sources == 0 then
     sources[#sources + 1] = ui.text("none yet", { style = STYLES.note })
@@ -524,14 +545,13 @@ function Console:event(event)
   ui.event(self.panel, event)
 end
 
--- the level it shows from, its order, the sources it hides, how many entries show and are built, each source's count, the first ten
--- entries' texts, and where the bar's dropdowns and Clear are, which a test reads
--- what the panel reads back when it opens again
+-- what the panel reads back when it opens again: the level it shows from, its order and the sources it hides
 function Console:saveState()
   return { show = self.show, sort = self.sort, hiddenSources = self.hiddenSources }
 end
 
--- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
+-- what a test reads of the panel, which the session does not keep (OpenECS DESIGN 4.1): that too, how many entries show and are built, each
+-- source's count, the first ten entries' texts, and where the bar's dropdowns and Clear are
 function Console:testState()
   local filtered = self:filter()
   local order, count = {}, nil
@@ -575,7 +595,9 @@ ecs.service.register({
   setFolder = { sig = "void(string folder)", doc = "Say which folder the files that the entries name are in\n@param folder The folder's path, ending with a slash", fn = function(path)
     folder = path
   end },
-  open = { sig = "void(string file, int line)", doc = "Open a file at a line in the code editor\n@param file The file's path\n@param line The line, from 1", fn = openFile },
+  open = { sig = "void(string file, int line)", doc = "Open a file at a line in the code editor\n@param file The file's path; a relative one starts at the console's folder, or at a plugin's name, as in ui/init.lua\n@param line The line, from 1", fn = function(file, line)
+    openFile(file, line)
+  end },
   copy = { sig = "void(handle<ecs.panel> panel)", doc = "Copy the chosen entry's text, as Ctrl+C does in the console\n@param panel The console, as its keys pass the focused panel; nothing happens without a chosen entry or while its search has the keys", fn = function(panel)
     local state = panels[panel]
     if state and state.chosen and not ui.focus(panel) then

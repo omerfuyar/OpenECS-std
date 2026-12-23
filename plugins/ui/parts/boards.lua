@@ -496,7 +496,6 @@ function board.press(panel, state, event, node, x, y)
   return true
 end
 
--- a press of the middle button, or of the first with Alt, on a board starts to move its view
 -- moves a board's view sideways by a distance in the panel's units, to the right for a positive one, as a wheel across does
 function board.slide(panel, node, distance)
   local view = node.layout.view
@@ -505,6 +504,7 @@ function board.slide(panel, node, distance)
   return distance ~= 0
 end
 
+-- a press of the middle button, or of the first with Alt, on a board starts to move its view
 function board.pan(panel, state, node, x, y)
   local view = node.layout.view
   state.boardDrag = { board = node.id, pan = true, x = x, y = y, viewX = view.x, viewY = view.y }

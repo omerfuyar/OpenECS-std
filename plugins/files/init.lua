@@ -657,7 +657,7 @@ function Files:delete(target)
     end
   end
   local title = #list == 1 and ("Delete " .. list[1]) or ("Delete %d items"):format(#list)
-  local question = #list == 1 and ("Delete " .. list[1] .. "?") or ("Delete %d items?"):format(#list)
+  local question = #list == 1 and ("Delete %s?\nIt goes to the system's trash."):format(list[1]) or ("Delete %d items?\nThey go to the system's trash."):format(#list)
   local body = question .. (#notes > 0 and ("\n" .. table.concat(notes, "\n")) or "")
   if ecs.dialog.showMessage(title, body, { "Delete", "Cancel" }) ~= 1 then
     return
@@ -1105,7 +1105,7 @@ function Files:draw(surface)
           self.asking = nil
           self:finish(asking, text)
         end }),
-        ui.button("Cancel", { id = "cancel", tooltip = "Cancel", onClick = function()
+        ui.button("Cancel", { id = "cancel", onClick = function()
           self.asking = nil
         end }),
       })

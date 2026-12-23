@@ -697,11 +697,6 @@ local function handleMenuUp(panel, state, x, y)
   return true
 end
 
--- data dropped on the panel goes to the innermost element under it with onDrop; a list gives its item under the place, or nil beside its
--- items, and where on the item it landed: before it in its upper half and after it in its lower half, or for a tree before it in its upper
--- quarter, after it in its lower quarter and into it between. The element's onDragOver, with what onDrop would get, refuses the landing with
--- false, or gives an item another place. While data is dragged over the panel, the same element keeps the mark of where it would land, which
--- paint draws, until the data leaves
 -- says why dragged data may not land where it is, by the pointer, as a tooltip, while the data is over that place (similar to Unreal's drag
 -- notes); nil takes it away. It follows the pointer, so it shows again at each move
 local function noteDrop(panel, state, text, x, y)
@@ -719,6 +714,11 @@ local function noteDrop(panel, state, text, x, y)
   end
 end
 
+-- data dropped on the panel goes to the innermost element under it with onDrop; a list gives its item under the place, or nil beside its
+-- items, and where on the item it landed: before it in its upper half and after it in its lower half, or for a tree before it in its upper
+-- quarter, after it in its lower quarter and into it between. The element's onDragOver, with what onDrop would get, refuses the landing with
+-- false, or gives an item another place. While data is dragged over the panel, the same element keeps the mark of where it would land, which
+-- paint draws, until the data leaves
 local function handleDrop(panel, state, x, y, event)
   local pointerX, pointerY = x, y
   local node = event.type ~= "dragLeave" and find(state.root, x, y, function(node)

@@ -209,7 +209,6 @@ function Keys:bindingRow(binding)
   if binding.clash then
     buttons[#buttons + 1] = ui.button("Use this one", {
       id = "use:" .. id,
-      tooltip = "Bind the key to this action",
       onClick = function()
         setKey(binding.scope, binding.key, func)
         self:refresh()
@@ -218,7 +217,6 @@ function Keys:bindingRow(binding)
   elseif func ~= false then
     buttons[#buttons + 1] = ui.button("Remove", {
       id = "remove:" .. id,
-      tooltip = "Remove this key binding",
       onClick = function()
         unbind(binding)
         self:refresh()

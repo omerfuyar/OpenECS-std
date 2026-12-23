@@ -29,10 +29,12 @@ end
 
 -- the host whose elements are built now, as ui.panel gives it, or a misuse
 local function hostOf(what)
-  local host = vars.host
-  ecs.check(host ~= nil, what .. " is called while a panel's elements are built or its events are handled: in ui.panelType's view, a popup's "
-    .. "view, a section's body, or a callback.")
-  return host
+  if vars.host == nil then
+    ecs.check(false, what .. " is called while a panel's elements are built or its events are handled: in ui.panelType's view, a popup's "
+      .. "view, a section's body, or a callback.")
+  end
+
+  return vars.host
 end
 
 -- each host's components' states, by their scoped key: { value, used }, and for C { bytes, size }; and generation, which each show adds to
@@ -74,7 +76,10 @@ local function componentState(key, init, options)
     states[name] = entry
   end
 
-  ecs.check(entry.bytes == nil, "The state '" .. name .. "' is a C plugin's bytes, not a table.")
+  if entry.bytes ~= nil then
+    ecs.check(false, "The state '" .. name .. "' is a C plugin's bytes, not a table.")
+  end
+
   entry.used = state.generation
   entry.persist = options ~= nil and options.persist == true
   entry.onUnmount = options and options.onUnmount

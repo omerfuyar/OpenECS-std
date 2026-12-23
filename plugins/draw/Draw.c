@@ -58,6 +58,7 @@ static struct
     DrawFont **fonts;       // stb_ds array of every font asked for so far
     DrawClip *clips;        // stb_ds array of the surfaces that have a clip rectangle
     TTF_TextEngine *engine; // draws text into surfaces, and keeps the glyphs it drew
+    char *expanded;         // stb_ds array: the last text that DrawExpandTabs copied
     bool ttfStarted;
     ECSSubscription settingChanged; // hears ecs.font change, the core's setting that the "ui" font follows
 } DRAW = {0};
@@ -1022,6 +1023,31 @@ static const char *DrawFontStyle(void *fontHandle)
     return STYLES[index];
 }
 
+// a font has no tab, and draws a box for one, such as at the start of a traceback's lines. Two spaces stand for it, and not the way to a
+// column, since a text's words measured one by one add up to the whole
+static const char *DrawExpandTabs(const char *text)
+{
+    if (SDL_strchr(text, '\t') == nullptr)
+    {
+        return text;
+    }
+
+    arrsetlen(DRAW.expanded, 0);
+
+    for (const char *cursor = text; *cursor != '\0'; cursor++)
+    {
+        if (*cursor == '\t')
+        {
+            arrput(DRAW.expanded, ' ');
+        }
+
+        arrput(DRAW.expanded, *cursor == '\t' ? ' ' : *cursor);
+    }
+
+    arrput(DRAW.expanded, '\0');
+    return DRAW.expanded;
+}
+
 static void DrawMeasure(void *font, const char *text, f32 size, f32 scale, f32 *retWidth, f32 *retLineHeight);
 
 static f32 DrawText(ECSSurface *surface, void *font, const char *text, f32 x, f32 y, f32 size, ECSColor color)
@@ -1039,7 +1065,7 @@ static f32 DrawText(ECSSurface *surface, void *font, const char *text, f32 x, f3
         return 0.0f;
     }
 
-    TTF_Text *drawn = TTF_CreateText(DRAW.engine, opened, text, 0);
+    TTF_Text *drawn = TTF_CreateText(DRAW.engine, opened, DrawExpandTabs(text), 0);
 
     if (drawn != nullptr)
     {
@@ -1076,7 +1102,7 @@ static void DrawMeasure(void *font, const char *text, f32 size, f32 scale, f32 *
 
     if (opened != nullptr)
     {
-        TTF_GetStringSize(opened, text, 0, &width, nullptr);
+        TTF_GetStringSize(opened, DrawExpandTabs(text), 0, &width, nullptr);
     }
 
     *retWidth = (f32)width / scale;
@@ -1175,6 +1201,7 @@ static void DrawFree(void *data)
 
     arrfree(DRAW.fonts);
     arrfree(DRAW.clips);
+    arrfree(DRAW.expanded);
     SDL_zero(DRAW);
 }
 
@@ -1361,6 +1388,10 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Give the file a font is read from; a setting that names another file changes it\n"
          "@param font The font\n"
          "@return The file's path; it stays the font's, so C reads it only until a font setting changes"},
+        {"expandTabs", (ECSFunction)DrawExpandTabs, "string(string text)",
+         "Give a text as it is drawn, with two spaces for each tab, for plugins that draw text in other ways, such as gpu\n"
+         "@param text The text, in UTF-8\n"
+         "@return The text without tabs; C reads it only until the next call"},
         {"text", (ECSFunction)DrawText, "float(handle<ecs.surface> surface, handle<draw.font> font, string text, float x, float y, float size, color color)",
          "Draw text with its line's top left at a position, and give its width\n"
          "@param surface The panel's surface, as its Draw gives it; draw draws only into pixels surfaces\n"
