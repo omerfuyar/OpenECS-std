@@ -37,7 +37,7 @@ local function textLines(path)
   if text:find("\0", 1, true) then
     return nil
   end
-  text = text:gsub("\r", ""):gsub("\t", "  ")
+  text = text:gsub("\r", "")
   local language = syntax.languageOf(path)
   local lines = language and syntax.spans(language, text)
   if not lines then
@@ -67,8 +67,9 @@ end
 
 function Viewer:load(path)
   self:unload()
-  self.path, self.viewName, self.error = path, nil, nil
+  self.path, self.viewName, self.error, self.size = path, nil, nil, nil
   self.panel.title = path and path:match("[^/\\]*$") or "Viewer"
+  self.panel:redraw()
   if not path then
     return
   end
@@ -89,7 +90,18 @@ function Viewer:load(path)
       self.view, self.data = view, data
     end
   end
-  self.panel:redraw()
+end
+
+-- a size as a user reads it, such as 812 bytes or 1.4 MB, a KB being 1024 bytes
+local function sizeText(bytes)
+  if bytes < 1024 then
+    return ("%d %s"):format(bytes, bytes == 1 and "byte" or "bytes")
+  end
+  local unit = 0
+  while bytes >= 1024 and unit < 4 do
+    bytes, unit = bytes / 1024, unit + 1
+  end
+  return ("%.1f %s"):format(bytes, ({ "KB", "MB", "GB", "TB" })[unit])
 end
 
 function Viewer:show(surface)
@@ -106,13 +118,15 @@ function Viewer:show(surface)
   else
     shown = ui.text("No preview available for this file type.", { style = STYLES.note, wrap = true })
   end
-  -- the caption after the view, which may have changed what it shows, as a click does
-  local header = ("%s, %d bytes"):format(self.path, self.size or 0)
+  -- a file that is not there has no size; the caption comes after the view, which may have changed what it shows, as a click does
+  local size = self.size
+  local header = size and ("%s, %s"):format(self.path, sizeText(size)) or self.path
   local caption = view and view.caption and view.caption(self.data, surface)
   if caption and caption ~= "" then
     header = header .. ", " .. caption
   end
-  return ui.column({ padding = 8, gap = 6 }, { ui.text(header, { id = "header", style = STYLES.note, wrap = true }), shown })
+  return ui.column({ padding = 8, gap = 6 }, {
+    ui.text(header, { id = "header", style = STYLES.note, wrap = true, tooltip = size and size >= 1024 and ("%d bytes"):format(size) or nil }), shown })
 end
 
 function Viewer.create(panel, saved, version)

@@ -15,10 +15,10 @@ local STATE_VERSION = 5
 local FOLDERS = {
   { folder = "openecs", title = "OpenECS's folder", tooltip = "OpenECS data folder (settings, presets, plugins, logs, and tools)" },
   { folder = "tool", title = "This tool's folder", tooltip = "This tool's settings, session, and data folder" },
-  { folder = "presets", title = "Your presets", tooltip = "Custom presets folder" },
-  { folder = "plugins", title = "Your plugins", tooltip = "Shared custom plugins folder" },
+  { folder = "presets", title = "Your presets" },
+  { folder = "plugins", title = "Your plugins", tooltip = "Plugins that every tool can use" },
   { folder = "log", title = "The log", tooltip = "Log file from this session" },
-  { folder = "install", title = "OpenECS's program", tooltip = "OpenECS installation folder" },
+  { folder = "install", title = "OpenECS's program" },
 }
 
 local lists = {} -- every open list's state, by its panel handle

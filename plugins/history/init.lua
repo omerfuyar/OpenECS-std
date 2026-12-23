@@ -11,7 +11,7 @@ local STYLES = ui.styles()
 ecs.setting.declare({
   name = "mergeTime",
   type = "number",
-  description = "Time window in seconds to merge consecutive edits (eg. a drag) into one undo step",
+  description = "Time window in seconds to merge consecutive edits (e.g. a drag) into one undo step",
   default = 1,
   min = 0,
   max = 60,

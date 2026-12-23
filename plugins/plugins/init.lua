@@ -141,7 +141,7 @@ local function buttons(entry)
   else
     toggle = ui.button("Enable", {
       id = "enable:" .. entry.name,
-      tooltip = #(entry.depends or {}) > 0 and ("Enable " .. entry.name .. " and dependencies (" .. names(entry.depends) .. ")") or ("Enable " .. entry.name),
+      tooltip = #(entry.depends or {}) > 0 and ("Enable " .. entry.name .. " and dependencies (" .. names(entry.depends) .. ")") or nil,
       onClick = function()
         ecs.plugins.enable(entry.name)
       end,
