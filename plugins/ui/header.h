@@ -129,6 +129,7 @@ struct UiProps
     const UiProps *style;          // a style: the props of its look that it does not give itself, such as &ui.styles.note
     f64 width;                     // a fixed width, in layout units
     f64 height;                    // a fixed height, in layout units
+    f64 maxHeight;                 // a scroll, a list, a tree or a table's rows as tall as they are, up to this height, where they scroll, with .grow = UI_FIXED; none if 0
     f64 grow;                      // a share of the room left along the parent's direction; UI_FIXED for none
     UiFlag stretch;                // takes the parent's whole cross size
     f64 padding;                   // room inside a container's edges
@@ -519,7 +520,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         f64 number;
-    } numbers[] = {{"width", props->width}, {"height", props->height}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"columns", props->columns}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
+    } numbers[] = {{"width", props->width}, {"height", props->height}, {"maxHeight", props->maxHeight}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"columns", props->columns}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
 
     for (usz i = 0; i < UI__COUNT(numbers); i++)
     {

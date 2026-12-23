@@ -84,6 +84,7 @@
 ---A scroll element; it needs an id, which keeps its offset.
 ---@class ui.ScrollProps: ui.Props
 ---@field id string
+---@field maxHeight? number As tall as its children, up to this height, in layout units, where it scrolls; without it, it takes the room that its height or its grow gives.
 ---@field marquee? { x: number, y: number, width: number, height: number } An optional selection rectangle in layout units painted over its scrolled content, such as for grid marquee selection.
 
 ---@class ui.ListProps: ui.ScrollProps
@@ -136,6 +137,7 @@
 
 ---@class ui.TableProps: ui.Props
 ---@field id string
+---@field maxHeight? number Its rows as tall as they are, up to this height, where they scroll below the header, as a scroll's.
 ---@field selected? integer|integer[] The chosen row's number, from 1, or a list of the chosen ones' numbers.
 ---@field onSelect? fun(row: integer, how: "toggle"|"range"|nil, between: integer[]?) As a list's.
 ---@field onClick? fun(row: integer) As a list's.
@@ -166,6 +168,7 @@
 
 ---@class ui.TreeProps: ui.Props
 ---@field id string
+---@field maxHeight? number As a scroll's.
 ---@field open? table<any, boolean> The open nodes, by id.
 ---@field selected? any The chosen node's id, or a list of the chosen ones' ids, each highlighted; Up and Down move from the first.
 ---@field onSelect? fun(id: any, how: "toggle"|"range"|nil, between: any[]?) As a list's, with ids; between holds the shown nodes from the first chosen one to it.

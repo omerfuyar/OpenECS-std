@@ -13,8 +13,12 @@ local files = require("files")
 
 local STYLES = ui.styles()
 local STATE_VERSION = 1
-local HISTORY_LIMIT = 200 -- the most commits that History lists
+local HISTORY_LIMIT = 200 -- the most commits that History, To pull and To push list
+local FILES_LIMIT = 300 -- the most files that To pull and To push list, under their commits
 local TABS = { "Changes", "Incoming", "History", "Branches" }
+local TAB_HEIGHT = 130 -- the least height of what a tab shows, in layout units
+local NOTICE_HEIGHT = 60 -- what a merge's notice adds to it
+local CONFLICTS_HEIGHT = 160 -- the most height of the conflicts' rows
 local isWindows = package.config:sub(1, 1) == "\\"
 
 -- git never asks for a password where no one sees it: its credential helper answers, or the command fails and says why; a refresh
@@ -25,6 +29,10 @@ local STASH = "git panel: switching from "
 -- each commit of a log: a record separator, then its hash, subject, author and date between unit separators
 local FORMAT = "--format=%x1e%H%x1f%s%x1f%an%x1f%ad"
 local DATE = "--date=format:%Y-%m-%d %H:%M"
+-- each branch, of the repository and of its remotes: its whole name; its commit; the branch that it stands for, as a remote's HEAD does; the
+-- branch that it follows, with that one's remote and its name there; the branch that git push sends it to, if git knows one, and its remote
+local BRANCH_FORMAT = "--format=%(refname)%1f%(objectname)%1f%(symref)"
+  .. "%1f%(upstream)%1f%(upstream:remotename)%1f%(upstream:remoteref)%1f%(push)%1f%(push:remotename)"
 
 -- the colour of each change's letter, in the panel and on the files panel's tiles: changed, added, deleted, new, and a conflict
 local COLORS = { M = "warning", A = "accent", D = "error", ["?"] = "textDim", U = "error" }
@@ -59,10 +67,14 @@ local unticked = {} -- the changed files that the next commit leaves out, by pat
 local message = "" -- the commit's message, as typed
 local notice = nil -- the outcome of the last action, { kind, text }, which the console shows, kept for a test
 local busy = nil -- what the long command that runs does, such as "Fetching", for the panel
+local stopped = false -- Cancel stopped it, which fail says
 local fetchedAt = nil -- when the last fetch of the folder's repository ended, as hours and minutes
-local commitFiles = {} -- the files of each commit that History showed, by hash
-local watching = nil -- the watch of the folder
-local soon = nil -- the timer that reads the repository after its files changed
+local commitFiles = {} -- the files of each commit that History showed, by hash, false while they are read
+local logs = {} -- the commits that the last read listed, and what they were listed from, so they are read again only when that changes
+local settingsShown = {} -- the panels that show Settings, whose part of the repository is read only while one does
+local watches = {} -- the watch of the folder, and those of git's own files, which the folder's does not enter, by the path they watch
+local soon = nil -- the timer that reads the repository a moment after the last change of its files
+local late = nil -- the timer that reads it while changes keep coming
 
 local function changed()
   ecs.event.emit("git.changed")
@@ -86,47 +98,19 @@ local function say(kind, text)
 end
 
 -- Tasks: each action is a function that runs in a coroutine and waits for each git it runs, one task after another, so two commands never
--- change the repository at once. A timer reads what the running git wrote, and the task goes on when it exits.
+-- change the repository at once. A timer reads what the running gits wrote, and the task goes on when they exited.
 
 local tasks = {} -- the tasks that wait, oldest first
 local running = nil ---@type thread? the coroutine of the task that runs
 local taskFolder = "" -- the folder that the running task works in, the folder when it started
-local call = nil -- the git that the task waits for: its program, and what it wrote to its output and errors
-local timer = nil
-
-local step
-
-local function poll()
-  if not call then
-    return
-  end
-  local program = call.program
-  call.out[#call.out + 1] = program:read()
-  call.err[#call.err + 1] = program:readErrors()
-  local exited, code = program:exited()
-  if not exited then
-    return
-  end
-  -- what it wrote before it exited can still be read
-  repeat
-    local out, err = program:read(), program:readErrors()
-    call.out[#call.out + 1], call.err[#call.err + 1] = out, err
-  until out == "" and err == ""
-  call.code = code
-  call.done = true
-  step()
-end
+local calls = nil -- the gits that the task waits for: each its program, what it wrote to its output and errors, and its code once it exited
 
 -- resumes the task that runs, or starts the next one, until one waits for git or none is left
-step = function()
+local function step()
   while true do
     if not running then
       local fn = table.remove(tasks, 1)
       if not fn then
-        if timer then
-          timer:stop()
-          timer = nil
-        end
         return
       end
       running, taskFolder = coroutine.create(fn), folder
@@ -134,12 +118,11 @@ step = function()
     local ok, problem = coroutine.resume(running)
     if not ok then
       ecs.log.error("A task of the git panel failed: " .. tostring(problem))
-      call, busy = nil, nil
+      calls, busy = nil, nil
     end
     if coroutine.status(running) == "dead" then
       running = nil
-    elseif call then
-      timer = timer or ecs.timer.start(0.02, true, poll)
+    elseif calls then
       return
     end
   end
@@ -152,45 +135,104 @@ local function queue(fn)
   end
 end
 
--- Runs git in the task's folder and waits for it, without blocking the tool. Gives whether it succeeded, its output and its errors; an input
--- goes to its input, which is closed after it, and an index names the index file that it works on in place of the repository's.
-local function git(args, input, index)
-  local command = { "git", "-c", "core.quotePath=false" }
-  for _, arg in ipairs(args) do
-    command[#command + 1] = arg
+local SOON = 0.004 -- the seconds until the first look at the running gits, as a read's take a few milliseconds
+
+-- Looks at the running gits after the given seconds: takes what they wrote, and goes on with the task when the last of them exited, else looks
+-- again, a little later each time that none wrote, as a fetch takes seconds.
+local function look(wait)
+  ecs.timer.start(wait, false, function()
+    local left = 0
+    for _, call in ipairs(calls or {}) do
+      if not call.code then
+        local exited, code = call.program:exited()
+        -- what it wrote before it exited can still be read
+        repeat
+          local out, err = call.program:read(), call.program:readErrors()
+          call.out[#call.out + 1], call.err[#call.err + 1] = out, err
+          wait = (out ~= "" or err ~= "") and SOON or wait
+        until not exited or (out == "" and err == "")
+        call.code = exited and code or nil
+        left += exited and 0 or 1
+      end
+    end
+    if left > 0 then
+      look(math.min(wait * 1.5, 0.05))
+    else
+      step()
+    end
+  end)
+end
+
+-- Runs gits at once in the task's folder, as those that only read may, and waits for them all without blocking the tool. Each is a list of
+-- arguments, which may name an input, which that git reads to its end, and an index, the file that it works on in place of the repository's.
+-- Gives for each whether it succeeded, its output and its errors.
+local function gits(list)
+  calls = {}
+  for i, args in ipairs(list) do
+    local command = { "git", "-c", "core.quotePath=false" }
+    for _, arg in ipairs(args) do
+      command[#command + 1] = arg
+    end
+    local environment = args.index and { ENVIRONMENT[1], ENVIRONMENT[2], "GIT_INDEX_FILE=" .. args.index } or ENVIRONMENT
+    local program, problem = process.start(command, taskFolder, environment)
+    calls[i] = { program = program, out = {}, err = {} }
+    if program then
+      if args.input and args.input ~= "" then
+        program:write(args.input)
+      end
+      program:closeInput()
+    else
+      calls[i].code, calls[i].err[1] = -1, tostring(problem)
+    end
   end
-  local environment = ENVIRONMENT
-  if index then
-    environment = { ENVIRONMENT[1], ENVIRONMENT[2], "GIT_INDEX_FILE=" .. index }
-  end
-  local program, why = process.start(command, taskFolder, environment)
-  if not program then
-    return false, "", tostring(why)
-  end
-  if input and input ~= "" then
-    program:write(input)
-  end
-  program:closeInput()
-  call = { program = program, out = {}, err = {} }
+  look(SOON)
   coroutine.yield()
-  local done = call
-  call = nil
-  return done.code == 0, table.concat(done.out), table.concat(done.err)
+  local results = {}
+  for i, call in ipairs(calls or {}) do
+    results[i] = { ok = call.code == 0, out = table.concat(call.out), err = table.concat(call.err) }
+  end
+  calls = nil
+  return results
+end
+
+-- runs one git as gits does, and gives whether it succeeded, its output and its errors
+local function git(args, input, index)
+  args.input, args.index = input, index
+  local result = gits({ args })[1]
+  return result.ok, result.out, result.err
 end
 
 -- a long command, such as a fetch, which the panel shows while it runs, with Cancel
 local function long(label, args)
-  busy = label
+  busy, stopped = label, false
   changed()
   local ok, out, err = git(args)
-  busy = nil
-  return ok, out, err
+  busy, stopped = nil, stopped and not ok
+  return ok, out, stopped and label .. " was stopped." or err
 end
 
--- what a failed git said, for the panel: its errors, or its output
+-- the whole path of a file that git names, which may be from the task's folder, and ends with a new line
+local function wholePath(path)
+  path = path:gsub("[\r\n]+$", "")
+  return (path:sub(1, 1) == "/" or path:match("^%a:[/\\]")) and path or taskFolder .. path
+end
+
+-- the branch that a switch of the panel left, as its stash says when that is the last one; nil otherwise
+local function switchedFrom()
+  local _, last = git({ "stash", "list", "-n", "1", "--format=%gs" })
+  return last:match(STASH .. "(.-)[\r\n]*$")
+end
+
+-- what a failed git said: its errors, or its output
 local function why(out, err)
   local text = (err ~= "" and err or out):gsub("^%s+", ""):gsub("%s+$", "")
   return text ~= "" and text or "git failed, and said nothing."
+end
+
+-- says why a git failed, which is no error when Cancel stopped it
+local function fail(out, err)
+  say(stopped and "warning" or "error", why(out, err))
+  stopped = false
 end
 
 -- the lines of a text
@@ -254,54 +296,34 @@ local function inFolder(path, prefix)
   return path:sub(1, #prefix) == prefix and path:sub(#prefix + 1) or path
 end
 
--- Reads what Settings shows into found: the repository's own config, the global identity, the remote branches and each remote's default
--- branch, and the submodules, by their paths from the repository's top folder. A part of read.
-local function readSettings(found, prefix)
-  local _, cdup = git({ "rev-parse", "--show-cdup" })
-  found.prefix, found.top = prefix, cdup:gsub("[\r\n]+$", "")
-  -- each entry of --list -z is its key, a new line and its value; git gives the key's section and name in small letters
-  local _, config = git({ "config", "--local", "--list", "-z" })
-  found.config = {}
-  for entry in config:gmatch("([^%z]+)%z") do
+-- the entries of git's config from a list that --list -z or --get-regexp -z gives: each its key, a new line and its value; git gives a key's
+-- section and name in small letters
+local function configEntries(out)
+  local list = {}
+  for entry in out:gmatch("([^%z]+)%z") do
     local key, value = entry:match("^([^\n]*)\n?(.*)$")
-    found.config[#found.config + 1] = { key = key, value = value }
+    list[#list + 1] = { key = key, value = value }
   end
-  found.global = {}
-  for _, key in ipairs({ "user.name", "user.email" }) do
-    local has, value = git({ "config", "--global", "--get", "--", key })
-    found.global[key] = has and value:gsub("[\r\n]+$", "") or nil
-  end
-  -- a remote's HEAD names its default branch, and the others are the branches that a branch can follow
-  local _, remoteRefs = git({ "for-each-ref", "--format=%(refname:short)%1f%(symref:short)", "refs/remotes/" })
-  found.remoteBranches, found.remoteHeads = {}, {}
-  for _, line in ipairs(lines(remoteRefs)) do
-    local name, target = line:match("^([^\31]*)\31(.*)$")
-    if target ~= "" then
-      found.remoteHeads[#found.remoteHeads + 1] = target
-    elseif name then
-      found.remoteBranches[#found.remoteBranches + 1] = name
-    end
-  end
-  -- the submodules that .gitmodules names, in its order, with what git submodule status says of each
-  found.submodules = {}
-  local byPath = {}
-  local _, modules = git({ "config", "--file", found.top .. ".gitmodules", "--list", "-z" })
-  local byName = {}
-  for entry in modules:gmatch("([^%z]+)%z") do
-    local name, field, value = entry:match("^submodule%.(.+)%.(%a+)\n(.*)$")
+  return list
+end
+
+-- the submodules that .gitmodules names, in its order, with what git submodule status says of each; an entry without a path names no folder,
+-- so it is left out, as git does. A part of readSettings.
+local function readSubmodules(top)
+  local list, byName, byPath = {}, {}, {}
+  local _, modules = git({ "config", "--file", top .. ".gitmodules", "--list", "-z" })
+  for _, entry in ipairs(configEntries(modules)) do
+    local name, field = entry.key:match("^submodule%.(.+)%.(%a+)$")
     if name and (field == "path" or field == "url") then
-      if not byName[name] then
-        byName[name] = { name = name, state = SUBMODULE_STATES[" "] }
-        found.submodules[#found.submodules + 1] = byName[name]
+      byName[name] = byName[name] or { name = name, state = SUBMODULE_STATES[" "] }
+      byName[name][field] = entry.value
+      if field == "path" and not byPath[entry.value] then
+        list[#list + 1], byPath[entry.value] = byName[name], byName[name]
       end
-      byName[name][field] = value
     end
   end
-  if #found.submodules > 0 then
-    for _, sub in ipairs(found.submodules) do
-      byPath[sub.path or ""] = sub
-    end
-    local _, status = git({ "-C", found.top, "submodule", "status" })
+  if #list > 0 then
+    local _, status = git({ "-C", top, "submodule", "status" })
     for _, line in ipairs(lines(status)) do
       local letter, hash, rest = line:match("^(.)(%x+) (.+)$")
       local sub = rest and (byPath[rest] or byPath[rest:gsub(" %(.*%)$", "")])
@@ -310,10 +332,156 @@ local function readSettings(found, prefix)
       end
     end
   end
+  return list
 end
 
+-- what Settings shows beside the branches: the repository's own config, the global identity, and the submodules, by their paths from the
+-- repository's top folder. A part of read, while a panel shows Settings.
+local function readSettings(top)
+  local own, global = table.unpack(gits({
+    { "config", "--local", "--list", "-z" },
+    { "config", "--global", "-z", "--get-regexp", "^user\\.(name|email)$" },
+  }))
+  local identity = {}
+  for _, entry in ipairs(configEntries(global.out)) do
+    identity[entry.key] = entry.value
+  end
+  return { config = configEntries(own.out), global = identity, submodules = readSubmodules(top) }
+end
+
+-- the changes and the conflicts of a status in --porcelain=v2 -z, by their paths in the folder, and its headers, by name. A part of read.
+local function statusOf(out, prefix)
+  local changes, conflicts, headers, byPath = {}, {}, {}, {}
+  for entry in out:gmatch("([^%z]+)%z") do
+    local kind, rest = entry:sub(1, 1), entry:sub(3)
+    if kind == "#" then
+      local name, value = rest:match("^(%S+) (.*)$")
+      headers[name or rest] = value
+    elseif kind == "u" then
+      -- u XY sub m1 m2 m3 mW h1 h2 h3 path
+      local x, y, path = rest:match("^(.)(.) " .. ("%S+ "):rep(8) .. "(.*)$")
+      conflicts[#conflicts + 1] = { path = inFolder(path, prefix), x = x, y = y }
+    else
+      -- 1 XY sub mH mI mW hH hI path, or ? path
+      local x, y, path = rest:match("^(.)(.) " .. ("%S+ "):rep(6) .. "(.*)$")
+      if kind == "?" then
+        x, y, path = "?", "?", rest
+      end
+      path = inFolder(path, prefix)
+      -- a file that the index removes and that is still on the disk, such as one that Add to .gitignore took out of the repository, is
+      -- listed twice, removed and new: it is one change, a removal
+      local twice = byPath[path]
+      if twice and (x == "D" or twice.x == "D") then
+        twice.x, twice.y, twice.letter = "D", "?", "D"
+      else
+        byPath[path] = { path = path, letter = letterOf(x, y), x = x, y = y }
+        changes[#changes + 1] = byPath[path]
+      end
+    end
+  end
+  table.sort(changes, function(a, b)
+    return a.path < b.path
+  end)
+  return changes, conflicts, headers
+end
+
+-- Reads the branches into found, from for-each-ref in BRANCH_FORMAT: the repository's own, the remotes', each remote's default branch, the
+-- branch that the shown one follows, if it is there, and where Push sends the shown one, as a name and as git push's arguments. Gives the
+-- commit of the branch that it follows. A part of read.
+local function branchesOf(found, out)
+  local commits, own = {}, nil
+  found.branches, found.remoteBranches, found.remoteHeads = {}, {}, {}
+  for _, line in ipairs(lines(out)) do
+    local ref, commitOf, target, follows, remote, name, pushed, pushRemote = line:match(("([^\31]*)\31"):rep(7) .. "(.*)$")
+    local branch, remoteBranch = ref:match("^refs/heads/(.*)$"), ref:match("^refs/remotes/(.*)$")
+    commits[ref] = commitOf
+    if branch then
+      found.branches[#found.branches + 1] = branch
+      own = branch == found.branch and { follows = follows, remote = remote, name = name, pushed = pushed, pushRemote = pushRemote } or own
+    elseif target ~= "" then
+      found.remoteHeads[#found.remoteHeads + 1] = target:match("^refs/remotes/(.*)$")
+    else
+      found.remoteBranches[#found.remoteBranches + 1] = remoteBranch
+    end
+  end
+  -- a branch without a commit is no branch yet, so there is nothing to push
+  if not own then
+    return
+  end
+  found.upstream = commits[own.follows] and own.follows:match("^refs/%a+/(.*)$") or nil
+  if not found.upstream or own.remote == "." then
+    -- it follows none, or one of this repository's: Push sends it to the remote that git's settings name, else to origin, as git does, else to
+    -- the first; one that follows none follows the branch that it makes there
+    local there = {}
+    for _, each in ipairs(found.remotes) do
+      there[each] = each
+    end
+    local remote = there[own.pushRemote] or there.origin or found.remotes[1]
+    if remote then
+      found.pushTo = remote .. "/" .. found.branch
+      found.pushArgs = found.upstream and { "--", remote, "HEAD" } or { "-u", "--", remote, "HEAD" }
+    end
+  elseif own.pushed == "" and own.pushRemote == own.remote then
+    -- git push alone refuses a remote branch of another name than the branch's, so it is named
+    found.pushTo, found.pushArgs = found.upstream, { "--", own.remote, "HEAD:" .. own.name }
+  else
+    found.pushTo, found.pushArgs = own.pushed:match("^refs/remotes/(.*)$") or own.pushRemote .. "/" .. found.branch, {}
+  end
+  return commits[own.follows]
+end
+
+-- Reads the commits that the tabs list into found: the history, what a pull would bring and what a push would send, each read again only when
+-- what it is listed from changed: HEAD, the commit of the branch that is followed, or, when none is, any branch, which branches, the output of
+-- for-each-ref, holds, once there is a remote to push to. A part of read.
+local function readLogs(found, head, upstreamCommit, branches)
+  local list = {}
+  if head and logs.head ~= head then
+    list[#list + 1] = { "log", "-n", tostring(HISTORY_LIMIT), FORMAT, DATE, keep = "history" }
+  end
+  local between = head and (upstreamCommit or found.pushTo and branches) or nil
+  if head and (logs.head ~= head or logs.between ~= between) then
+    logs.behind, logs.ahead, logs.aheadCount = {}, {}, 0
+    local short = { "log", "-n", tostring(HISTORY_LIMIT), FORMAT, DATE, "--name-status", "--no-renames" }
+    local function each(keep, ...)
+      local args = { table.unpack(short) }
+      for _, arg in ipairs({ ... }) do
+        args[#args + 1] = arg
+      end
+      args.keep = keep
+      list[#list + 1] = args
+    end
+    if upstreamCommit then
+      if found.behindCount > 0 then
+        each("behind", "HEAD.." .. upstreamCommit)
+      end
+      if found.aheadCount > 0 then
+        each("ahead", upstreamCommit .. "..HEAD")
+      end
+    elseif found.pushTo then
+      -- a branch that follows no remote branch sends what no remote branch has
+      each("ahead", "HEAD", "--not", "--remotes")
+      list[#list + 1] = { "rev-list", "--count", "HEAD", "--not", "--remotes" }
+    end
+  end
+  for i, result in ipairs(#list > 0 and gits(list) or {}) do
+    if list[i].keep then
+      logs[list[i].keep] = commitsOf(result.out)
+    else
+      logs.aheadCount = tonumber(result.out) or 0
+    end
+  end
+  logs.head, logs.between = head, between
+  found.history = head and logs.history or {}
+  found.behind, found.ahead = head and logs.behind or {}, head and logs.ahead or {}
+  if not upstreamCommit then
+    found.behindCount, found.aheadCount = 0, head and logs.aheadCount or 0
+  end
+end
+
+local follow ---@type fun() watches what a change shows in
+
 -- Reads the repository of the task's folder: whether git is there, whether the folder is in a repository, its changes and conflicts, its
--- branch and remotes, what is ahead and behind the branch's remote branch, the history, the branches and what Settings shows. A task.
+-- branches and remotes, the commits to pull and to push, the history, and what Settings shows. A task.
 local function read()
   local at = taskFolder
   local found = {}
@@ -322,71 +490,42 @@ local function read()
     mark()
     return changed()
   end
-  local ok, out = git({ "--version" })
-  if not (ok and out:match("^git version")) then
-    found.git = false
+  local places, status, branches, remotes = table.unpack(gits({
+    { "rev-parse", "--show-prefix", "--show-cdup", "--git-path", "MERGE_HEAD", "--git-path", "MERGE_MSG", "--git-dir", "--git-common-dir" },
+    { "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--no-renames", "--", "." },
+    { "for-each-ref", BRANCH_FORMAT, "refs/heads/", "refs/remotes/" },
+    { "remote" },
+  }))
+  found.found, found.git = places.ok, true
+  if not places.ok then
+    local ok, out = git({ "--version" })
+    found.git = ok and out:match("^git version") ~= nil
+    -- a folder with a repository of its own that git does not read, such as one that another user of the computer owns
+    found.refused = found.git and fs.info(at .. ".git") and why(places.out, places.err) or nil
   else
-    found.git = true
-    local inside, prefix = git({ "rev-parse", "--show-prefix" })
-    found.found = inside
-    if inside then
-      prefix = prefix:gsub("[\r\n]+$", "")
-      found.changes, found.conflicts = {}, {}
-      local byPath = {}
-      local _, status = git({ "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--", "." })
-      for entry in status:gmatch("([^%z]+)%z") do
-        local x, y, path = entry:sub(1, 1), entry:sub(2, 2), inFolder(entry:sub(4), prefix)
-        if x == "U" or y == "U" or (x == "A" and y == "A") or (x == "D" and y == "D") then
-          found.conflicts[#found.conflicts + 1] = { path = path, x = x, y = y }
-        else
-          -- a file that the index removes and that is still on the disk, such as one that Add to .gitignore took out of the
-          -- repository, is listed twice, removed and new: it is one change, a removal
-          local twice = byPath[path]
-          if twice and (x == "D" or twice.x == "D") then
-            twice.x, twice.y, twice.letter = "D", "?", "D"
-          else
-            byPath[path] = { path = path, letter = letterOf(x, y), x = x, y = y }
-            found.changes[#found.changes + 1] = byPath[path]
-          end
-        end
-      end
-      table.sort(found.changes, function(a, b)
-        return a.path < b.path
-      end)
-      local named, branch = git({ "symbolic-ref", "-q", "--short", "HEAD" })
-      if named then
-        found.branch = branch:gsub("[\r\n]+$", "")
-      else
-        local _, hash = git({ "rev-parse", "--short", "HEAD" })
-        found.detached = hash:gsub("[\r\n]+$", "")
-      end
-      local _, remotes = git({ "remote" })
-      found.remotes = lines(remotes)
-      local tracked, upstream = git({ "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}" })
-      found.upstream = tracked and upstream:gsub("[\r\n]+$", "") or nil
-      found.behind, found.ahead = {}, {}
-      if found.upstream then
-        local _, behind = git({ "log", FORMAT, DATE, "--name-status", "--no-renames", "HEAD..@{u}" })
-        local _, ahead = git({ "log", FORMAT, DATE, "--name-status", "--no-renames", "@{u}..HEAD" })
-        found.behind, found.ahead = commitsOf(behind), commitsOf(ahead)
-      end
-      local _, history = git({ "log", "-n", tostring(HISTORY_LIMIT), FORMAT, DATE })
-      found.history = commitsOf(history)
-      local _, branches = git({ "for-each-ref", "--format=%(refname:short)", "refs/heads/" })
-      found.branches = lines(branches)
-      readSettings(found, prefix)
-      found.merging = (git({ "rev-parse", "-q", "--verify", "MERGE_HEAD" }))
-      if found.merging then
-        local _, path = git({ "rev-parse", "--git-path", "MERGE_MSG" })
-        path = path:gsub("[\r\n]+$", "")
-        local absolute = path:sub(1, 1) == "/" or path:match("^%a:[/\\]")
-        found.mergeMessage = fs.read(absolute and path or at .. path)
-      elseif #found.conflicts > 0 then
-        -- conflicts without a merge are a switch's, when the stash that it keeps the changes in is the last one
-        local _, last = git({ "stash", "list", "-n", "1", "--format=%gs" })
-        found.switching = last:match(STASH .. "(.-)[\r\n]*$")
-      end
+    local prefix, top, mergeHead, mergeText, own, common = places.out:match(("([^\n]*)\n"):rep(6))
+    local headers
+    found.prefix, found.top, found.own, found.common = prefix, top, wholePath(own) .. "/", wholePath(common) .. "/"
+    found.changes, found.conflicts, headers = statusOf(status.out, prefix)
+    local head = headers["branch.oid"] ~= "(initial)" and headers["branch.oid"] or nil
+    if headers["branch.head"] == "(detached)" then
+      found.detached = (head or ""):sub(1, 7)
+    else
+      found.branch = headers["branch.head"]
     end
+    found.remotes = lines(remotes.out)
+    local ahead, behind = (headers["branch.ab"] or ""):match("^%+(%d+) %-(%d+)$")
+    found.aheadCount, found.behindCount = tonumber(ahead) or 0, tonumber(behind) or 0
+    readLogs(found, head, branchesOf(found, branches.out), branches.out)
+    found.merging = fs.info(wholePath(mergeHead)) ~= nil
+    if found.merging then
+      found.mergeMessage = fs.read(wholePath(mergeText))
+    elseif #found.conflicts > 0 then
+      -- conflicts without a merge are a switch's, when the stash that it keeps the changes in is the last one
+      found.switching = switchedFrom()
+    end
+    -- the settings of the last read show until a panel shows them again
+    found.settings = next(settingsShown) and readSettings(top) or repo.settings
   end
   -- another folder was named while the repository was read
   if at ~= folder then
@@ -401,6 +540,7 @@ local function read()
   if repo.merging and message == "" and repo.mergeMessage then
     message = (repo.mergeMessage:match("^[^\n]*") or "")
   end
+  follow()
   mark()
   changed()
 end
@@ -418,29 +558,70 @@ local function refresh()
   end
 end
 
+-- lets go of the timers that wait to read the repository
+local function settle()
+  for _, timer in pairs({ soon, late }) do
+    timer:stop()
+  end
+  soon, late = nil, nil
+end
+
+local function readChanges()
+  settle()
+  refresh()
+end
+
+-- something changed outside the panel, such as by an editor or a terminal, or by a command of the panel: the repository is read again a
+-- moment after the last change, so a burst of changes reads it once, and every two seconds while changes keep coming, as a build's do
+local function filesChanged()
+  if soon then
+    soon:stop()
+  end
+  soon = ecs.timer.start(0.3, false, readChanges)
+  late = late or ecs.timer.start(2, false, readChanges)
+end
+
+-- Watches the folder's files, and git's own, whose folder the folder's watch does not enter: HEAD, the index and a merge's files, which a
+-- worktree has in a folder of its own, and the settings and the branches, which it shares with its repository.
+function follow()
+  local wanted = {} -- whether each watch takes the folders inside too, by its path
+  if folder ~= "" then
+    wanted[folder] = true
+  end
+  if repo.found then
+    wanted[repo.own], wanted[repo.common] = false, false
+    -- git keeps the branches in files of refs, or in a reftable
+    for _, name in ipairs({ "refs", "reftable" }) do
+      if fs.info(repo.common .. name) then
+        wanted[repo.common .. name .. "/"] = true
+      end
+    end
+  end
+  for path, watch in pairs(watches) do
+    if wanted[path] == nil then
+      watch:stop()
+      watches[path] = nil
+    end
+  end
+  for path, recursive in pairs(wanted) do
+    watches[path] = watches[path] or fs.watch(path, function(_, _, change)
+      -- a folder that went may be made again, which the next read then watches
+      if change == "gone" then
+        watches[path] = nil
+      end
+      filesChanged()
+    end, recursive)
+  end
+end
+
 local function setFolder(path)
   ecs.check(type(path) == "string" and (path == "" or path:sub(-1) == "/" or path:sub(-1) == "\\"), "git.setFolder takes a folder's path that ends with a slash, or an empty text.")
   if path == folder then
     return
   end
-  if watching then
-    watching:stop()
-    watching = nil
-  end
-  folder, repo, unticked, message, notice, fetchedAt, commitFiles = path, {}, {}, "", nil, nil, {}
-  if folder ~= "" then
-    -- the folder's files and git's own change outside the panel, such as by an editor or a terminal: the repository is read again a moment
-    -- after the last change, so a burst of changes reads it once
-    watching = fs.watch(folder, function()
-      if soon then
-        soon:stop()
-      end
-      soon = ecs.timer.start(0.3, false, function()
-        soon = nil
-        refresh()
-      end)
-    end, true)
-  end
+  settle()
+  folder, repo, unticked, message, notice, fetchedAt, commitFiles, logs = path, {}, {}, "", nil, nil, {}, {}
+  follow()
   mark()
   changed()
   refresh()
@@ -492,14 +673,26 @@ end
 
 -- The actions of the panel's buttons. Each asks what it must first, then queues its task, which reads the repository again at its end.
 
+-- Whether the commit takes a change: the ticks say, but a merge's commit takes what the pull brought and the resolutions, which git staged, and
+-- leaves the user's other changes as they are.
+local function isTicked(change)
+  if repo.merging then
+    return change.x ~= "." and change.x ~= "?"
+  end
+  return not unticked[change.path]
+end
+
 local function tickedPaths()
   local list = {}
   for _, change in ipairs(repo.changes or {}) do
-    if not unticked[change.path] then
-      list[#list + 1] = change.path
-    end
+    list[#list + 1] = isTicked(change) and change.path or nil
   end
   return list
+end
+
+-- paths as git reads them from its input, with --pathspec-from-file=- and --pathspec-file-nul
+local function pathList(paths)
+  return table.concat(paths, "\0") .. "\0"
 end
 
 -- Commits the ticked files alone, whatever git's staging area holds, so staging is done behind the button, as git commit --only does: in an
@@ -517,23 +710,22 @@ local function commitPaths(paths, text)
     list[#list + 1] = path
   end
   local _, index = git({ "rev-parse", "--git-path", "index.git-panel" })
-  index = index:gsub("[\r\n]+$", "")
-  index = (index:sub(1, 1) == "/" or index:match("^%a:[/\\]")) and index or taskFolder .. index
+  index = wholePath(index)
   local hasHead = git({ "rev-parse", "-q", "--verify", "HEAD" })
   local ok, out, err = git({ "read-tree", hasHead and "HEAD" or "--empty" }, nil, index)
   if ok and #added > 0 then
-    ok, out, err = git({ "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul" }, table.concat(added, "\0") .. "\0", index)
+    ok, out, err = git({ "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul" }, pathList(added), index)
   end
   if ok and #removed > 0 then
     ok, out, err = git({ "--literal-pathspecs", "rm", "-q", "-r", "--cached", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul" },
-      table.concat(removed, "\0") .. "\0", index)
+      pathList(removed), index)
   end
   if ok then
     ok, out, err = git({ "commit", "-q", "-m", text }, nil, index)
   end
   fs.remove(index)
   if ok then
-    git({ "--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul" }, table.concat(paths, "\0") .. "\0")
+    git({ "--literal-pathspecs", "reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul" }, pathList(paths))
   end
   return ok, out, err
 end
@@ -567,7 +759,7 @@ local function commit()
       message = ""
       say("done", "Committed: " .. text:match("^[^\n]*"))
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
@@ -590,22 +782,35 @@ local function discard(list, what)
     return
   end
   queue(function()
-    local ok, out, err = true, "", ""
+    local restored, added, trashed = {}, {}, {}
     for _, change in ipairs(list) do
-      if ok and change.x == "A" then
-        ok, out, err = git({ "--literal-pathspecs", "rm", "-q", "-f", "--cached", "--", change.path })
-      elseif ok and change.x ~= "?" then
-        ok, out, err = git({ "--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", change.path })
+      if change.x == "A" then
+        added[#added + 1] = change.path
+      elseif change.x ~= "?" then
+        restored[#restored + 1] = change.path
       end
-      if ok and (change.x == "?" or change.x == "A") and fs.info(taskFolder .. change.path) then
-        ok, err = fs.trash(taskFolder .. change.path)
+      if change.x == "A" or change.x == "?" then
+        trashed[#trashed + 1] = change.path
+      end
+    end
+    local ok, out, err = true, "", ""
+    if #added > 0 then
+      ok, out, err = git({ "--literal-pathspecs", "rm", "-q", "-f", "--cached", "--pathspec-from-file=-", "--pathspec-file-nul" }, pathList(added))
+    end
+    if ok and #restored > 0 then
+      ok, out, err = git({ "--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul" },
+        pathList(restored))
+    end
+    for _, path in ipairs(trashed) do
+      if ok and fs.info(taskFolder .. path) then
+        ok, err = fs.trash(taskFolder .. path)
         err = tostring(err)
       end
     end
     if ok then
       say("done", "Discarded " .. what .. ".")
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
@@ -623,16 +828,17 @@ local function run(args, done, label)
     if ok then
       say("done", done)
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
 end
 
--- Ignored files (OpenECS-std DESIGN 35). A line of .gitignore matches a name with a pattern, where *, ? and [ match other names, and a line
--- that starts with # or ! means something else; a backslash keeps a character as it is.
+-- Ignored files (OpenECS-std DESIGN 35). A line of .gitignore, as a pathspec of git's, matches names with a pattern, where *, ? and [ stand for
+-- others: brackets keep each as it is, since git for Windows takes a backslash in a pathspec for a folder's end. A backslash, which no name
+-- on Windows holds, keeps itself, and a line's last space, which .gitignore leaves out otherwise.
 local function patternOf(text)
-  return (text:gsub("([\\%*%?%[])", "\\%1"):gsub(" $", "\\ "))
+  return (text:gsub("[*?[]", "[%0]"):gsub("\\", "\\\\"):gsub(" $", "\\ "))
 end
 
 -- opens the folder's .gitignore in the code editor, after making it when it is not there
@@ -675,7 +881,7 @@ local function ignore(line, spec)
     if count > 0 then
       local ok, out, err = git({ "rm", "-r", "-q", "--cached", "--", spec })
       if not ok then
-        say("error", why(out, err))
+        fail(out, err)
         return read()
       end
     end
@@ -723,8 +929,7 @@ local function removeSubmodule(sub)
       -- the submodule's repository, which git keeps in its own folder so that a deinit loses no commits, goes to the system's trash, where
       -- the user gets it back; deleting it would fail on Windows, where git's objects are read-only
       local _, kept = git({ "rev-parse", "--git-path", "modules/" .. sub.name })
-      kept = kept:gsub("[\r\n]+$", "")
-      kept = (kept:sub(1, 1) == "/" or kept:match("^%a:[/\\]")) and kept or taskFolder .. kept
+      kept = wholePath(kept)
       if fs.info(kept) then
         local removed, problem = fs.trash(kept)
         ok, err = removed, tostring(problem)
@@ -733,7 +938,7 @@ local function removeSubmodule(sub)
     if ok then
       say("done", "Removed the submodule " .. sub.path .. ".")
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
@@ -780,7 +985,7 @@ local function setConfig(key, value)
       if ok or (out == "" and err == "") then
         say("done", "Removed " .. key .. ".")
       else
-        say("error", why(out, err))
+        fail(out, err)
       end
       read()
     end)
@@ -806,7 +1011,7 @@ local function fetch()
       fetchedAt = os.date("%H:%M")
       say("done", "Fetched.")
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
@@ -828,35 +1033,36 @@ local function pull()
     elseif ok then
       say("done", "Pulled.")
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
   end)
 end
 
 local function push()
-  local args = { "push", "-q" }
-  if not repo.upstream then
-    if #(repo.remotes or {}) == 0 then
-      return say("warning", "The repository has no remote to push to: add its URL in Incoming first.")
-    end
-    -- the first push of a branch makes its remote branch, which pulls come from later
-    args = { "push", "-q", "-u", repo.remotes[1], "HEAD" }
+  if not repo.pushTo then
+    return say("warning", #(repo.remotes or {}) == 0 and "The repository has no remote to push to: add its URL in Incoming first."
+      or "There is no branch to push yet: a branch starts with its first commit.")
   end
   queue(function()
+    local args = { "push", "-q" }
+    for _, arg in ipairs(repo.pushArgs or {}) do
+      args[#args + 1] = arg
+    end
+    local target = repo.pushTo
     local ok, out, err = long("Pushing", args)
     if ok then
-      say("done", "Pushed.")
+      say("done", "Pushed to " .. target .. ".")
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
 end
 
 local function cancel()
-  if call and busy then
-    call.program:kill(true)
-    say("warning", busy .. " was stopped.")
+  if calls and busy then
+    stopped = true
+    calls[1].program:kill(true)
   end
 end
 
@@ -902,8 +1108,7 @@ local function switch(name)
       -- the changes wait in a stash while the branch is switched, then come back on it; a clash stops there, with the stash kept, so Abort can
       -- bring them back to the branch they came from
       ok, out, err = git({ "stash", "push", "-q", "-m", STASH .. from })
-      local _, last = git({ "stash", "list", "-n", "1", "--format=%gs" })
-      local stashed = ok and last:find(STASH .. from, 1, true) ~= nil
+      local stashed = ok and switchedFrom() == from
       if ok then
         ok, out, err = git({ "switch", "-q", "--", name })
         if not ok and stashed then
@@ -914,7 +1119,7 @@ local function switch(name)
           if #(repo.conflicts or {}) > 0 then
             return say("warning", ("Switched to %s, where changes clash with yours. Choose a side for each file in Conflicts."):format(name))
           elseif not popped then
-            return say("error", why(popOut, popErr))
+            return fail(popOut, popErr)
           end
         end
       end
@@ -924,7 +1129,7 @@ local function switch(name)
     if ok then
       say("done", "Switched to " .. name .. ".")
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
@@ -940,7 +1145,7 @@ local function newBranch(name)
     if ok then
       say("done", ("Made %s, and switched to it; the changes went along."):format(name))
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
@@ -959,7 +1164,7 @@ local function setRemote(url)
     if ok then
       say("done", "The remote origin is " .. url .. ".")
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
@@ -977,7 +1182,7 @@ local function makeRepository(url)
     if ok then
       say("done", "Made a repository.")
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
@@ -998,8 +1203,7 @@ local function finishSwitch()
     return
   end
   git({ "reset", "-q" })
-  local _, last = git({ "stash", "list", "-n", "1", "--format=%gs" })
-  if last:find(STASH, 1, true) then
+  if switchedFrom() then
     git({ "stash", "drop", "-q" })
   end
 end
@@ -1023,7 +1227,7 @@ local function resolve(conflict, mine)
       finishSwitch()
       say("done", conflict.path .. " is resolved.")
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
@@ -1039,9 +1243,16 @@ local function abort()
   queue(function()
     local ok, out, err
     if switching then
+      -- a stash made since the last read, such as in a terminal, is not the switch's
+      if switchedFrom() ~= switching then
+        say("error", "Another stash was made after the switch, so Abort would bring back other changes. Nothing was changed.")
+        return read()
+      end
       ok, out, err = git({ "reset", "-q", "--hard" })
       if ok then
-        ok, out, err = git({ "switch", "-q", "--", switching })
+        -- the switch may have left a commit, not a branch
+        local branch = git({ "show-ref", "-q", "--verify", "refs/heads/" .. switching })
+        ok, out, err = git(branch and { "switch", "-q", "--", switching } or { "switch", "-q", "--detach", "--", switching })
       end
       if ok then
         ok, out, err = git({ "stash", "pop", "-q" })
@@ -1052,7 +1263,7 @@ local function abort()
     if ok then
       say("done", "Aborted.")
     else
-      say("error", why(out, err))
+      fail(out, err)
     end
     read()
   end)
@@ -1060,10 +1271,10 @@ end
 
 -- the files of a commit that History chose, read once
 local function readCommitFiles(hash)
-  if commitFiles[hash] then
+  if commitFiles[hash] ~= nil then
     return
   end
-  commitFiles[hash] = {}
+  commitFiles[hash] = false
   queue(function()
     local _, out = git({ "diff-tree", "-r", "--no-commit-id", "--name-status", "--no-renames", "--root", "-m", "--first-parent", hash })
     local list = {}
@@ -1084,7 +1295,7 @@ local Git = {}
 Git.__index = Git
 
 -- the ids of the elements whose rectangles the saved state gives, which a test clicks
-local RECTS = { "tabs", "commit", "message", "all", "fetch", "pull", "push", "url", "setUrl", "make", "abort", "branchName", "newBranch", "history", "retry", "cancel",
+local RECTS = { "tabs", "commit", "message", "all", "fetch", "pull", "push", "url", "setUrl", "make", "abort", "branchName", "newBranch", "history", "commitFiles", "retry", "cancel",
   "changes", "gitignore", "settings", "back", "remoteName", "remoteUrl", "addRemote", "user.name", "user.email", "upstream", "updateSubmodules", "submoduleUrl",
   "submodulePath", "addSubmodule", "configKey", "configValue", "addConfig", "remotes:heading", "identity:heading", "branch:heading",
   "submodules:heading", "options:heading", "config:heading" }
@@ -1098,9 +1309,53 @@ local function fileRow(file, id)
   return ui.text({ letterText(file.letter), "  ", file.path }, { id = id, color = "textDim" })
 end
 
+-- the changes of a node of the tree: a file's own, or every one in a folder
+local function changesOf(node)
+  return node.change and { node.change } or node.changes
+end
+
+-- how many of a list of changes are ticked
+local function tickedOf(changes)
+  local count = 0
+  for _, change in ipairs(changes) do
+    count += isTicked(change) and 1 or 0
+  end
+  return count
+end
+
+-- Why Discard waits for a node of the tree, or nil: a merge's commit without a change that the pull brought takes it back for everyone.
+local function discardWaits(node)
+  return repo.merging and tickedOf(changesOf(node)) > 0
+    and "Commit the merge first: these changes came with the pull, and discarding them would undo them for everyone" or nil
+end
+
+-- What a node's row shows: a file's letter and name, or a folder's icon, name and count; and at its end Discard and the tick, which shows a
+-- dash while a folder's files are ticked in part. A node gives them when ui asks for them, which it does for the rows in view.
+local ROW = { __index = function(node, key)
+  if key == "label" then
+    return node.change and { letterText(node.change.letter), "  ", node.name }
+      or { ui.icon("folder", { color = "accent" }), " ", node.name, { text = "  " .. #node.changes, color = "textDim" } }
+  elseif key == "marks" then
+    local list = changesOf(node)
+    local ticked = tickedOf(list)
+    return {
+      { id = "discard", label = { ui.icon("reset") }, on = false,
+        tooltip = discardWaits(node) or node.change and "Discard changes to this file" or "Discard every change in this folder" },
+      { id = "tick", label = { ui.icon(ticked > 0 and ticked < #list and "git.partly" or "done") }, on = ticked > 0,
+        tooltip = repo.merging and "The merge's commit takes what the pull brought and what you resolved" or "Include in the commit" },
+    }
+  end
+end }
+
+local shownTree = {} -- the tree that changeTree gave last, with its changes
+
 -- The changes as a tree of folders, every folder a node of its own: a folder's id is its path with a slash at its end, and a file's its
--- path, so the two never meet. Folders come before files, each by name, and each folder knows the changes in it, at any depth.
+-- path, so the two never meet. Folders come before files, each by name, and each folder knows the changes in it, at any depth. It is made once
+-- for each read of the repository.
 local function changeTree(changes)
+  if shownTree.changes == changes then
+    return shownTree.nodes, shownTree.byId
+  end
   local top = { children = {}, folders = {} }
   local byId = {}
   for _, change in ipairs(changes) do
@@ -1109,13 +1364,13 @@ local function changeTree(changes)
       at = at .. part .. "/"
       local inner = node.folders[part]
       if not inner then
-        inner = { id = at, name = part, children = {}, folders = {}, changes = {} }
+        inner = setmetatable({ id = at, name = part, children = {}, folders = {}, changes = {} }, ROW)
         node.folders[part], node.children[#node.children + 1], byId[at] = inner, inner, inner
       end
       inner.changes[#inner.changes + 1] = change
       node = inner
     end
-    local leaf = { id = change.path, name = change.path:match("([^/]*)$"), change = change }
+    local leaf = setmetatable({ id = change.path, name = change.path:match("([^/]*)$"), change = change }, ROW)
     node.children[#node.children + 1], byId[change.path] = leaf, leaf
   end
   local function sort(list)
@@ -1132,36 +1387,8 @@ local function changeTree(changes)
     end
   end
   sort(top.children)
+  shownTree = { changes = changes, nodes = top.children, byId = byId }
   return top.children, byId
-end
-
--- the changes of a node of the tree: a file's own, or every one in a folder
-local function changesOf(node)
-  return node.change and { node.change } or node.changes
-end
-
--- a node's label and marks: a file's letter and name, or a folder's icon, name and count; Discard and the tick, which shows a dash while a
--- folder's files are ticked in part
-local function dress(node)
-  local list = changesOf(node)
-  local ticked = 0
-  for _, change in ipairs(list) do
-    ticked += unticked[change.path] and 0 or 1
-  end
-  if node.change then
-    node.label = { letterText(node.change.letter), "  ", node.name }
-  else
-    node.label = { ui.icon("folder", { color = "accent" }), " ", node.name, { text = "  " .. #list, color = "textDim" } }
-    for _, child in ipairs(node.children) do
-      dress(child)
-    end
-  end
-  local partly = ticked > 0 and ticked < #list
-  node.marks = {
-    { id = "discard", label = { ui.icon("reset") }, on = false, tooltip = node.change and "Discard changes to this file" or "Discard every change in this folder" },
-    { id = "tick", label = { ui.icon(partly and "git.partly" or "done") }, on = ticked > 0,
-      tooltip = repo.merging and "A merge commits every file" or "Include in the commit" },
-  }
 end
 
 -- the folders that the tree shows open: each but those the user closed
@@ -1183,7 +1410,8 @@ function Git:changeMenu(node)
       open(node.change.path)
     end }
   end
-  entries[#entries + 1] = { label = "Discard", onClick = function()
+  local waits = discardWaits(node)
+  entries[#entries + 1] = { label = "Discard", enabled = not waits, tooltip = waits, onClick = function()
     discard(changesOf(node), node.id)
   end }
   entries[#entries + 1] = { line = true }
@@ -1196,7 +1424,7 @@ function Git:changeMenu(node)
     local ending = node.name:match("^.+(%.[^.]+)$")
     if ending then
       ignores[2] = { label = ("All %s files"):format(ending), tooltip = "Adds *" .. patternOf(ending), onClick = function()
-        ignore("*" .. patternOf(ending), "*" .. ending)
+        ignore("*" .. patternOf(ending), "*" .. patternOf(ending))
       end }
     end
   else
@@ -1212,14 +1440,17 @@ end
 
 function Git:changesTab()
   local changes = repo.changes or {}
-  local ticked = 0
-  for _, change in ipairs(changes) do
-    ticked += unticked[change.path] and 0 or 1
-  end
+  local ticked = tickedOf(changes)
   local nodes, byId = changeTree(changes)
   self.closed = self.closed or {}
-  for _, node in ipairs(nodes) do
-    dress(node)
+  -- what Commit waits for, which its tooltip says; the tool's unsaved files can be saved for the commit, so they count as changes
+  local waits = nil
+  if message:match("^%s*$") then
+    waits = "Write what changed in the message first"
+  elseif #(repo.conflicts or {}) > 0 then
+    waits = "Resolve the conflicts first"
+  elseif not repo.merging and ticked == 0 and #unsavedFiles() == 0 then
+    waits = #changes == 0 and "There are no changes to commit" or "Tick the files to commit first"
   end
   local children = {
     ui.row({ gap = 6, align = "center" }, {
@@ -1228,8 +1459,7 @@ function Git:changesTab()
       end, onSubmit = function(text)
         message = text
       end }),
-      ui.button("Commit", { id = "commit", tooltip = message:match("^%s*$") and "Write what changed in the message first" or "Commit checked files",
-        disabled = (running ~= nil and busy ~= nil) or message:match("^%s*$") ~= nil, onClick = commit }),
+      ui.button("Commit", { id = "commit", tooltip = waits or "Commit checked files", disabled = busy ~= nil or waits ~= nil, onClick = commit }),
     }),
   }
   if repo.merging then
@@ -1240,7 +1470,7 @@ function Git:changesTab()
   if #changes == 0 then
     children[#children + 1] = ui.row({ gap = 8, align = "center" }, { ui.text("Working tree is clean.", { style = STYLES.note, grow = 1 }), editButton })
   else
-    children[#children + 1] = ui.row({ gap = 8, align = "center" }, {
+    children[#children + 1] = ui.row({ gap = 8, align = "center", wrap = true }, {
       ui.toggle(ticked == #changes, { id = "all", disabled = repo.merging, label = ("%d of %d files ticked"):format(ticked, #changes),
         tooltip = "Check or uncheck all files", onChange = function(on)
           unticked = {}
@@ -1272,18 +1502,12 @@ function Git:changesTab()
       end,
       onMark = function(id, markId)
         local node = byId[id]
-        if not node then
-          return
-        end
-        local list = changesOf(node)
-        if markId == "discard" then
+        local list = node and changesOf(node) or {}
+        if node and markId == "discard" and not discardWaits(node) then
           discard(list, node.id)
-        elseif not repo.merging then
+        elseif markId == "tick" and not repo.merging then
           -- a folder ticked in part ticks every file in it; one ticked whole unticks them
-          local all = true
-          for _, change in ipairs(list) do
-            all = all and not unticked[change.path]
-          end
+          local all = tickedOf(list) == #list
           for _, change in ipairs(list) do
             unticked[change.path] = all or nil
           end
@@ -1297,13 +1521,23 @@ function Git:changesTab()
   return children
 end
 
--- a commit of Incoming, with its files under it
-local function commitRows(list, out)
+-- the commits of a list of Incoming, each with its files under it; count is how many commits there are, of which the list holds the first
+local function commitRows(list, count, out)
+  local room = FILES_LIMIT
   for _, commitInfo in ipairs(list) do
     out[#out + 1] = ui.text({ { text = commitInfo.subject, bold = true }, { text = "   " .. commitInfo.author .. ", " .. commitInfo.date, color = "textDim" } })
-    for _, file in ipairs(commitInfo.files) do
-      out[#out + 1] = ui.row({ padding = 0 }, { ui.space({ width = 16, grow = 0 }), fileRow(file) })
+    local shown = math.min(#commitInfo.files, room)
+    room -= shown
+    for i = 1, shown do
+      out[#out + 1] = ui.row({ padding = 0 }, { ui.space({ width = 16, grow = 0 }), fileRow(commitInfo.files[i]) })
     end
+    if shown < #commitInfo.files then
+      out[#out + 1] = ui.row({ padding = 0 }, { ui.space({ width = 16, grow = 0 }),
+        ui.text(shown > 0 and ("and %d more files"):format(#commitInfo.files - shown) or ("%d files"):format(#commitInfo.files), { style = STYLES.note }) })
+    end
+  end
+  if count > #list then
+    out[#out + 1] = ui.text(("and %d more commits"):format(count - #list), { style = STYLES.note })
   end
   return out
 end
@@ -1328,19 +1562,21 @@ function Git:incomingTab()
         end
       end }),
     })
-  elseif not repo.upstream then
-    children[#children + 1] = ui.notice("info", ("%s has no upstream branch yet. Push will create %s."):format(
-      repo.branch or "The branch", remotes[1]))
+  elseif not repo.branch then
+    children[#children + 1] = ui.notice("info", "You are at a commit, not on a branch. New branch, in Branches, makes one to push from.")
+  elseif repo.pushTo and not repo.upstream then
+    children[#children + 1] = ui.notice("info", ("%s follows no remote branch yet. Push sends it to %s, which it then follows."):format(repo.branch, repo.pushTo))
   end
   local behind, ahead = repo.behind or {}, repo.ahead or {}
   children[#children + 1] = ui.scroll({ id = "incoming", grow = 1 }, {
-    ui.section(("To pull: %d"):format(#behind), { id = "behind", fold = false }, commitRows(behind, {
+    ui.section(("To pull: %d"):format(repo.behindCount), { id = "behind", fold = false }, commitRows(behind, repo.behindCount, {
       ui.button("Pull", { id = "pull", slot = "heading", disabled = not repo.upstream, tooltip = "Pull remote commits", onClick = pull }),
       #behind == 0 and ui.text(repo.upstream and "Nothing to pull, as of the last fetch." or "Nothing to pull.", { style = STYLES.note }) or nil,
     })),
-    ui.section(("To push: %d"):format(#ahead), { id = "ahead", fold = false }, commitRows(ahead, {
-      ui.button("Push", { id = "push", slot = "heading", disabled = #remotes == 0, tooltip = "Push local commits", onClick = push }),
-      #ahead == 0 and repo.upstream and ui.text("Nothing to push.", { style = STYLES.note }) or nil,
+    ui.section(("To push: %d"):format(repo.aheadCount), { id = "ahead", fold = false }, commitRows(ahead, repo.aheadCount, {
+      ui.button("Push", { id = "push", slot = "heading", disabled = not repo.pushTo, tooltip = repo.pushTo and "Push local commits to " .. repo.pushTo or "Push local commits",
+        onClick = push }),
+      #ahead == 0 and (repo.upstream or not repo.pushTo) and ui.text("Nothing to push.", { style = STYLES.note }) or nil,
     })),
   })
   return children
@@ -1354,31 +1590,42 @@ function Git:historyTab()
   local rows, selected = {}, nil
   for i, commitInfo in ipairs(history) do
     selected = commitInfo.hash == self.chosen and i or selected
-    rows[i] = ui.column({ id = "commit:" .. commitInfo.hash, gap = 0, padding = 2 }, {
+  end
+  local first, last = ui.range(self.panel, "history", #history)
+  for i = first, last do
+    local commitInfo = history[i]
+    rows[#rows + 1] = ui.column({ id = "commit:" .. commitInfo.hash, gap = 0, padding = 2 }, {
       ui.text(commitInfo.subject),
       ui.text(commitInfo.author .. ", " .. commitInfo.date, { style = STYLES.note }),
     })
   end
   local children = {
-    ui.list({ id = "history", grow = 2, selected = selected, tooltip = "Select a commit to inspect its files", onSelect = function(item)
-      self.chosen = history[item].hash
-      readCommitFiles(self.chosen)
-    end }, rows),
+    ui.list({ id = "history", grow = 2, count = #history, first = first, selected = selected, tooltip = "Select a commit to inspect its files",
+      onSelect = function(item)
+        self.chosen = history[item].hash
+        readCommitFiles(self.chosen)
+      end }, rows),
   }
-  if self.chosen and commitFiles[self.chosen] then
+  -- the chosen commit's files stand below the list, in a list of their own, so they show wherever the commit is
+  local chosenFiles = selected and commitFiles[self.chosen]
+  if chosenFiles then
     local fileRows = {}
-    for i, file in ipairs(commitFiles[self.chosen]) do
-      fileRows[i] = fileRow(file)
+    first, last = ui.range(self.panel, "commitFiles", #chosenFiles)
+    for i = first, last do
+      fileRows[#fileRows + 1] = fileRow(chosenFiles[i])
     end
     children[#children + 1] = ui.separator()
-    children[#children + 1] = ui.scroll({ id = "commitFiles", grow = 1 }, #fileRows > 0 and fileRows or { ui.text("No files.", { style = STYLES.note }) })
+    children[#children + 1] = #chosenFiles > 0 and ui.list({ id = "commitFiles", grow = 1, count = #chosenFiles, first = first }, fileRows)
+      or ui.column({ grow = 1 }, { ui.text("No files.", { style = STYLES.note }) })
   end
   return children
 end
 
 function Git:branchesTab()
-  local rows = {}
-  for _, name in ipairs(repo.branches or {}) do
+  local rows, branches = {}, repo.branches or {}
+  local first, last = ui.range(self.panel, "branches", #branches)
+  for i = first, last do
+    local name = branches[i]
     local current = name == repo.branch
     rows[#rows + 1] = ui.row({ id = "branch:" .. name, gap = 8, align = "center", padding = 2 }, {
       ui.text(current and { { text = "● ", color = "accent" }, { text = name, bold = true }, { text = "   current", color = "textDim" } } or { "   ", name }, { grow = 1 }),
@@ -1399,8 +1646,8 @@ function Git:branchesTab()
         end
       end }),
     }),
-    #rows > 0 and ui.list({ id = "branches", grow = 1, tooltip = "Double-click to switch branch", onOpen = function(item)
-      switch((repo.branches or {})[item])
+    #rows > 0 and ui.list({ id = "branches", grow = 1, count = #branches, first = first, tooltip = "Double-click to switch branch", onOpen = function(item)
+      switch(branches[item])
     end }, rows) or ui.text("No branches yet until the first commit.", { style = STYLES.note }),
   }
 end
@@ -1408,7 +1655,7 @@ end
 -- the value of a key of the repository's own config, and how many it has; git gives keys' sections and names in small letters
 local function configOf(key)
   local lower, value, count = key:lower(), nil, 0
-  for _, entry in ipairs(repo.config or {}) do
+  for _, entry in ipairs(repo.settings?.config or {}) do
     if entry.key:lower() == lower then
       value, count = entry.value, count + 1
     end
@@ -1461,7 +1708,7 @@ end
 
 -- the name and email of this repository's commits; empty fields take the global ones, which their placeholders show
 function Git:identitySection()
-  local global = repo.global or {}
+  local global = repo.settings.global
   local rows = {
     ui.text("Commits made here use these in place of your global name and email.", { style = STYLES.note, wrap = true }),
   }
@@ -1499,16 +1746,17 @@ end
 
 -- the submodules: each with its path, URL, commit and state, Update and Remove; Update all, and a row that adds one
 function Git:submodulesSection()
+  local submodules = repo.settings.submodules
   local rows = {
-    ui.button("Update all", { id = "updateSubmodules", slot = "heading", disabled = #(repo.submodules or {}) == 0,
+    ui.button("Update all", { id = "updateSubmodules", slot = "heading", disabled = #submodules == 0,
       tooltip = "Download and check out the commit that the repository names for each submodule", onClick = function()
         updateSubmodules()
       end }),
   }
-  for _, sub in ipairs(repo.submodules or {}) do
+  for _, sub in ipairs(submodules) do
     rows[#rows + 1] = ui.column({ id = "submodule:" .. sub.path, gap = 0, padding = 2 }, {
       ui.row({ gap = 6, align = "center", wrap = true }, {
-        ui.text({ { text = sub.path or sub.name, bold = true }, { text = "  " .. (sub.commit or ""), mono = true, color = "textDim" },
+        ui.text({ { text = sub.path, bold = true }, { text = "  " .. (sub.commit or ""), mono = true, color = "textDim" },
           { text = "  " .. sub.state.text, color = sub.state.color } }, { grow = 1 }),
         ui.button("Update", { id = "updateSubmodule:" .. sub.path, tooltip = "Download and check out the commit that the repository names", onClick = function()
           updateSubmodules(sub)
@@ -1537,7 +1785,7 @@ function Git:submodulesSection()
       end
     end }),
   })
-  return ui.section(("Submodules: %d"):format(#(repo.submodules or {})), { id = "submodules" }, rows)
+  return ui.section(("Submodules: %d"):format(#submodules), { id = "submodules" }, rows)
 end
 
 -- common options of git's, each Git's default until it is set here
@@ -1564,15 +1812,15 @@ end
 -- every key of the repository's own config, each with its value to edit and Remove, and a row that adds one; a key with several values,
 -- such as a remote's fetch, shows them, and is changed in a terminal
 function Git:configSection()
-  local rows, seen = {}, {}
-  for _, entry in ipairs(repo.config or {}) do
+  local rows, seen, config = {}, {}, repo.settings.config
+  for _, entry in ipairs(config) do
     if not seen[entry.key] then
       seen[entry.key] = true
       local value, count = configOf(entry.key)
       local several = count > 1
       if several then
         local values = {}
-        for _, other in ipairs(repo.config) do
+        for _, other in ipairs(config) do
           values[#values + 1] = other.key == entry.key and other.value or nil
         end
         value = table.concat(values, ", ")
@@ -1616,22 +1864,30 @@ function Git:settingsView()
   }
 end
 
--- the conflicts that a pull or a switch stopped on, above the tabs
+-- what choosing a side of a conflict does, for its tooltip
+local function sideText(conflict, mine)
+  local _, letter = sideOf(conflict, mine)
+  if letter == "D" then
+    return mine and "Your side deleted the file: delete it" or "The other side deleted the file: delete it"
+  elseif repo.switching then
+    return mine and "Keep your uncommitted version, and drop the branch's" or "Take the branch's version, and drop your uncommitted one"
+  end
+  return mine and "Keep your branch's version, and drop the pulled one" or "Take the pulled version, and drop your branch's"
+end
+
+-- the conflicts that a pull or a switch stopped on, above the tabs; many of them scroll, so what is below them stays near
 function Git:conflicts()
-  local rows = {
-    ui.button("Abort", { id = "abort", slot = "heading", disabled = not (repo.merging or repo.switching),
-      tooltip = "Abort the current merge or switch", onClick = abort }),
-    ui.text("Choose Keep mine or Take theirs, or edit the file and click Mark resolved.",
-      { style = STYLES.note, wrap = true }),
-  }
-  for _, conflict in ipairs(repo.conflicts) do
+  local conflicts, rows = repo.conflicts, {}
+  local first, last = ui.range(self.panel, "conflictRows", #conflicts)
+  for i = first, last do
+    local conflict = conflicts[i]
     -- the buttons wrap below the path in a narrow panel, as a bar's do
     rows[#rows + 1] = ui.row({ id = "conflict:" .. conflict.path, gap = 6, align = "center", wrap = true }, {
       ui.text({ letterText("U"), "  ", conflict.path }, { grow = 1 }),
-      ui.button("Keep mine", { id = "mine:" .. conflict.path, onClick = function()
+      ui.button("Keep mine", { id = "mine:" .. conflict.path, tooltip = sideText(conflict, true), onClick = function()
         resolve(conflict, true)
       end }),
-      ui.button("Take theirs", { id = "theirs:" .. conflict.path, onClick = function()
+      ui.button("Take theirs", { id = "theirs:" .. conflict.path, tooltip = sideText(conflict, false), onClick = function()
         resolve(conflict, false)
       end }),
       ui.button("Open", { id = "open:" .. conflict.path, onClick = function()
@@ -1642,7 +1898,13 @@ function Git:conflicts()
       end }),
     })
   end
-  return ui.section(("Conflicts: %d"):format(#repo.conflicts), { id = "conflicts", fold = false, icon = "warning" }, rows)
+  return ui.section(("Conflicts: %d"):format(#conflicts), { id = "conflicts", fold = false, icon = "warning" }, {
+    ui.button("Abort", { id = "abort", slot = "heading", disabled = not (repo.merging or repo.switching),
+      tooltip = "Abort the current merge or switch", onClick = abort }),
+    ui.text("Choose Keep mine or Take theirs, or edit the file and click Mark resolved.",
+      { style = STYLES.note, wrap = true }),
+    ui.list({ id = "conflictRows", maxHeight = CONFLICTS_HEIGHT, gap = 6, count = #conflicts, first = first }, rows),
+  })
 end
 
 -- what shows without a repository: git's absence, or Make a repository
@@ -1658,6 +1920,12 @@ function Git:missing()
   if repo.found == nil then
     return { ui.text("Reading the repository…", { style = STYLES.note }) }
   end
+  if repo.refused then
+    return {
+      ui.notice("error", "Git does not read this folder's repository. " .. repo.refused),
+      ui.button("Look again", { id = "retry", onClick = refresh }),
+    }
+  end
   return {
     ui.notice("info", "This folder is not a Git repository."),
     ui.property("Remote's URL", { tooltip = "Optional remote repository URL for push and pull" }, {
@@ -1672,6 +1940,14 @@ function Git:missing()
   }
 end
 
+-- shows the repository's settings in place of the tabs, or the tabs again; what they show is read while a panel shows them
+function Git:showSettings(on)
+  self.settings, settingsShown[self] = on, on or nil
+  if on then
+    refresh()
+  end
+end
+
 function Git:view()
   local children = {}
   if folder == "" then
@@ -1683,7 +1959,7 @@ function Git:view()
     local top = {}
     if self.settings then
       top[1] = ui.button("‹ Back", { id = "back", tooltip = "Back to the changes, history and branches", onClick = function()
-        self.settings = false
+        self:showSettings(false)
       end })
       where = { { text = "Settings", bold = true } }
     end
@@ -1694,32 +1970,34 @@ function Git:view()
     end
     if not self.settings then
       top[#top + 1] = ui.button("Settings", { id = "settings", tooltip = "The repository's remotes, identity, submodules and options", onClick = function()
-        self.settings = true
+        self:showSettings(true)
       end })
     end
     top[#top + 1] = ui.button("Refresh", { id = "refresh", tooltip = "Refresh repository status", onClick = refresh })
     children[1] = ui.row({ gap = 8, align = "center" }, top)
     if self.settings then
-      children[#children + 1] = ui.scroll({ id = "settingsBody", grow = 1 }, { ui.column({ gap = 6, grow = 1 }, self:settingsView()) })
+      children[#children + 1] = repo.settings and ui.scroll({ id = "settingsBody", grow = 1 }, { ui.column({ gap = 6, grow = 1 }, self:settingsView()) })
+        or ui.text("Reading the settings…", { style = STYLES.note })
       return ui.column({ style = STYLES.view, gap = 6 }, children)
-    end
-    if #repo.conflicts > 0 then
-      children[#children + 1] = self:conflicts()
     end
     local counts = {
       #repo.changes > 0 and tostring(#repo.changes) or nil,
-      (#repo.behind + #repo.ahead > 0) and ("↓%d ↑%d"):format(#repo.behind, #repo.ahead) or nil,
+      (repo.behindCount + repo.aheadCount > 0) and ("↓%d ↑%d"):format(repo.behindCount, repo.aheadCount) or nil,
     }
     local labels = {}
     for i, name in ipairs(TABS) do
       labels[i] = counts[i] and { name .. " ", { text = counts[i], bold = true, color = "accent" } } or name
     end
-    children[#children + 1] = ui.tabs(self.tab, labels, { id = "tabs", onChange = function(tab)
-      self.tab = tab
-    end })
-    -- the tab's rows scroll below the branch, the conflicts and the tabs, so a short panel reaches them all
-    local tab = ({ self.changesTab, self.incomingTab, self.historyTab, self.branchesTab })[self.tab](self)
-    children[#children + 1] = ui.scroll({ id = "body", grow = 1 }, { ui.column({ gap = 6, grow = 1 }, tab) })
+    -- a tab's buttons and fields stay in place, and its tree, lists or sections scroll in the room below them; in a panel too short for the
+    -- tab's least height, everything below the branch scrolls
+    children[#children + 1] = ui.scroll({ id = "body", grow = 1, gap = 6 }, {
+      #repo.conflicts > 0 and self:conflicts() or false,
+      ui.tabs(self.tab, labels, { id = "tabs", onChange = function(tab)
+        self.tab = tab
+      end }),
+      ui.column({ height = TAB_HEIGHT + (repo.merging and NOTICE_HEIGHT or 0), grow = 1, gap = 6 },
+        ({ self.changesTab, self.incomingTab, self.historyTab, self.branchesTab })[self.tab](self)),
+    })
   end
   return ui.column({ style = STYLES.view, gap = 6 }, children)
 end
@@ -1728,12 +2006,18 @@ function Git.create(panel, saved, version)
   local state = setmetatable({ panel = panel, tab = 1, closed = {}, settings = false }, Git)
   if version == STATE_VERSION and type(saved) == "table" then
     state.tab = TABS[saved.tab] and saved.tab or 1
-    state.settings = saved.settings == true
     for _, id in ipairs(type(saved.closed) == "table" and saved.closed or {}) do
       state.closed[tostring(id)] = true
     end
+    if saved.settings == true then
+      state:showSettings(true)
+    end
   end
   return state
+end
+
+function Git:destroy()
+  settingsShown[self] = nil
 end
 
 -- what the panel reads back when it opens again: its tab, whether it shows Settings, and the folders closed in the Changes tree
@@ -1750,11 +2034,12 @@ end
 function Git:testState()
   local changes, conflicts, branches, rects = {}, {}, {}, {}
   for _, change in ipairs(repo.changes or {}) do
-    changes[#changes + 1] = { path = change.path, letter = change.letter, ticked = not unticked[change.path] }
+    changes[#changes + 1] = { path = change.path, letter = change.letter, ticked = isTicked(change) }
   end
   for _, conflict in ipairs(repo.conflicts or {}) do
     conflicts[#conflicts + 1] = conflict.path
   end
+  local settings = repo.settings or { config = {}, global = {}, submodules = {} }
   local ids = {}
   for _, id in ipairs(RECTS) do
     ids[#ids + 1] = id
@@ -1781,7 +2066,7 @@ function Git:testState()
     ids[#ids + 1] = "remoteUrl:" .. name
     ids[#ids + 1] = "removeRemote:" .. name
   end
-  for _, sub in ipairs(repo.submodules or {}) do
+  for _, sub in ipairs(settings.submodules) do
     ids[#ids + 1] = "updateSubmodule:" .. sub.path
     ids[#ids + 1] = "removeSubmodule:" .. sub.path
   end
@@ -1789,7 +2074,7 @@ function Git:testState()
     ids[#ids + 1] = "option:" .. option.key
   end
   local seen = {}
-  for _, entry in ipairs(repo.config or {}) do
+  for _, entry in ipairs(settings.config) do
     if not seen[entry.key] then
       seen[entry.key] = true
       ids[#ids + 1] = "configValue:" .. entry.key
@@ -1813,21 +2098,21 @@ function Git:testState()
     history[i] = commitInfo.subject
   end
   local config, remotes, submodules = {}, {}, {}
-  for _, entry in ipairs(repo.config or {}) do
+  for _, entry in ipairs(settings.config) do
     config[entry.key] = entry.value
   end
   for _, name in ipairs(repo.remotes or {}) do
     remotes[name] = configOf("remote." .. name .. ".url")
   end
-  for _, sub in ipairs(repo.submodules or {}) do
+  for _, sub in ipairs(settings.submodules) do
     submodules[#submodules + 1] = { name = sub.name, path = sub.path, url = sub.url, commit = sub.commit, state = sub.state.text }
   end
   return {
     tab = self.tab, found = repo.found, git = repo.git, branch = repo.branch, changes = changes, conflicts = conflicts, branches = branches,
-    history = history, behind = #(repo.behind or {}), ahead = #(repo.ahead or {}), merging = repo.merging == true, switching = repo.switching,
-    upstream = repo.upstream, notice = notice and notice.text, busy = busy, idle = running == nil and #tasks == 0, rects = rects,
+    history = history, behind = repo.behindCount or 0, ahead = repo.aheadCount or 0, merging = repo.merging == true, switching = repo.switching,
+    upstream = repo.upstream, pushTo = repo.pushTo, notice = notice and notice.text, busy = busy, idle = running == nil and #tasks == 0, rects = rects,
     files = self.chosen and commitFiles[self.chosen] or nil, tree = tree, settings = self.settings, config = config, remotes = remotes,
-    submodules = submodules, remoteBranches = repo.remoteBranches, remoteHeads = repo.remoteHeads, global = repo.global,
+    submodules = submodules, remoteBranches = repo.remoteBranches, remoteHeads = repo.remoteHeads, global = settings.global,
   }
 end
 
@@ -1838,6 +2123,7 @@ ecs.panel.registerType(ui.panelType({
   stateVersion = STATE_VERSION,
   redrawOn = { "git.changed" },
   create = Git.create,
+  destroy = Git.destroy,
   view = Git.view,
   saveState = Git.saveState,
   testState = Git.testState,
