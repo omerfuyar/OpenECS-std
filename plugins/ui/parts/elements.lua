@@ -323,10 +323,12 @@ function elements.tree(nodes, props)
     }
 
     -- the marks are rows with onClick, as the arrow is, so a press on one turns it and does not choose the node, and they light as it does
-    if item.marks and #item.marks > 0 then
+    local marks = item.marks
+
+    if marks and #marks > 0 then
       cells[#cells + 1] = elements.space({ grow = 1 })
 
-      for _, mark in ipairs(item.marks) do
+      for _, mark in ipairs(marks) do
         local cell = elements.row({
           id = props.id .. ":" .. tostring(item.id) .. ":" .. tostring(mark.id),
           tooltip = mark.tooltip,
@@ -491,8 +493,8 @@ function elements.table(columns, rows, props)
     items[i] = elements.row({ id = props.id .. ":" .. i, padding = 2 }, cells(values))
   end
 
-  -- the list scrolls its rows below the header, and takes the room the table has
-  local list = elements.list({ id = props.id, grow = 1, selected = props.selected, onSelect = props.onSelect, onClick = props.onClick, onOpen = props.onOpen, onMenu = props.onMenu, onDrag = props.onDrag, onDrop = props.onDrop, onDragOver = props.onDragOver }, items)
+  -- the list scrolls its rows below the header, and takes the room the table has, or its rows' up to maxHeight
+  local list = elements.list({ id = props.id, grow = 1, maxHeight = props.maxHeight, selected = props.selected, onSelect = props.onSelect, onClick = props.onClick, onOpen = props.onOpen, onMenu = props.onMenu, onDrag = props.onDrag, onDrop = props.onDrop, onDragOver = props.onDragOver }, items)
   local header = elements.row({ id = props.id .. ":header", padding = 2, background = "tabRow", stretch = true }, cells(nil))
   return elements.column({ width = props.width, height = props.height, grow = props.grow, stretch = props.stretch, border = props.border }, { header, list })
 end
@@ -559,7 +561,8 @@ end
 -- builds a section's body that is a function while it is open, in the scope it was made in, giving its elements their ids; a closed
 -- section shows only its heading, and gives what it does not show back to be made again. A section of ui's look inside another is framed,
 -- not filled, as the one around it has the same colour. It marks a scroll element inside another, such as a list in a section of a
--- scrolled window, which shows its whole content, as the outer one scrolls it
+-- scrolled window, which shows its whole content, as the outer one scrolls it; an element between them with a height of its own ends that,
+-- as the inner one scrolls in it
 function inside.prepare(node, state, panel, inSection, inScroll, disabled)
   local section = node.section
 
@@ -616,7 +619,7 @@ function inside.prepare(node, state, panel, inSection, inScroll, disabled)
 
   if children then
     for i = 1, #children do
-      inside.prepare(children[i], state, panel, inSection or section ~= nil, inScroll or node.type == "scroll", node.disabled)
+      inside.prepare(children[i], state, panel, inSection or section ~= nil, node.type == "scroll" or (inScroll and not node.height), node.disabled)
     end
   end
 end

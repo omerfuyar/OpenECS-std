@@ -479,10 +479,11 @@ function measure(node, state, room)
       width, height = along + 2 * padding, across + 2 * padding
     end
 
-    -- a scroll element shows a part of its content, so it needs little room; one inside another shows it whole
+    -- a scroll element shows a part of its content, so it needs little room; one with maxHeight needs its content's up to that, and one
+    -- inside another shows its content whole
     if node.type == "scroll" then
       layout.contentHeight = height
-      height = node.nested and height or 0
+      height = math.min(height, node.maxHeight or node.nested and math.huge or 0)
     end
   end
 
