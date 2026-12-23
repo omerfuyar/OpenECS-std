@@ -157,7 +157,7 @@ do
       if children then
         for i = #children, 1, -1 do
           local child = children[i]
-          child.id = child.id or id .. "." .. (child.place or i)
+          child.id = child.id or inside.placeId(id, child.place or i)
           count += 1
           pending[count] = child
         end

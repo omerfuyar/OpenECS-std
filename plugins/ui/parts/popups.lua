@@ -99,7 +99,7 @@ local function openDropdown(panel, state, node)
 
     local root = level()
 
-    for _, choice in ipairs(all) do
+    for index, choice in ipairs(all) do
       local text, at, start = tostring(choice), root, 1
 
       while true do
@@ -121,10 +121,10 @@ local function openDropdown(panel, state, node)
 
       at.leaves[#at.leaves + 1] = {
         label = text:sub(start),
-        checked = choice == node.value or nil,
+        checked = index == node.selected or nil,
         onClick = function()
-          if choice ~= node.value then
-            call(node.onChange, choice)
+          if index ~= node.selected then
+            call(node.onChange, index)
           end
 
           panel:redraw()
@@ -154,7 +154,7 @@ local function openDropdown(panel, state, node)
   local hover = 1
   local typed = ""
   local folder = ""
-  -- the rows below the search's: { label, choice } for a choice, { label, folder } for a folder, and { label, back = true }
+  -- the rows below the search's: { label, choice } for a choice, by its number, { label, folder } for a folder, and { label, back = true }
   local rows = {}
   local popup
   -- a popup no taller than the room above or below the dropdown in its window, whichever is larger: it shows `limit` rows, and its
@@ -202,9 +202,9 @@ local function openDropdown(panel, state, node)
     rows = {}
 
     if typed ~= "" or not separator then
-      for _, choice in ipairs(all) do
+      for index, choice in ipairs(all) do
         if matchesQuery(typed, choice) then
-          rows[#rows + 1] = { label = tostring(choice), choice = choice }
+          rows[#rows + 1] = { label = tostring(choice), choice = index }
         end
       end
 
@@ -218,7 +218,7 @@ local function openDropdown(panel, state, node)
 
     local seen, leaves = {}, {}
 
-    for _, choice in ipairs(all) do
+    for index, choice in ipairs(all) do
       local rest = below(choice)
 
       if rest then
@@ -232,7 +232,7 @@ local function openDropdown(panel, state, node)
             rows[#rows + 1] = { label = name, folder = folder == "" and name or folder .. separator .. name }
           end
         else
-          leaves[#leaves + 1] = { label = rest, choice = choice }
+          leaves[#leaves + 1] = { label = rest, choice = index }
         end
       end
     end
@@ -295,7 +295,7 @@ local function openDropdown(panel, state, node)
 
     popup:close()
 
-    if row.choice ~= node.value then
+    if row.choice ~= node.selected then
       call(node.onChange, row.choice)
     end
 
@@ -313,7 +313,7 @@ local function openDropdown(panel, state, node)
       children[#children + 1] = mark
     end
 
-    local color = row.back and "textDim" or row.choice ~= nil and row.choice == node.value and "accent" or nil
+    local color = row.back and "textDim" or row.choice ~= nil and row.choice == node.selected and "accent" or nil
     children[#children + 1] = elements.text(row.label, { color = color, size = node.size, font = node.font, grow = 1 })
 
     if row.choice == nil and not row.back then
@@ -332,7 +332,7 @@ local function openDropdown(panel, state, node)
   fill()
 
   for i, row in ipairs(rows) do
-    if row.choice ~= nil and row.choice == node.value then
+    if row.choice ~= nil and row.choice == node.selected then
       hover = i
     end
   end

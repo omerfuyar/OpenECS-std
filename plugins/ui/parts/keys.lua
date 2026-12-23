@@ -46,8 +46,8 @@ local function activate(panel, state, node, x, y, clicks)
     call(node.onChange, not node.on)
   elseif node.type == "selector" then
     for i, rect in ipairs(choiceRects(node)) do
-      if x >= rect.x and x < rect.x + rect.width and node.choices[i] ~= node.value then
-        call(node.onChange, node.choices[i])
+      if x >= rect.x and x < rect.x + rect.width and i ~= node.selected then
+        call(node.onChange, i)
       end
     end
   elseif node.type == "dropdown" then
@@ -350,16 +350,10 @@ end
 
 -- the next choice of a selector, one way along it
 local function nudgeSelector(node, forward)
-  local index = 0
+  local index = clamp((node.selected or 0) + (forward and 1 or -1), 1, #node.choices)
 
-  for i, choice in ipairs(node.choices) do
-    index = choice == node.value and i or index
-  end
-
-  local choice = node.choices[clamp(index + (forward and 1 or -1), 1, #node.choices)]
-
-  if choice ~= nil and choice ~= node.value then
-    call(node.onChange, choice)
+  if node.choices[index] ~= nil and index ~= node.selected then
+    call(node.onChange, index)
   end
 end
 
