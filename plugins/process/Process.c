@@ -10,6 +10,10 @@
 #if defined(SDL_PLATFORM_WINDOWS)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <errno.h>
+#include <signal.h>
+#include <unistd.h>
 #endif
 
 #define STB_DS_IMPLEMENTATION
@@ -761,6 +765,42 @@ static bool ProcessOpenTrash(const char **retError)
     return opened;
 }
 
+/// @brief Gives the process id that the system has for this program while it runs.
+static i32 ProcessId(void)
+{
+#if defined(SDL_PLATFORM_WINDOWS)
+    return (i32)GetCurrentProcessId();
+#else
+    return (i32)getpid();
+#endif
+}
+
+/// @brief Tells whether a program with a process id runs, also one of another user.
+static bool ProcessRuns(i32 id)
+{
+    if (id <= 0)
+    {
+        return false;
+    }
+
+#if defined(SDL_PLATFORM_WINDOWS)
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)id);
+
+    if (process == nullptr)
+    {
+        return GetLastError() == ERROR_ACCESS_DENIED;
+    }
+
+    // a program that ended is still there while another one holds it open
+    bool runs = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    return runs;
+#else
+    // signal 0 only asks, and sends nothing
+    return kill((pid_t)id, 0) == 0 || errno == EPERM;
+#endif
+}
+
 #pragma endregion System
 
 static void ProcessFree(void *data)
@@ -849,6 +889,13 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Show the system's trash in its file manager, where its user puts files back\n"
          "@param error Why it was not shown, as when no file manager answers; nothing if it was\n"
          "@return True if the file manager was asked to show it"},
+        {"id", (ECSFunction)ProcessId, "int()",
+         "Give the process id that the system has for this program, which no other program has while it runs\n"
+         "@return The process id"},
+        {"runs", (ECSFunction)ProcessRuns, "bool(int id)",
+         "Tell whether a program with a process id runs, such as another run of the tool\n"
+         "@param id The process id, as process.id gave it in that program\n"
+         "@return True while it runs"},
     };
 
     for (usz i = 0; i < SDL_arraysize(functions); i++)

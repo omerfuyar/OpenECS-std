@@ -245,19 +245,25 @@ local function historyOf()
   return given or history.getDefault()
 end
 
-local keeping = nil -- the folder of the copies, made when the first is kept
+local keeping = nil -- this run's folder of the copies, made when the first is kept
 local keptCount = 0 -- how many copies were kept, which names each one's folder
 
--- A free path for a copy that the plugin keeps, of a file or a folder of this name, or nil when the tool has no data folder. The first one
--- removes the copies that a run before left.
+-- A free path for a copy that the plugin keeps, of a file or a folder of this name, or nil when the tool has no data folder. Each run of the
+-- tool has a folder for its copies, named by its process id; the first copy removes the folders of the runs that ended without removing theirs.
 local function keepPath(name)
   if not keeping then
     local data = ecs.path.data()
     if not data then
       return nil
     end
-    keeping = data .. "files/kept/"
-    fs.remove(keeping)
+    local kept = data .. "files/kept/"
+    for _, entry in ipairs(fs.info(kept) and fs.list(kept, "") or {}) do
+      local id = tonumber(entry.name)
+      if not id or id == process.id() or not process.runs(id) then
+        fs.remove(kept .. entry.name)
+      end
+    end
+    keeping = ("%s%d/"):format(kept, process.id())
   end
   keptCount += 1
   return ("%s%d/%s"):format(keeping, keptCount, name)

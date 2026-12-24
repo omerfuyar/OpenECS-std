@@ -78,7 +78,7 @@ typedef struct NetConnection
     u16 port;
     NET_StreamSocket *socket; // nullptr until the name resolves, and after it closes
     bool failed;
-    char error[128];              // why it failed, or empty
+    char error[256];              // why it failed, or empty
     u8 *received;                 // what receive gave last, kept until the next receive
     mbedtls_ssl_context *tls;     // a TLS connection's state, or nullptr for plain TCP
     bool secured;                 // the TLS handshake is done
@@ -338,6 +338,37 @@ static bool NetAddTls(NetConnection *connection, const mbedtls_ssl_config *confi
     return true;
 }
 
+/// @brief Says in words why a handshake failed. For a refused certificate, mbedTLS's error says only that it is refused, and keeps the reasons apart.
+/// @param retWords Gets the words, at most size bytes with their end.
+static void NetDescribeHandshake(const mbedtls_ssl_context *tls, int error, char *retWords, usz size)
+{
+    static const struct
+    {
+        u32 flag;
+        const char *words;
+    } REFUSALS[] = {
+        {MBEDTLS_X509_BADCERT_NOT_TRUSTED, "it is not trusted"},
+        {MBEDTLS_X509_BADCERT_CN_MISMATCH, "it is for another host"},
+        {MBEDTLS_X509_BADCERT_EXPIRED, "it has expired"},
+        {MBEDTLS_X509_BADCERT_FUTURE, "it is not valid yet"},
+    };
+
+    // other reasons, which are rare, keep mbedTLS's words
+    mbedtls_strerror(error, retWords, size);
+    u32 refused = error == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED ? mbedtls_ssl_get_verify_result(tls) : 0;
+    usz length = 0; // of the reasons written so far
+
+    // every bit is set when mbedTLS holds no result
+    for (usz i = 0; refused != SDL_MAX_UINT32 && i < SDL_arraysize(REFUSALS); i++)
+    {
+        if ((refused & REFUSALS[i].flag) != 0)
+        {
+            int written = SDL_snprintf(retWords + length, size - length, "%s%s", length == 0 ? "the certificate is refused, as " : " and ", REFUSALS[i].words);
+            length = SDL_min(length + (usz)SDL_max(written, 0), size - 1);
+        }
+    }
+}
+
 /// @brief Moves a TLS connection's handshake on, once its socket is connected.
 static void NetTlsHandshake(NetConnection *connection)
 {
@@ -354,8 +385,8 @@ static void NetTlsHandshake(NetConnection *connection)
     }
     else if (result != MBEDTLS_ERR_SSL_WANT_READ && result != MBEDTLS_ERR_SSL_WANT_WRITE)
     {
-        char message[128];
-        mbedtls_strerror(result, message, sizeof(message));
+        char message[sizeof(connection->error)];
+        NetDescribeHandshake(connection->tls, result, message, sizeof(message));
         NetFailConnection(connection, "The TLS handshake failed: %s", message);
     }
 }
@@ -957,23 +988,43 @@ static i32 NetServerPort(void *serverHandle)
     return ((NetServer *)serverHandle)->port;
 }
 
-/// @brief Gives a server the configuration of TLS, with a certificate and its key from PEM files, whose relative paths start at the executable's folder.
-/// @return false if the files cannot be read.
-static bool NetAddServerTls(NetServer *server, const char *certificatePath, const char *keyPath)
+/// @brief Gives a server the configuration of TLS, with a certificate and its key from PEM files.
+/// @return false if the server cannot use them, with why in retError.
+static bool NetAddServerTls(NetServer *server, const char *certificatePath, const char *keyPath, const char **retError)
 {
     server->tls = SDL_malloc(sizeof(mbedtls_ssl_config));
 
     if (server->tls == nullptr)
     {
+        ECS_Fail(NET.plugin, retError, "out of memory");
         return false;
     }
 
     mbedtls_ssl_config_init(server->tls);
 
-    if (mbedtls_x509_crt_parse_file(&server->certificate, certificatePath) != 0 || mbedtls_pk_parse_keyfile(&server->key, keyPath, nullptr, mbedtls_ctr_drbg_random, &NET.random) != 0 ||
-        mbedtls_ssl_config_defaults(server->tls, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT) != 0 ||
+    if (mbedtls_x509_crt_parse_file(&server->certificate, certificatePath) != 0)
+    {
+        ECS_Fail(NET.plugin, retError, "The certificate '%s' cannot be read.", certificatePath);
+        return false;
+    }
+
+    if (mbedtls_pk_parse_keyfile(&server->key, keyPath, nullptr, mbedtls_ctr_drbg_random, &NET.random) != 0)
+    {
+        ECS_Fail(NET.plugin, retError, "The key '%s' cannot be read.", keyPath);
+        return false;
+    }
+
+    // with another key, each client's handshake would fail, with no word of the key
+    if (mbedtls_pk_check_pair(&server->certificate.pk, &server->key, mbedtls_ctr_drbg_random, &NET.random) != 0)
+    {
+        ECS_Fail(NET.plugin, retError, "The key '%s' is not the one of the certificate '%s'.", keyPath, certificatePath);
+        return false;
+    }
+
+    if (mbedtls_ssl_config_defaults(server->tls, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT) != 0 ||
         mbedtls_ssl_conf_own_cert(server->tls, &server->certificate, &server->key) != 0)
     {
+        ECS_Fail(NET.plugin, retError, "TLS cannot start");
         return false;
     }
 
@@ -996,9 +1047,8 @@ static void *NetListenTls(const char *host, i32 port, const char *certificate, c
 
     NetServer *server = found && NetTlsStart(retError) ? NetListen(host, port, retError) : nullptr;
 
-    if (server != nullptr && !NetAddServerTls(server, certificatePath, keyPath))
+    if (server != nullptr && !NetAddServerTls(server, certificatePath, keyPath, retError))
     {
-        ECS_Fail(NET.plugin, retError, "Cannot serve TLS with the certificate '%s' and the key '%s'.", certificatePath, keyPath);
         NetReleaseServer(server);
         server = nullptr;
     }
@@ -1309,7 +1359,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"error", (ECSFunction)NetError, "string(handle<net.connection> connection)",
          "Give why a connection failed or closed\n"
          "@param connection The connection\n"
-         "@return Why it failed, as when its host's name cannot be resolved; empty while its status is not -1"},
+         "@return Why it failed, as when its host's name cannot be resolved or its certificate is refused; empty while its status is not -1"},
         {"send", (ECSFunction)NetSend, "bool(handle<net.connection> connection, buffer data, out string error)",
          "Send data; it goes out in the background\n"
          "@param connection The connection\n"
@@ -1345,7 +1395,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param certificate The path of the certificate's PEM file; a relative path starts at the executable's folder\n"
          "@param key The path of the private key's PEM file; a relative path starts at the executable's folder\n"
          "@param error Why it cannot listen; nothing if it does\n"
-         "@return The server, or nothing if it cannot listen or cannot read the certificate or key"},
+         "@return The server, or nothing if it cannot listen, or the certificate or key cannot be read, or the key is not the certificate's"},
         {"port", (ECSFunction)NetServerPort, "int(handle<net.server> server)",
          "Tell the port a server listens on, also the one that port 0 picked\n"
          "@param server The server, as listen or listenTLS gives it\n"
