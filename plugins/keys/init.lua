@@ -494,7 +494,7 @@ local function splitKey(key)
   return last and key:sub(1, last) or "", last and key:sub(last + 1) or key
 end
 
--- folds a key into one line with its arrow family: "Shift+Arrows"; or nil
+-- folds a key into one line with its arrow family: "Shift+Arrows", with its text and whether none of its keys can run now; or nil
 local function foldArrows(keys, index, listed)
   local modifiers = splitKey(keys[index].key)
 
@@ -510,38 +510,43 @@ local function foldArrows(keys, index, listed)
     end
 
     if #members == 4 and (members[1] == index or members[2] == index or members[3] == index or members[4] == index) then
+      local dim = true
+
       for _, j in ipairs(members) do
         listed[j] = true
+        dim = dim and keys[j].why ~= nil
       end
 
-      return modifiers .. "Arrows", family[2]
+      return modifiers .. "Arrows", family[2], dim
     end
   end
 end
 
--- folds a workspace family's keys into one line: "1...0", or "Shift+1...0"
+-- folds a workspace family's keys into one line: "1...0", or "Shift+1...0", and whether none of them can run now
 local function foldWorkspaces(keys, start, listed)
   local first, last
+  local dim = true
 
   for i, entry in ipairs(keys) do
     local number = entry["function"]:sub(1, #start) == start and tonumber(entry["function"]:sub(#start + 1))
 
     if number then
       listed[i] = true
+      dim = dim and entry.why ~= nil
       first = (not first or number < first.number) and { number = number, key = entry.key } or first
       last = (not last or number > last.number) and { number = number, key = entry.key } or last
     end
   end
 
   if first.number == last.number then
-    return first.key
+    return first.key, dim
   end
 
   local modifiers, name = splitKey(last.key)
-  return first.key .. "..." .. (first.key:sub(1, #modifiers) == modifiers and name or last.key)
+  return first.key .. "..." .. (first.key:sub(1, #modifiers) == modifiers and name or last.key), dim
 end
 
--- the list's lines: a heading for each section that has keys, then each key with what it does, and Escape last
+-- the list's lines: a heading for each section that has keys, then each key with what it does, dim when it cannot now, and Escape last
 local function prefixLines(keys)
   local lines, listed = {}, {}
 
@@ -553,20 +558,25 @@ local function prefixLines(keys)
       local name = entry["function"]
 
       if not listed[i] and sectionOf(name) == section then
-        local key, text
+        local key, text, dim
 
         for _, family in ipairs(WORKSPACE_FAMILIES) do
           if not key and name:sub(1, #family[1]) == family[1] then
-            key, text = foldWorkspaces(keys, family[1], listed), family[2]
+            key, dim = foldWorkspaces(keys, family[1], listed)
+            text = family[2]
           end
         end
 
         if not key then
-          key, text = foldArrows(keys, i, listed)
+          key, text, dim = foldArrows(keys, i, listed)
+        end
+
+        if not key then
+          key, text, dim = entry.key, entry.text, entry.why ~= nil
         end
 
         listed[i] = true
-        lines[#lines + 1] = { key = key or entry.key, text = text or entry.text }
+        lines[#lines + 1] = { key = key, text = text, dim = dim }
       end
     end
 
@@ -579,7 +589,7 @@ local function prefixLines(keys)
   return lines
 end
 
--- how long the notice of a key without a function stays, in seconds
+-- how long the notice of a key that ran nothing stays, in seconds
 local NOTICE_SECONDS = 1.5
 
 local noticeTimer
@@ -641,8 +651,8 @@ local function openPrefixPopup(panel, lines)
         if line.heading then
           draw.text(surface, font, line.heading, margin + padding, top, size, "textDim")
         elseif line.key then
-          draw.text(surface, font, line.key, margin + padding, top, size, "accent")
-          draw.text(surface, font, line.text, margin + padding + textLeft, top, size, "text")
+          draw.text(surface, font, line.key, margin + padding, top, size, line.dim and "textDim" or "accent")
+          draw.text(surface, font, line.text, margin + padding + textLeft, top, size, line.dim and "textDim" or "text")
         else
           draw.text(surface, font, line.text, margin + padding, top, size, line.color or "text")
         end
@@ -655,8 +665,8 @@ local function openPrefixPopup(panel, lines)
   prefixPopup = popup
 end
 
--- the list while the core waits; when the key that came has no function, a notice in the theme's error colour for a moment, with the
--- prefix and the key: "Alt+W, J: no function"
+-- the list while the core waits; when the key that came ran nothing, a notice in the theme's error colour for a moment, with the prefix, the key
+-- and why: "Alt+W, X: the group is locked"
 local function showPrefixKeys(value)
   if noticeTimer then
     noticeTimer:stop()
@@ -672,9 +682,10 @@ local function showPrefixKeys(value)
 
   if panel and value.waiting then
     openPrefixPopup(panel, prefixLines(value.keys or {}))
-  elseif panel and value.unknown then
-    local text = ("%s, %s: no function"):format(tostring(ecs.setting.get("ecs.prefix")), value.unknown)
-    openPrefixPopup(panel, { { text = text, color = "error" } })
+  elseif panel and value.key then
+    -- why is a sentence, as a menu's tooltip shows it; here it goes on after the key
+    local why = value.why:gsub("^%u", string.lower):gsub("%.$", "")
+    openPrefixPopup(panel, { { text = ("%s, %s: %s"):format(tostring(ecs.setting.get("ecs.prefix")), value.key, why), color = "error" } })
 
     noticeTimer = ecs.timer.start(NOTICE_SECONDS, false, function()
       noticeTimer = nil
