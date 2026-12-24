@@ -1984,29 +1984,29 @@ static void FsReadChanges(void *data)
             continue;
         }
 
-        // a read that overflowed lost its changes, and gives none; the next read goes on
-        if (!GetOverlappedResult(watch->directory, &watch->overlapped, &length, FALSE))
+        bool ended = GetOverlappedResult(watch->directory, &watch->overlapped, &length, FALSE) != 0;
+        DWORD error = ended ? ERROR_SUCCESS : GetLastError();
+
+        if (error == ERROR_IO_INCOMPLETE)
         {
-            DWORD error = GetLastError();
-
-            if (error == ERROR_IO_INCOMPLETE)
-            {
-                continue;
-            }
-
-            length = 0;
-
-            if (error != ERROR_NOTIFY_ENUM_DIR)
-            {
-                watch->reading = false;
-                FsTellLost(watch, "gone", true);
-                continue;
-            }
-
-            FsTellLost(watch, "overflow", false);
+            continue;
         }
 
-        FsTellChanges(watch, length);
+        // more changes than the system keeps: they are lost, and the read ends as a success without any; the next read goes on
+        if (error == ERROR_NOTIFY_ENUM_DIR || (ended && length == 0))
+        {
+            FsTellLost(watch, "overflow", false);
+        }
+        else if (ended)
+        {
+            FsTellChanges(watch, length);
+        }
+        else
+        {
+            watch->reading = false;
+            FsTellLost(watch, "gone", true);
+            continue;
+        }
 
         if (!watch->stopped && !FsStartRead(watch))
         {
