@@ -478,6 +478,16 @@ do
     return drawn.newImage(pixels, pixels, ffi.string(bytes, pixels * pixels * 4))
   end
 
+  -- a place on whole pixels of a surface, so a picture drawn at its own size stays sharp; a board's view that is zoomed moves it as it is
+  function inside.onPixels(surface, x, y)
+    if board.view and board.view.zoom ~= 1 then
+      return x, y
+    end
+
+    local unit = surface.scale or 1
+    return math.floor(x * unit + 0.5) / unit, math.floor(y * unit + 0.5) / unit
+  end
+
   -- an icon by its name, in a square of side s whose top left is at x, y; a name that is not registered draws nothing. An SVG icon fills
   -- the square's whole pixels, at any scale. A grid takes the most pixels that are a whole number of them a cell and fit, centred on whole
   -- pixels, so every cell is a sharp square; a square smaller than the grid takes a pixel for each cell that its middle falls on
@@ -493,13 +503,7 @@ do
 
     local pixels = (icon.svg or room < icon.side) and room or icon.side * math.floor(room / icon.side)
     local shown = pixels / scale
-    x, y = x + (s - shown) / 2, y + (s - shown) / 2
-
-    -- on whole pixels of the surface, where no board's view moves it
-    if zoom == 1 then
-      local unit = surface.scale or 1
-      x, y = math.floor(x * unit + 0.5) / unit, math.floor(y * unit + 0.5) / unit
-    end
+    x, y = inside.onPixels(surface, x + (s - shown) / 2, y + (s - shown) / 2)
 
     -- a theme colour's name is looked up, as draw looks it up, and a disabled element's is faded
     local hex = draw.disabled.color(color)
@@ -834,7 +838,8 @@ function paint(node, surface, state)
       width, height = imageWidth * fit, imageHeight * fit
     end
 
-    draw.image(surface, box.picture, box.x + (box.width - width) / 2, box.y + (box.height - height) / 2, width, height)
+    local x, y = inside.onPixels(surface, box.x + (box.width - width) / 2, box.y + (box.height - height) / 2)
+    draw.image(surface, box.picture, x, y, width, height)
   elseif node.type == "icon" then
     local side = math.min(box.width, box.height)
     local x, y = box.x + (box.width - side) / 2, box.y + (box.height - side) / 2

@@ -608,7 +608,7 @@ ecs.service.register({
   image = {
     sig = "value<ui.Element>(value<ui.ImageSource> source, value<ui.Props?> props)",
     doc = "An image file, or an image of draw\n"
-        .. "@param source The image file's path, read with image at the surface's scale and kept, where one that cannot be read takes no room; or an image of draw, such as one that draw.newImage made, a pixel of it to a pixel of the surface, drawn again when draw.setImagePixels changes its pixels\n"
+        .. "@param source The image file's path, read with image at the surface's scale and kept, and read again once the file changed, where one that cannot be read takes no room; or an image of draw, such as one that draw.newImage made, a pixel of it to a pixel of the surface, drawn again when draw.setImagePixels changes its pixels\n"
         .. "@param props The image's properties (ui.Props), such as fill, which makes it as wide as its column\n"
         .. "@return The image element",
     fn = elements.image,

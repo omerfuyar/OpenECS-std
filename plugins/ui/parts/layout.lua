@@ -666,6 +666,13 @@ function measure(node, state, room)
     if layout.picture then
       width, height = draw.imageSize(layout.picture)
       width, height = width / state.scale, height / state.scale
+
+      -- with a width or a height alone, the other is as the image's shape gives
+      if node.width and not node.height then
+        height = node.width * height / width
+      elseif node.height and not node.width then
+        width = node.height * width / height
+      end
     end
   elseif node.type == "separator" then
     width, height = 1, 1

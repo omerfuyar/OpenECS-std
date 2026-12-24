@@ -63,7 +63,7 @@ typedef struct PluginNeeds
 {
     const char *name;
     const char *includes[3];      // ending with NULL
-    const char *flags;            // definitions for its C files, or NULL
+    const char *flags;            // definitions and other flags for its C files, or NULL
     const Library *libraries[6];  // ending with NULL
     const char *windowsLinks[4];  // the Windows libraries it uses, ending with NULL
     bool analyze;                 // its C files hold only its own code and headers, so the static analyzer can afford them
@@ -145,7 +145,9 @@ static const char *const STB_FOLDERS[] = {"stb", "other/stb"};
 
 // every standard plugin links nothing but OpenECS and the SDL libraries beside it, and on Windows the system's libraries it uses; the code of its other libraries is compiled into it
 static const PluginNeeds PLUGIN_NEEDS[] = {
-    {"image", {"nanosvg/src", NULL}, NULL, {NULL}, {NULL}, false},
+    // stb_image_resize2 copies two floats at once as one number of 8 bytes, also where only 4 bytes are aligned; each processor that OpenECS runs on allows it.
+    // GCC 14 takes the last entry of its tables of functions for one past the end; the address sanitizer, which stays, sees it inside
+    {"image", {"nanosvg/src", NULL}, "-fno-sanitize=alignment,object-size", {NULL}, {NULL}, false},
     {"fs", {NULL}, NULL, {NULL}, {"shell32", NULL}, false},
     {"audio", {"dr_libs", NULL}, NULL, {NULL}, {NULL}, false},
     {"net", {"SDL_net", "SDL_net/include", NULL}, MBEDTLS_FLAGS, {&MBEDTLS, NULL}, {"ws2_32", "iphlpapi", "crypt32", NULL}, false},
