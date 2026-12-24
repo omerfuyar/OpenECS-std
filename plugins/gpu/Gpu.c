@@ -106,6 +106,7 @@ static struct
         SDL_GPUTexture *texture;
     } depthTextures[GPU_DEPTH_TEXTURES]; // by size
     usz nextDepthTexture;                // the one a new size replaces
+    bool started;                        // GpuStart ran, whether gpu can draw or not
     bool ttfStarted;
     TTF_TextEngine *textEngine;                  // keeps the glyphs of text in textures on the device, or nullptr without a GPU renderer
     const char *(*FontFile)(void *font);         // draw.fontFile, which gives the file of a draw.font
@@ -315,6 +316,63 @@ static void GpuFinish(ECSSurface *surface, void *data)
     SDL_free(frame);
 }
 
+/// @brief Starts gpu on OpenECS's GPU device, once, when something first needs it: its renderer, the samplers of pipelines and the text engine. So the
+/// plugin loads without a GPU device, with its users, and a headless run that draws nothing waits for none.
+/// @return true if gpu can draw; else its functions say why they cannot.
+static bool GpuStart(void)
+{
+    if (GPU.started)
+    {
+        return GPU.renderer != nullptr;
+    }
+
+    GPU.started = true;
+    SDL_GPUDevice *device = ECSGpu_GetDevice();
+    GPU.renderer = device == nullptr ? nullptr : SDL_CreateGPURenderer(device, nullptr);
+
+    if (GPU.renderer == nullptr)
+    {
+        if (device != nullptr)
+        {
+            ECS_LogWarn(GPU.plugin, "Cannot make a renderer on the GPU device: %s", SDL_GetError());
+        }
+
+        return false;
+    }
+
+    // pipelines draw on the same device; a texture is sampled by its filter, linearly or by the nearest pixel, and its edges are clamped
+    SDL_SetRenderDrawBlendMode(GPU.renderer, SDL_BLENDMODE_BLEND);
+    GPU.device = device;
+    SDL_GPUSamplerCreateInfo sampler = {
+        .min_filter = SDL_GPU_FILTER_LINEAR,
+        .mag_filter = SDL_GPU_FILTER_LINEAR,
+        .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,
+        .address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+        .address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+        .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+    };
+    GPU.linear = SDL_CreateGPUSampler(device, &sampler);
+    sampler.min_filter = SDL_GPU_FILTER_NEAREST;
+    sampler.mag_filter = SDL_GPU_FILTER_NEAREST;
+    sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+    GPU.nearest = SDL_CreateGPUSampler(device, &sampler);
+
+    // text keeps its glyphs in textures on the same device
+    GPU.ttfStarted = TTF_Init();
+    SDL_PropertiesID properties = GPU.ttfStarted ? SDL_CreateProperties() : 0;
+    SDL_SetPointerProperty(properties, TTF_PROP_GPU_TEXT_ENGINE_DEVICE_POINTER, device);
+    SDL_SetNumberProperty(properties, TTF_PROP_GPU_TEXT_ENGINE_ATLAS_TEXTURE_SIZE_NUMBER, GPU_ATLAS_SIZE);
+    GPU.textEngine = properties == 0 ? nullptr : TTF_CreateGPUTextEngineWithProperties(properties);
+    SDL_DestroyProperties(properties);
+
+    if (GPU.textEngine == nullptr)
+    {
+        ECS_LogWarn(GPU.plugin, "Cannot draw text on the GPU device: %s", SDL_GetError());
+    }
+
+    return true;
+}
+
 /// @brief Gives the frame of a GPU surface, which the first call of a Draw that draws into it starts; the core ends it when the Draw returns.
 /// @return The frame, or nullptr if the surface is not a GPU surface or OpenECS has no GPU renderer, which is logged.
 static GpuFrame *GpuFrameOf(ECSSurface *surface)
@@ -332,7 +390,7 @@ static GpuFrame *GpuFrameOf(ECSSurface *surface)
         return nullptr;
     }
 
-    if (GPU.renderer == nullptr)
+    if (!GpuStart())
     {
         ECS_LogWarn(GPU.plugin, "gpu cannot draw: OpenECS has no GPU renderer.");
         return nullptr;
@@ -358,7 +416,7 @@ static GpuFrame *GpuFrameOf(ECSSurface *surface)
 // without a GPU device, or a renderer on it, gpu draws nothing, and a plugin chooses pixels instead
 static bool GpuAvailable(void)
 {
-    return GPU.renderer != nullptr;
+    return GpuStart();
 }
 
 static void GpuClear(ECSSurface *surface, ECSColor color)
@@ -790,7 +848,7 @@ static void *GpuNewTexture(i32 width, i32 height, SHUSlice pixels, const char **
         return nullptr;
     }
 
-    if (GPU.renderer == nullptr)
+    if (!GpuStart())
     {
         ECS_Fail(GPU.plugin, retError, "gpu cannot make a texture: OpenECS has no GPU renderer");
         return nullptr;
@@ -1132,7 +1190,7 @@ static TTF_Text *GpuFindOrKeepText(void *font, const char *text, f32 pixels)
 /// those textures, after the shapes drawn before, so text and shapes keep their order.
 static f32 GpuText(ECSSurface *surface, void *font, const char *text, f32 x, f32 y, f32 size, ECSColor color)
 {
-    GpuFrame *frame = text[0] == '\0' || GPU.textEngine == nullptr ? nullptr : GpuFrameOf(surface);
+    GpuFrame *frame = text[0] == '\0' ? nullptr : GpuFrameOf(surface);
     TTF_Text *drawn = frame == nullptr ? nullptr : GpuFindOrKeepText(font, text, size * surface->scale);
 
     if (drawn == nullptr)
@@ -1257,7 +1315,7 @@ static void GpuGlyphs(void *font, const char *text, f32 size, ECSValue *retGlyph
         return;
     }
 
-    if (GPU.textEngine == nullptr)
+    if (!GpuStart() || GPU.textEngine == nullptr)
     {
         ECS_Fail(GPU.plugin, retError, "gpu cannot give glyphs: OpenECS has no GPU renderer");
         return;
@@ -1365,7 +1423,7 @@ static void *GpuNewBuffer(const char *usage, SHUSlice bytes, const char **retErr
         return nullptr;
     }
 
-    if (GPU.device == nullptr)
+    if (!GpuStart())
     {
         ECS_Fail(GPU.plugin, retError, "gpu cannot make a buffer: OpenECS has no GPU renderer");
         return nullptr;
@@ -1690,7 +1748,7 @@ static void *GpuNewShader(const ECSValue *desc, const char **retError)
         return nullptr;
     }
 
-    if (GPU.device == nullptr)
+    if (!GpuStart())
     {
         ECS_Fail(GPU.plugin, retError, "gpu cannot make a shader: OpenECS has no GPU renderer");
         return nullptr;
@@ -1845,7 +1903,7 @@ static void *GpuNewPipeline(const ECSValue *desc, const char **retError)
         return nullptr;
     }
 
-    if (GPU.device == nullptr)
+    if (!GpuStart())
     {
         ECS_Fail(GPU.plugin, retError, "gpu cannot make a pipeline: OpenECS has no GPU renderer");
         return nullptr;
@@ -2107,48 +2165,6 @@ static void GpuDraw(ECSSurface *surface, void *pipelineHandle, const ECSValue *d
 SHUResult ECSPlugin_Init(ECSPlugin plugin)
 {
     GPU.plugin = plugin;
-
-    // without OpenECS's GPU device the plugin still loads, so its users load too, and its functions say why they cannot draw
-    SDL_GPUDevice *device = ECSGpu_GetDevice();
-    GPU.renderer = device == nullptr ? nullptr : SDL_CreateGPURenderer(device, nullptr);
-
-    if (device != nullptr && GPU.renderer == nullptr)
-    {
-        ECS_LogWarn(plugin, "Cannot make a renderer on the GPU device: %s", SDL_GetError());
-    }
-
-    // pipelines draw on the same device; a texture is sampled by its filter, linearly or by the nearest pixel, and its edges are clamped
-    if (GPU.renderer != nullptr)
-    {
-        SDL_SetRenderDrawBlendMode(GPU.renderer, SDL_BLENDMODE_BLEND);
-        GPU.device = device;
-        SDL_GPUSamplerCreateInfo sampler = {
-            .min_filter = SDL_GPU_FILTER_LINEAR,
-            .mag_filter = SDL_GPU_FILTER_LINEAR,
-            .mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR,
-            .address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
-            .address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
-            .address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
-        };
-        GPU.linear = SDL_CreateGPUSampler(device, &sampler);
-        sampler.min_filter = SDL_GPU_FILTER_NEAREST;
-        sampler.mag_filter = SDL_GPU_FILTER_NEAREST;
-        sampler.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
-        GPU.nearest = SDL_CreateGPUSampler(device, &sampler);
-
-        // text keeps its glyphs in textures on the same device
-        GPU.ttfStarted = TTF_Init();
-        SDL_PropertiesID properties = GPU.ttfStarted ? SDL_CreateProperties() : 0;
-        SDL_SetPointerProperty(properties, TTF_PROP_GPU_TEXT_ENGINE_DEVICE_POINTER, device);
-        SDL_SetNumberProperty(properties, TTF_PROP_GPU_TEXT_ENGINE_ATLAS_TEXTURE_SIZE_NUMBER, GPU_ATLAS_SIZE);
-        GPU.textEngine = properties == 0 ? nullptr : TTF_CreateGPUTextEngineWithProperties(properties);
-        SDL_DestroyProperties(properties);
-
-        if (GPU.textEngine == nullptr)
-        {
-            ECS_LogWarn(plugin, "Cannot draw text on the GPU device: %s", SDL_GetError());
-        }
-    }
 
     // a plugin whose Init fails is not destroyed, so it cleans up here
     const ECSPluginDesc desc = {.Destroy = GpuFree};
