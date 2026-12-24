@@ -1,4 +1,5 @@
--- The key list: every key binding of the tool, by the plugin whose function it runs, to change, remove or add one in the user's settings (DESIGN 33).
+-- The key list: every key binding of the tool, by the plugin whose function it runs, to change, remove or add one for every tool or for this one
+-- alone, in the user's settings files (DESIGN 33).
 -- It reads and changes the bindings with ecs.key (OpenECS DESIGN 7.8), and is built with the ui standard plugin.
 
 local ecs = require("ecs")
@@ -7,8 +8,12 @@ local ui = require("ui")
 
 local STYLES = ui.styles()
 
--- version of a list's saved state: none of its own; ui keeps the closed sections
+-- version of a list's saved state: whether changes are for this tool alone; ui keeps the closed sections beside it
 local STATE_VERSION = 2
+
+-- what a change is for, as the bar shows it: each is a settings file of the user's, as in the settings window (DESIGN 12)
+local SCOPES = { "Every tool", "This tool" }
+local SCOPE_TOOLTIPS = { "Your changes are for every tool", "Your changes are for this tool alone" }
 
 local PREFIX = "prefix"
 -- what sets a plugin's folder apart from its scopes in the dropdown of Add a key
@@ -131,10 +136,13 @@ function Keys:readBindings()
   self.functions, self.titles, self.all = functions, titles, bindings
 end
 
--- the text a search matches: the key, as the keyboard labels it and as the binding has it, the function's name and description, and the scope
+-- the text a search matches: the key, as the keyboard labels it and as the binding has it, the function's name and description, the scope, and
+-- "this tool" when the binding is its own
 function Keys:searchText(binding)
   local about = binding.about
-  return table.concat({ binding.label, binding.key, tostring(binding["function"]), about and about.description or "", scopeWhere(binding.scope, self.titles), ownerTitle(binding.owner) }, "\n")
+  local own = binding.layer == "tool" and "this tool" or ""
+  return table.concat({ binding.label, binding.key, tostring(binding["function"]), about and about.description or "", scopeWhere(binding.scope, self.titles),
+    ownerTitle(binding.owner), own }, "\n")
 end
 
 function Keys:refresh()
@@ -150,13 +158,29 @@ function Keys:refresh()
   self.panel:redraw()
 end
 
--- changes a key in the user's settings, and says why when the file cannot be written
-local function setKey(scope, key, value)
-  local ok, message = ecs.key.set(keyScope(scope), key, value)
-
+-- says why a key is not changed
+local function report(key, ok, message)
   if not ok then
     ecs.log.warn(message or ("The key '%s' cannot be set."):format(key))
   end
+end
+
+-- changes a key where the bar says: for this tool alone, or for every tool, this one among them, so its own binding goes first. nil takes the
+-- user's binding away there
+function Keys:setKey(scope, key, value)
+  local ok, message
+
+  if self.forTool then
+    ok, message = ecs.key.setForTool(keyScope(scope), key, value)
+  else
+    ok, message = ecs.key.setForTool(keyScope(scope), key, nil)
+
+    if ok then
+      ok, message = ecs.key.set(keyScope(scope), key, value)
+    end
+  end
+
+  report(key, ok, message)
 end
 
 -- the binding that runs in a scope now for a key that the user's keyboard labels so, or nil: bindings may name one key in several ways
@@ -168,32 +192,41 @@ local function boundTo(scope, label)
   end
 end
 
--- takes a key away from its function: the user's own binding goes, and a key that a layer below still binds to the function is removed
-local function unbind(binding)
-  if binding.layer == "user" then
-    setKey(binding.scope, binding.key, nil)
+-- takes a key away from its function: the user's own binding goes, and a key that a layer below still binds to the function is removed. While
+-- changes are for this tool alone, the user's bindings for every tool are below too
+function Keys:unbind(binding)
+  if binding.layer == "tool" or binding.layer == "user" and not self.forTool then
+    self:setKey(binding.scope, binding.key, nil)
   end
 
   local below = boundTo(binding.scope, binding.label)
 
   if below and below["function"] == binding["function"] then
-    setKey(binding.scope, below.key, false)
+    self:setKey(binding.scope, below.key, false)
   end
 end
 
 -- gives a binding's function another key in its scope
 function Keys:rebind(binding, key)
   if key ~= binding.label then
-    setKey(binding.scope, key, binding["function"])
-    unbind(binding)
+    self:setKey(binding.scope, key, binding["function"])
+    self:unbind(binding)
   end
 
   self:refresh()
 end
 
+-- takes the user's binding in effect away: this tool's own, or the one for every tool
+function Keys:reset(binding)
+  local set = binding.layer == "tool" and ecs.key.setForTool or ecs.key.set
+  report(binding.key, set(keyScope(binding.scope), binding.key, nil))
+  self:refresh()
+end
+
 function Keys:bindingRow(binding)
   local func = binding["function"]
-  local changed = binding.layer == "user"
+  local own = binding.layer == "tool"
+  local changed = own or binding.layer == "user"
   local id = binding.scope .. ":" .. binding.key .. (binding.clash and ":" .. tostring(func) or "")
   local title, note
 
@@ -211,14 +244,15 @@ function Keys:bindingRow(binding)
     note = ("%s. Another plugin binds the key too, so neither runs: Use this one binds it in your settings"):format(note)
   end
 
-  -- Use this one for a key that clashes, Remove for a key that runs a function, and Reset for one that the user's settings changed
+  -- Use this one for a key that clashes, Remove for a key that runs a function, and Reset for one that the user's settings changed; while
+  -- changes are for this tool alone, a binding for every tool has no Reset
   local buttons = {}
 
   if binding.clash then
     buttons[#buttons + 1] = ui.button("Use this one", {
       id = "use:" .. id,
       onClick = function()
-        setKey(binding.scope, binding.key, func)
+        self:setKey(binding.scope, binding.key, func)
         self:refresh()
       end,
     })
@@ -226,20 +260,19 @@ function Keys:bindingRow(binding)
     buttons[#buttons + 1] = ui.button("Remove", {
       id = "remove:" .. id,
       onClick = function()
-        unbind(binding)
+        self:unbind(binding)
         self:refresh()
       end,
     })
   end
 
-  if changed then
+  if own or changed and not self.forTool then
     -- ui's reset icon, as a button that gives a value its default again is everywhere (DESIGN 5)
     buttons[#buttons + 1] = ui.button({ ui.icon("reset") }, {
       id = "reset:" .. id,
       tooltip = "Reset to default key",
       onClick = function()
-        setKey(binding.scope, binding.key, nil)
-        self:refresh()
+        self:reset(binding)
       end,
     })
   end
@@ -250,7 +283,7 @@ function Keys:bindingRow(binding)
 
   return ui.row({ id = "row:" .. id, padding = 6, gap = 12 }, {
     ui.column({ width = 0, grow = 3, gap = 2 }, {
-      ui.text(title, { color = binding.clash and "error" or changed and "accent" or nil }),
+      ui.text({ title, own and { text = "  this tool", color = "textDim" } or nil }, { color = binding.clash and "error" or changed and "accent" or nil }),
       ui.text(note, { style = STYLES.note, wrap = true }),
     }),
     ui.row({ width = 0, grow = 2, gap = 6 }, {
@@ -340,7 +373,7 @@ function Keys:addRow()
         tooltip = chosen and "Click, then press a key for " .. chosen or "Select an action first",
         onChange = function(key)
           if chosen then
-            setKey(scopes[self.newScope or 1], key, chosen)
+            self:setKey(scopes[self.newScope or 1], key, chosen)
             self.newFunction = nil
             self:refresh()
           end
@@ -350,11 +383,11 @@ function Keys:addRow()
   })
 end
 
--- the list's elements: the search, the row that adds a key, then a section for each plugin whose functions the keys run, the core's first;
--- ui keeps which sections are closed, and a search shows them all open (DESIGN 5)
+-- the list's elements: the search and what a change is for, the row that adds a key, then a section for each plugin whose functions the keys
+-- run, the core's first; ui keeps which sections are closed, and a search shows them all open (DESIGN 5)
 function Keys:view(surface)
   local sections, rows = {}, {}
-  self.shown, self.scale = {}, surface.scale
+  self.shown, self.scale = { "scope" }, surface.scale
 
   for i, binding in ipairs(self.bindings) do
     rows[#rows + 1] = self:bindingRow(binding)
@@ -373,12 +406,23 @@ function Keys:view(surface)
   end
 
   return ui.column({ style = STYLES.view }, {
-    ui.search(self.query, {
-      placeholder = "Search keys",
-      onChange = function(query)
-        self.query = query
-        self:refresh()
-      end,
+    ui.row({ gap = 6, align = "center", wrap = true }, {
+      ui.search(self.query, {
+        grow = 1,
+        placeholder = "Search keys",
+        onChange = function(query)
+          self.query = query
+          self:refresh()
+        end,
+      }),
+      ui.selector(self.forTool and 2 or 1, SCOPES, {
+        id = "scope",
+        tooltips = SCOPE_TOOLTIPS,
+        onChange = function(scope)
+          self.forTool = scope == 2
+          self.panel:redraw()
+        end,
+      }),
     }),
     self:addRow(),
     ui.scroll({ id = "bindings", gap = 8, grow = 1 }, sections),
@@ -387,6 +431,7 @@ end
 
 function Keys.create(panel, saved, version)
   local list = setmetatable({ panel = panel, bindings = {}, all = {}, functions = {}, titles = {}, query = "" }, Keys)
+  list.forTool = version == STATE_VERSION and saved and saved.forTool or nil
   lists[panel] = list
   list:refresh()
   return list
@@ -394,6 +439,11 @@ end
 
 function Keys:destroy()
   lists[self.panel] = nil
+end
+
+-- what the panel reads back when it opens again
+function Keys:saveState()
+  return { forTool = self.forTool or nil }
 end
 
 function Keys:event(event)
@@ -426,6 +476,7 @@ ecs.panel.registerType(ui.panelType({
   stateVersion = STATE_VERSION,
   create = Keys.create,
   destroy = Keys.destroy,
+  saveState = Keys.saveState,
   view = Keys.view,
   event = Keys.event,
   testState = Keys.testState,
