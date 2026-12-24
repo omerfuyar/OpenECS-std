@@ -22,13 +22,18 @@ local function keyScope(scope)
   return scope ~= TOOL and scope or nil
 end
 
+-- the core prefix as the user's keyboard labels it
+local function prefixLabel()
+  return ecs.key.label(tostring(ecs.setting.get("ecs.prefix")))
+end
+
 -- a section's title: the whole tool, the keys after the core prefix, all of a plugin's panels, or a panel type's title;
 -- a plugin's name has no dot, and a panel type's has one
 local function scopeTitle(scope, titles)
   if scope == TOOL then
     return "Everywhere"
   elseif scope == PREFIX then
-    return ("After the prefix, %s"):format(tostring(ecs.setting.get("ecs.prefix")))
+    return ("After the prefix, %s"):format(prefixLabel())
   elseif not scope:find(".", 1, true) then
     return ("Every panel of %s"):format(scope)
   end
@@ -41,7 +46,7 @@ local function scopeWhere(scope, titles)
   if scope == TOOL then
     return "everywhere"
   elseif scope == PREFIX then
-    return ("after the prefix, %s"):format(tostring(ecs.setting.get("ecs.prefix")))
+    return ("after the prefix, %s"):format(prefixLabel())
   elseif not scope:find(".", 1, true) then
     return ("in every panel of %s"):format(scope)
   end
@@ -95,6 +100,7 @@ function Keys:readBindings()
     if binding.active or binding.clash then
       local entry = {
         key = binding.key,
+        label = ecs.key.label(binding.key),
         ["function"] = binding["function"],
         scope = binding.scope or TOOL,
         layer = binding.layer,
@@ -119,16 +125,16 @@ function Keys:readBindings()
       return byScope(a.scope, b.scope)
     end
 
-    return a.key < b.key
+    return a.label < b.label
   end)
 
   self.functions, self.titles, self.all = functions, titles, bindings
 end
 
--- the text a search matches: the key, the function's name and description, and the scope
+-- the text a search matches: the key, as the keyboard labels it and as the binding has it, the function's name and description, and the scope
 function Keys:searchText(binding)
   local about = binding.about
-  return table.concat({ binding.key, tostring(binding["function"]), about and about.description or "", scopeWhere(binding.scope, self.titles), ownerTitle(binding.owner) }, "\n")
+  return table.concat({ binding.label, binding.key, tostring(binding["function"]), about and about.description or "", scopeWhere(binding.scope, self.titles), ownerTitle(binding.owner) }, "\n")
 end
 
 function Keys:refresh()
@@ -153,11 +159,11 @@ local function setKey(scope, key, value)
   end
 end
 
--- the function that runs a key of a scope now, or false or nil
-local function boundTo(scope, key)
+-- the binding that runs in a scope now for a key that the user's keyboard labels so, or nil: bindings may name one key in several ways
+local function boundTo(scope, label)
   for _, binding in ipairs(ecs.key.list()) do
-    if binding.active and (binding.scope or TOOL) == scope and binding.key == key then
-      return binding["function"]
+    if binding.active and (binding.scope or TOOL) == scope and ecs.key.label(binding.key) == label then
+      return binding
     end
   end
 end
@@ -168,14 +174,16 @@ local function unbind(binding)
     setKey(binding.scope, binding.key, nil)
   end
 
-  if boundTo(binding.scope, binding.key) == binding["function"] then
-    setKey(binding.scope, binding.key, false)
+  local below = boundTo(binding.scope, binding.label)
+
+  if below and below["function"] == binding["function"] then
+    setKey(binding.scope, below.key, false)
   end
 end
 
 -- gives a binding's function another key in its scope
 function Keys:rebind(binding, key)
-  if key ~= binding.key then
+  if key ~= binding.label then
     setKey(binding.scope, key, binding["function"])
     unbind(binding)
   end
@@ -253,7 +261,7 @@ function Keys:bindingRow(binding)
         onChange = function(key)
           self:rebind(binding, key)
         end,
-      }) or ui.text(binding.key, { grow = 1, color = "textDim" }),
+      }) or ui.text(binding.label, { grow = 1, color = "textDim" }),
       buttons[1] or false,
       buttons[2] or false,
     }),
@@ -395,15 +403,20 @@ function Keys:event(event)
   end
 end
 
--- what a test reads of the panel, which no session keeps (OpenECS DESIGN 4.1): the rectangles of the rows' keys and buttons in the last
--- show, by id, in the panel's surface pixels
+-- what a test reads of the panel, which no session keeps (OpenECS DESIGN 4.1): the keys of the rows, as they show, and the rectangles of the
+-- rows' keys and buttons in the last show, by id, in the panel's surface pixels
 function Keys:testState()
-  local rects, scale = {}, self.scale or 1
+  local rects, keys, scale = {}, {}, self.scale or 1
+
+  for i, binding in ipairs(self.bindings) do
+    keys[i] = ecs.key.label(binding.key)
+  end
+
   for _, id in ipairs(self.shown or {}) do
     local rect = ui.rect(self.panel, id)
     rects[id] = rect and { x = rect.x * scale, y = rect.y * scale, width = rect.width * scale, height = rect.height * scale }
   end
-  return { rects = rects }
+  return { rects = rects, keys = keys }
 end
 
 ecs.panel.registerType(ui.panelType({
@@ -685,7 +698,7 @@ local function showPrefixKeys(value)
   elseif panel and value.key then
     -- why is a sentence, as a menu's tooltip shows it; here it goes on after the key
     local why = value.why:gsub("^%u", string.lower):gsub("%.$", "")
-    openPrefixPopup(panel, { { text = ("%s, %s: %s"):format(tostring(ecs.setting.get("ecs.prefix")), value.key, why), color = "error" } })
+    openPrefixPopup(panel, { { text = ("%s, %s: %s"):format(prefixLabel(), value.key, why), color = "error" } })
 
     noticeTimer = ecs.timer.start(NOTICE_SECONDS, false, function()
       noticeTimer = nil

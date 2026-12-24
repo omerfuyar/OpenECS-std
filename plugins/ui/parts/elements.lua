@@ -1088,7 +1088,8 @@ end
 
 function elements.key(combination, props)
   local node = element("key", props)
-  node.text = tostring(combination or "")
+  -- as the user's keyboard labels it, which is what a key press gives too
+  node.text = ecs.key.label(tostring(combination or ""))
   ecs.check(node.id, "A key element needs an id.")
   return node
 end
