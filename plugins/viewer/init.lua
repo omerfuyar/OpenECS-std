@@ -14,6 +14,8 @@ local STYLES = ui.styles()
 local STATE_VERSION = 1
 -- A text of more lines shows its start only.
 local LINES = 2000
+-- the height that a header is taken to have before it was shown
+local HEADER_HEIGHT = 26
 
 local panels = {} ---@type table<ecs.Panel, table>
 -- the views by name, each with the plugin that registered it and its functions (DESIGN 30)
@@ -105,6 +107,9 @@ local function sizeText(bytes)
 end
 
 function Viewer:show(surface)
+  -- a view fits what it shows below the header by the header's height at the last show, a line's before the first (fit)
+  local header = ui.rect(self.panel, "header")
+  self.headerHeight = header and header.height or HEADER_HEIGHT
   if not self.path then
     return ui.column({ padding = 8, gap = 6 }, { ui.text("No file open.", { style = STYLES.note }) })
   end
@@ -120,13 +125,22 @@ function Viewer:show(surface)
   end
   -- a file that is not there has no size; the caption comes after the view, which may have changed what it shows, as a click does
   local size = self.size
-  local header = size and ("%s, %s"):format(self.path, sizeText(size)) or self.path
+  local text = size and ("%s, %s"):format(self.path, sizeText(size)) or self.path
   local caption = view and view.caption and view.caption(self.data, surface)
   if caption and caption ~= "" then
-    header = header .. ", " .. caption
+    text = text .. ", " .. caption
   end
   return ui.column({ padding = 8, gap = 6 }, {
-    ui.text(header, { id = "header", style = STYLES.note, wrap = true, tooltip = size and size >= 1024 and ("%d bytes"):format(size) or nil }), shown })
+    ui.text(text, { id = "header", style = STYLES.note, wrap = true, tooltip = size and size >= 1024 and ("%d bytes"):format(size) or nil }), shown })
+end
+
+-- a header taller than the view took it to be, as a long path's that wraps, shows again, so the view fits below it; a shorter one does not, as
+-- a caption that changes with the size could make it wrap and not wrap in turn
+function Viewer:afterShow()
+  local header = ui.rect(self.panel, "header")
+  if header and header.height > self.headerHeight then
+    self.panel:redraw()
+  end
 end
 
 function Viewer.create(panel, saved, version)
@@ -184,33 +198,75 @@ ecs.event.subscribe("ecs.pluginsChanged", function()
 end)
 
 -- The standard views (DESIGN 30). An image fills the panel below its header: a big one whole, and a small one by a whole number of times,
--- at most 16. The header's height is the last show's, as a long path wraps, a line's before the first.
+-- at most 16. The header's height is the last show's, as a long path wraps (Viewer:show).
 local function fit(data, surface, panel)
   local w, h = data.width, data.height
-  local header = panel and ui.rect(panel, "header")
+  local state = panels[panel]
   local roomW = surface.width / surface.scale - 16
-  local roomH = surface.height / surface.scale - 16 - 6 - (header and header.height or 26)
+  local roomH = surface.height / surface.scale - 16 - 6 - (state and state.headerHeight or HEADER_HEIGHT)
   if w > 0 and h > 0 and roomW > 0 and roomH > 0 then
     local scale = math.min(roomW / w, roomH / h)
     return scale >= 1 and math.min(16, math.floor(scale)) or scale
   end
 end
 
+-- An image's picture is read in the background, as large as it shows, so a photo does not hold the tool up, and is as clear as its size allows;
+-- the last one shows, stretched, until then. A file of few pixels is read at once too, so its picture comes with its header.
+local FEW_PIXELS = 512 * 512
+
 registerView("viewer", "image", function(path)
-  -- Only the image's size is needed here: ui reads the file itself.
-  local loaded = image.load(path, 1)
-  local data = { path = path, width = 0, height = 0 }
-  if loaded then
-    data.width, data.height = loaded:size()
-    loaded:free()
+  local width, height, why = image.size(path)
+  if why then
+    return nil, why
+  end
+  local data = { path = path, width = width, height = height, longest = math.max(width, height), svg = path:lower():find("%.svg$") ~= nil }
+  if width * height <= FEW_PIXELS then
+    data.picture, why = image.load(path, 1)
+    if not data.picture then
+      return nil, why
+    end
+    data.side = data.longest
   end
   return data
 end, function(data, panel, surface)
-  local scale = fit(data, surface, panel)
   -- the caption, which the header shows after the view is made, says the scale that the view took
+  local scale = fit(data, surface, panel)
   data.shown = scale
-  return ui.image(data.path, scale and { width = data.width * scale, height = data.height * scale } or {})
-end, nil, function(data, surface)
+  if data.error then
+    return ui.text(data.error, { color = "error", wrap = true })
+  end
+  -- the longest side of what shows, in whole pixels, so the picture's fall on them; ui stretches a small file's, and an SVG file is drawn so large
+  local across = math.max(1, math.floor(data.longest * (scale or 1) * surface.scale + 0.001))
+  local side = data.svg and across or math.min(across, data.longest)
+  if data.side ~= side and not data.reading then
+    data.side = side
+    data.reading = image.loadThumbnail(data.path, side, function(picture, why)
+      data.reading = nil
+      if picture then
+        -- a photo takes much memory, which Lua's collector knows nothing of, so it does not wait for it
+        if data.picture then
+          data.picture:free()
+        end
+        data.picture = picture
+      else
+        data.error = why
+      end
+      panel:redraw()
+    end)
+  end
+  if not data.picture then
+    return ui.column({}, {})
+  end
+  local length = across / surface.scale
+  return ui.image(data.picture, data.width >= data.height and { width = length } or { height = length })
+end, function(data)
+  if data.reading then
+    data.reading:stop()
+  end
+  if data.picture then
+    data.picture:free()
+  end
+end, function(data, surface)
   local scale = data.shown or fit(data, surface)
   return scale and ("%d × %d, shown at %d%%"):format(data.width, data.height, math.floor(scale * 100 + 0.5)) or ""
 end)
@@ -263,6 +319,7 @@ ecs.panel.registerType(ui.panelType({
   stateVersion = STATE_VERSION,
   create = Viewer.create,
   view = Viewer.show,
+  afterShow = Viewer.afterShow,
   saveState = Viewer.saveState,
   destroy = Viewer.destroy,
 }))

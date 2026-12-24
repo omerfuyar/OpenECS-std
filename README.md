@@ -6,7 +6,7 @@ The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS):
 - **mixer:** plays sounds, many at once.
 - **textgrid:** grids of characters for terminals, consoles, logs and editors, in colours, bold and underlined, with wide characters in two cells, drawn with draw at any size.
 - **ui:** user-interface elements with layout, such as buttons, toggles, sliders, number fields, selectors, tabs, dropdowns and lists, with tooltips, which call back on clicks and edits, drawn on the GPU, or into pixels where there is none or the setting `ui.gpu` is off; plugins in C describe them with macros in the manner of Clay's CLAY.
-- **image:** reads PNG, JPG, GIF, SVG and other image files, and the frames of animated GIF files, into images that draw draws, and writes PNG, JPG, BMP and TGA files.
+- **image:** reads PNG, JPG, GIF, SVG and other image files, and the frames of animated GIF files, into images that draw draws, reads small ones of them in the background, and writes PNG, JPG, BMP and TGA files.
 - **audio:** reads WAV, MP3, FLAC and Ogg Vorbis files into sounds that mixer plays, whole or as streams while they play.
 - **gltf:** reads glTF 2.0 models, and gives their parts and vertex data.
 - **net:** TCP connections and servers, TLS connections and servers, and UDP sockets, that never block the program.

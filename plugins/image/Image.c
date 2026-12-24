@@ -1,6 +1,7 @@
 // The image standard plugin: reads image files into images of the draw plugin, which draws them, and writes those images to files (DESIGN 6).
 // stb_image reads PNG, JPG, GIF, BMP, TGA, PSD, HDR and PNM files, and the frames of animated GIF files; nanosvg reads SVG files, which are drawn sharp at the scale they are read at.
-// stb_image_write writes PNG, JPG, BMP and TGA files.
+// stb_image_resize2 makes a picture smaller, and stb_image_write writes PNG, JPG, BMP and TGA files.
+// A thumbnail, a small picture of a file, is read in the background, so a panel of many files does not wait for them.
 
 #include "OpenECS.h"
 
@@ -11,6 +12,11 @@
 #define STBI_FREE SDL_free
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
+
+#define STBIR_MALLOC(size, data) ((void)(data), SDL_malloc(size))
+#define STBIR_FREE(pointer, data) ((void)(data), SDL_free(pointer))
+#define STB_IMAGE_RESIZE_IMPLEMENTATION
+#include "stb_image_resize2.h"
 
 #define STBIW_MALLOC SDL_malloc
 #define STBIW_REALLOC SDL_realloc
@@ -31,6 +37,23 @@
 /// @brief The quality of the JPG files written, from 1 to 100.
 #define IMAGE_JPG_QUALITY 90
 
+/// @brief The most bytes of the reason why a thumbnail cannot be read, with the zero at its end.
+#define IMAGE_REASON_SIZE 256
+
+/// @brief The function that gets a thumbnail: void(handle<draw.image>? image, string error, handle<image.thumbnail> thumbnail). It is a kept callback (OpenECS DESIGN 10.4).
+typedef void (*ImageDoneFunction)(void *image, const char *error, void *thumbnail);
+
+/// @brief A small picture of a file that is being read. Its handle is image.thumbnail, until its function gets the picture or it is stopped.
+/// The worker thread that reads it has it alone meanwhile, but for its function, which only the main thread reads.
+typedef struct ImageThumbnail
+{
+    char *path;           // the file's whole path
+    i32 side;             // the longest side that the picture may have, in pixels
+    SDL_Surface *surface; // the picture, ARGB, once it is read; nullptr if the file cannot be read
+    char reason[IMAGE_REASON_SIZE];
+    ImageDoneFunction Done; // or nullptr once the thumbnail is stopped, or its function runs
+} ImageThumbnail;
+
 /// @brief draw.newImage, which makes an image of the draw plugin from pixels.
 typedef void *(*ImageNewFunction)(i32 width, i32 height, SHUSlice pixels, const char **retError);
 
@@ -43,7 +66,6 @@ typedef SHUSlice (*ImagePixelsFunction)(void *image);
 static struct
 {
     ECSPlugin plugin;
-    NSVGrasterizer *rasterizer;
     ImageNewFunction NewImage;
     ImageSizeFunction ImageSize;
     ImagePixelsFunction ImagePixels;
@@ -70,14 +92,18 @@ static SDL_Surface *ImageDrawSvg(NSVGimage *svg, f32 scale)
     SDL_Surface *rgba = width > 0 && height > 0 ? SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32) : nullptr;
     SDL_Surface *argb = nullptr;
 
-    if (rgba != nullptr)
+    // a rasterizer is for one thread at a time, so each drawing has its own
+    NSVGrasterizer *rasterizer = rgba == nullptr ? nullptr : nsvgCreateRasterizer();
+
+    if (rasterizer != nullptr)
     {
         SDL_memset(rgba->pixels, 0, (usz)rgba->pitch * (usz)height);
-        nsvgRasterize(IMAGE.rasterizer, svg, 0.0f, 0.0f, scale, rgba->pixels, width, height, rgba->pitch);
+        nsvgRasterize(rasterizer, svg, 0.0f, 0.0f, scale, rgba->pixels, width, height, rgba->pitch);
+        nsvgDeleteRasterizer(rasterizer);
         argb = SDL_ConvertSurface(rgba, SDL_PIXELFORMAT_ARGB8888);
-        SDL_DestroySurface(rgba);
     }
 
+    SDL_DestroySurface(rgba);
     nsvgDelete(svg);
     return argb;
 }
@@ -86,23 +112,34 @@ static SDL_Surface *ImageDrawSvg(NSVGimage *svg, f32 scale)
 /// @return The pixels, ARGB, to free with SDL_DestroySurface, or nullptr if out of memory.
 static SDL_Surface *ImageFromRgbaPixels(void *pixels, i32 width, i32 height, f32 scale)
 {
-    SDL_Surface *rgba = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_RGBA32, pixels, width * 4);
-    SDL_Surface *argb = rgba == nullptr ? nullptr : SDL_ConvertSurface(rgba, SDL_PIXELFORMAT_ARGB8888);
+    i32 scaledWidth = SDL_max(1, (i32)SDL_roundf((f32)width * scale));
+    i32 scaledHeight = SDL_max(1, (i32)SDL_roundf((f32)height * scale));
+
+    // a pixel of a smaller picture is made of all those it covers, weighted by their alpha: SDL's scaling takes the nearest four, which
+    // turns the fine detail of a large picture into noise
+    SDL_Surface *rgba = scale < 1.0f ? SDL_CreateSurface(scaledWidth, scaledHeight, SDL_PIXELFORMAT_RGBA32) : SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_RGBA32, pixels, width * 4);
+    bool made = rgba != nullptr && (scale >= 1.0f || stbir_resize_uint8_srgb(pixels, width, height, 0, rgba->pixels, scaledWidth, scaledHeight, rgba->pitch, STBIR_RGBA) != nullptr);
+    SDL_Surface *argb = made ? SDL_ConvertSurface(rgba, SDL_PIXELFORMAT_ARGB8888) : nullptr;
     SDL_DestroySurface(rgba);
 
-    if (argb == nullptr || scale == 1.0f)
+    if (argb == nullptr || scale <= 1.0f)
     {
         return argb;
     }
 
-    SDL_Surface *scaled = SDL_ScaleSurface(argb, SDL_max(1, (int)SDL_roundf((f32)width * scale)), SDL_max(1, (int)SDL_roundf((f32)height * scale)), SDL_SCALEMODE_LINEAR);
+    SDL_Surface *scaled = SDL_ScaleSurface(argb, scaledWidth, scaledHeight, SDL_SCALEMODE_LINEAR);
     SDL_DestroySurface(argb);
     return scaled;
 }
 
-/// @brief Reads the bytes of an image file at a scale of its own size; bytes that start with < after any spaces are an SVG file, which is text.
-/// @return The pixels, ARGB, to free with SDL_DestroySurface, or nullptr if the bytes are not an image.
-static SDL_Surface *ImageReadBytes(SHUSlice bytes, f32 scale)
+/// @brief The scale at which an image's longest side is a side, in pixels.
+static f32 ImageScaleTo(i32 side, f32 width, f32 height)
+{
+    return (f32)side / SDL_max(SDL_max(width, height), 1.0f);
+}
+
+/// @brief Tells whether the bytes of an image file are an SVG file's, which is text: they start with < after any spaces.
+static bool ImageIsSvg(SHUSlice bytes)
 {
     const u8 *data = bytes.data;
     usz first = 0;
@@ -112,27 +149,45 @@ static SDL_Surface *ImageReadBytes(SHUSlice bytes, f32 scale)
         first++;
     }
 
-    if (first < bytes.size && data[first] == '<')
+    return first < bytes.size && data[first] == '<';
+}
+
+/// @brief Parses an SVG file.
+/// @return The image, to free with nsvgDelete, or nullptr if out of memory. A text that is not SVG gives an image without a size.
+static NSVGimage *ImageParseSvg(SHUSlice bytes)
+{
+    // nanosvg changes the text it parses, so it gets a copy that ends with a zero
+    char *text = SDL_malloc(bytes.size + 1);
+
+    if (text == nullptr)
     {
-        // nanosvg changes the text it parses, so it gets a copy that ends with a zero
-        char *text = SDL_malloc(bytes.size + 1);
+        return nullptr;
+    }
 
-        if (text == nullptr)
-        {
-            return nullptr;
-        }
+    SDL_memcpy(text, bytes.data, bytes.size);
+    text[bytes.size] = '\0';
+    NSVGimage *svg = nsvgParse(text, "px", IMAGE_SVG_DPI);
+    SDL_free(text);
+    return svg;
+}
 
-        SDL_memcpy(text, bytes.data, bytes.size);
-        text[bytes.size] = '\0';
-        SDL_Surface *surface = ImageDrawSvg(nsvgParse(text, "px", IMAGE_SVG_DPI), scale);
-        SDL_free(text);
-        return surface;
+/// @brief Reads the bytes of an image file. Any thread may read.
+/// @param scale The scale of the image's own size, when side is 0.
+/// @param side The longest side of the picture, in pixels, in place of a scale: an SVG image is drawn so large, and another that is smaller keeps its size; or 0.
+/// @return The pixels, ARGB, to free with SDL_DestroySurface, or nullptr if the bytes are not an image.
+static SDL_Surface *ImageReadBytes(SHUSlice bytes, f32 scale, i32 side)
+{
+    if (ImageIsSvg(bytes))
+    {
+        NSVGimage *svg = ImageParseSvg(bytes);
+        return ImageDrawSvg(svg, svg == nullptr || side == 0 ? scale : ImageScaleTo(side, svg->width, svg->height));
     }
 
     int width = 0;
     int height = 0;
     int channels = 0;
     stbi_uc *pixels = stbi_load_from_memory(bytes.data, (int)bytes.size, &width, &height, &channels, 4);
+    scale = side == 0 ? scale : SDL_min(1.0f, ImageScaleTo(side, (f32)width, (f32)height));
     SDL_Surface *surface = pixels == nullptr ? nullptr : ImageFromRgbaPixels(pixels, width, height, scale);
     stbi_image_free(pixels);
     return surface;
@@ -164,9 +219,14 @@ static void *ImageMake(SDL_Surface *surface, const char **retError)
     return image;
 }
 
-/// @brief Tells why an image cannot be read: stb_image's reason, or that it is not an image.
-static const char *ImageFailure(void)
+/// @brief Tells why an image that this thread just read cannot be: stb_image's reason, or for an SVG file, of which nanosvg gives none, that it is not one.
+static const char *ImageFailure(bool svg)
 {
+    if (svg)
+    {
+        return "not an SVG image";
+    }
+
     return stbi_failure_reason() != nullptr ? stbi_failure_reason() : "not an image";
 }
 
@@ -206,16 +266,47 @@ static void *ImageLoad(const char *path, f32 scale, const char **retError)
         return nullptr;
     }
 
-    SDL_Surface *surface = ImageReadBytes(file, scale);
-    SDL_free(file.data);
+    SDL_Surface *surface = ImageReadBytes(file, scale, 0);
 
     if (surface == nullptr)
     {
-        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure());
-        return nullptr;
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure(ImageIsSvg(file)));
     }
 
-    return ImageMake(surface, retError);
+    SDL_free(file.data);
+    return surface == nullptr ? nullptr : ImageMake(surface, retError);
+}
+
+static void ImageFileSize(const char *path, i32 *retWidth, i32 *retHeight, const char **retError)
+{
+    *retError = nullptr;
+    int width = 0;
+    int height = 0;
+    SHUSlice file = ImageReadFile(path, retError);
+
+    if (file.data != nullptr && ImageIsSvg(file))
+    {
+        NSVGimage *svg = ImageParseSvg(file);
+        width = svg == nullptr ? 0 : (int)SDL_ceilf(svg->width);
+        height = svg == nullptr ? 0 : (int)SDL_ceilf(svg->height);
+        nsvgDelete(svg);
+    }
+    else if (file.data != nullptr)
+    {
+        int channels = 0;
+        (void)stbi_info_from_memory(file.data, (int)file.size, &width, &height, &channels);
+    }
+
+    bool known = width > 0 && height > 0;
+    *retWidth = known ? width : 0;
+    *retHeight = known ? height : 0;
+
+    if (file.data != nullptr && !known)
+    {
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure(ImageIsSvg(file)));
+    }
+
+    SDL_free(file.data);
 }
 
 static void *ImageDecode(SHUSlice bytes, f32 scale, const char **retError)
@@ -227,15 +318,118 @@ static void *ImageDecode(SHUSlice bytes, f32 scale, const char **retError)
         return nullptr;
     }
 
-    SDL_Surface *surface = ImageReadBytes(bytes, scale);
+    SDL_Surface *surface = ImageReadBytes(bytes, scale, 0);
 
     if (surface == nullptr)
     {
-        ECS_Fail(IMAGE.plugin, retError, "Cannot read an image from bytes: %s", ImageFailure());
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read an image from bytes: %s", ImageFailure(ImageIsSvg(bytes)));
         return nullptr;
     }
 
     return ImageMake(surface, retError);
+}
+
+/// @brief Reads a thumbnail's file into its picture, on a worker thread.
+static void ImageReadThumbnail(void *data)
+{
+    ImageThumbnail *thumbnail = data;
+    usz size = 0;
+    void *file = SDL_LoadFile(thumbnail->path, &size);
+
+    if (file == nullptr || size > (usz)SDL_MAX_SINT32)
+    {
+        SDL_strlcpy(thumbnail->reason, file == nullptr ? SDL_GetError() : "the file is too large", sizeof(thumbnail->reason));
+        SDL_free(file);
+        return;
+    }
+
+    thumbnail->surface = ImageReadBytes(cs(file, size), 1.0f, thumbnail->side);
+
+    if (thumbnail->surface == nullptr)
+    {
+        SDL_strlcpy(thumbnail->reason, ImageFailure(ImageIsSvg(cs(file, size))), sizeof(thumbnail->reason));
+    }
+
+    SDL_free(file);
+}
+
+/// @brief Gives a thumbnail that was read to its function, on the main thread, and frees it.
+/// @param dropped Whether it was not read, because the plugin stops.
+static void ImageGiveThumbnail(void *data, bool dropped)
+{
+    ImageThumbnail *thumbnail = data;
+    ImageDoneFunction Done = thumbnail->Done;
+    thumbnail->Done = nullptr;
+
+    if (Done != nullptr && !dropped)
+    {
+        const char *error = nullptr;
+        void *image = nullptr;
+
+        if (thumbnail->surface == nullptr)
+        {
+            ECS_Fail(IMAGE.plugin, &error, "Cannot read the image '%s': %s", thumbnail->path, thumbnail->reason);
+        }
+        else
+        {
+            image = ImageMake(thumbnail->surface, &error);
+            thumbnail->surface = nullptr;
+        }
+
+        Done(image, error, thumbnail);
+    }
+
+    ECSService_ReleaseCallback((ECSFunction)Done);
+    ECSHandle_Forget(thumbnail);
+    SDL_DestroySurface(thumbnail->surface);
+    ECSPath_Free(thumbnail->path);
+    SDL_free(thumbnail);
+}
+
+static void *ImageLoadThumbnail(const char *path, i32 side, ImageDoneFunction Done, const char **retError)
+{
+    *retError = nullptr;
+    ImageThumbnail *thumbnail = nullptr;
+
+    if (ECS_Check(IMAGE.plugin, side > 0, "A thumbnail's longest side is above 0, not %d.", side) && ECS_Check(IMAGE.plugin, Done != nullptr, "A thumbnail needs a function that gets it."))
+    {
+        thumbnail = SDL_calloc(1, sizeof(ImageThumbnail));
+
+        if (thumbnail == nullptr || ECSPath_GetFull(&thumbnail->path, path))
+        {
+            ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': out of memory", path);
+            SDL_free(thumbnail);
+            thumbnail = nullptr;
+        }
+    }
+
+    if (thumbnail == nullptr)
+    {
+        ECSService_ReleaseCallback((ECSFunction)Done);
+        return nullptr;
+    }
+
+    thumbnail->side = side;
+    thumbnail->Done = Done;
+
+    if (ECS_RunInBackground(IMAGE.plugin, ImageReadThumbnail, ImageGiveThumbnail, thumbnail))
+    {
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': no thread takes the work", path);
+        ImageGiveThumbnail(thumbnail, true);
+        return nullptr;
+    }
+
+    return thumbnail;
+}
+
+static void ImageStopThumbnail(void *thumbnailHandle)
+{
+    ImageThumbnail *thumbnail = thumbnailHandle;
+
+    // the worker thread may read it now, so it is freed when its work is done
+    ECSService_ReleaseCallback((ECSFunction)thumbnail->Done);
+    thumbnail->Done = nullptr;
+    ECSHandle_Forget(thumbnail);
 }
 
 /// @brief Adds a frame to a list of frames: a table of its image and the seconds it shows for.
@@ -349,7 +543,7 @@ static void ImageLoadFrames(const char *path, f32 scale, ECSValue *retFrames, co
 
     if (pixels == nullptr)
     {
-        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure());
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure(false));
         return;
     }
 
@@ -444,14 +638,6 @@ static bool ImageSave(void *image, const char *path, const char **retError)
     return written;
 }
 
-/// @brief Frees what the plugin holds; the Destroy function of the plugin.
-static void ImageFree(void *data)
-{
-    (void)data;
-    nsvgDeleteRasterizer(IMAGE.rasterizer);
-    SDL_zero(IMAGE);
-}
-
 /// @brief Registers a kind of file that the plugin reads with fs, so tools such as a files panel and a viewer know its files (OpenECS-std DESIGN 10).
 /// @param fields The kind's texts, each its field's name and its text, such as {"name", "image"}.
 /// @param extensions The endings of its files, in lower case and without the dot.
@@ -503,16 +689,9 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&IMAGE.NewImage, "draw.newImage", "handle<draw.image>(int width, int height, buffer pixels, out string error)"));
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&IMAGE.ImageSize, "draw.imageSize", "void(handle<draw.image> image, out int width, out int height)"));
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&IMAGE.ImagePixels, "draw.imagePixels", "buffer(handle<draw.image> image)"));
-    IMAGE.rasterizer = nsvgCreateRasterizer();
 
-    if (IMAGE.rasterizer == nullptr)
-    {
-        return SHUResult_ErrAllocation;
-    }
-
-    // a plugin whose Init fails is not destroyed, so it cleans up here
-    const ECSPluginDesc desc = {.Destroy = ImageFree};
-    SHU_ReturnResult(ECSPlugin_Register(plugin, &desc), ImageFree(nullptr););
+    // a thumbnail whose handle is dropped is read all the same, and its function gets it, so there is nothing to destroy
+    SHU_ReturnResult(ECSHandle_RegisterType(plugin, "thumbnail", nullptr));
 
     SHU_ReturnResult(ECSService_RegisterFunction(plugin, "load", (ECSFunction)ImageLoad, "handle<draw.image>(string path, float scale, out string error)",
                                                  "Read an image file into an image of draw, at a scale of its own size; an SVG file is drawn sharp at that scale\n"
@@ -520,6 +699,27 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
                                                  "@param scale The scale of the file's own size, above 0; 1 keeps its size, and an SVG file's size is its own at 96 dots per inch\n"
                                                  "@param error Why the file cannot be read; nothing if it was\n"
                                                  "@return A new image; nothing if the file cannot be read"));
+
+    SHU_ReturnResult(ECSService_RegisterFunction(plugin, "size", (ECSFunction)ImageFileSize, "void(string path, out int width, out int height, out string error)",
+                                                 "Read the size of an image file alone, which is quicker than its pixels\n"
+                                                 "@param path The file's path, as load takes it\n"
+                                                 "@param width The image's own width in pixels, an SVG file's at 96 dots per inch, as load reads it at a scale of 1; 0 if the file cannot be read\n"
+                                                 "@param height The image's own height in pixels\n"
+                                                 "@param error Why the file cannot be read; nothing if it was"));
+
+    SHU_ReturnResult(ECSService_RegisterFunction(plugin, "loadThumbnail", (ECSFunction)ImageLoadThumbnail,
+                                                 "handle<image.thumbnail>(string path, int side, keep fn<void(handle<draw.image>? image, string error, handle<image.thumbnail> thumbnail)> done, out string error)",
+                                                 "Read an image file in the background into a small image of draw, such as a tile of a panel of files, which done gets\n"
+                                                 "@param path The file's path, as load takes it\n"
+                                                 "@param side The longest side that the image may have, in pixels, more than 0: a larger file is made smaller, a smaller one keeps its size, and an SVG file is drawn so large\n"
+                                                 "@param done Called once, on the main thread, when the file is read or cannot be: its image is the new image, or nothing, its error why the file cannot be read, or nothing, and its thumbnail the one that loadThumbnail gave, by which a C plugin tells those that it waits for apart\n"
+                                                 "@param error Why the file is not being read, such as memory that runs out; nothing if it is\n"
+                                                 "@return The thumbnail that is being read, until done is called; nothing if none is"));
+
+    SHU_ReturnResult(ECSService_RegisterFunction(plugin, "stopThumbnail", (ECSFunction)ImageStopThumbnail, "void(handle<image.thumbnail> thumbnail)",
+                                                 "Stop waiting for a thumbnail: its done is not called; a C plugin stops those that it waits for in its Destroy\n"
+                                                 "@param thumbnail The thumbnail, whose done was not called yet; its handle is not used again"));
+    SHU_ReturnResult(ECSHandle_AddMethod(plugin, "thumbnail", "stop", "stopThumbnail"));
 
     SHU_ReturnResult(ECSService_RegisterFunction(plugin, "decode", (ECSFunction)ImageDecode, "handle<draw.image>(buffer bytes, float scale, out string error)",
                                                  "Read an image from the bytes of its file, such as a PNG file's, into an image of draw, at a scale as load does\n"

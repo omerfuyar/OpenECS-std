@@ -7,6 +7,7 @@
 local ecs = require("ecs")
 local ui = require("ui")
 local fs = require("fs")
+local image = require("image")
 local process = require("process")
 local history = require("history")
 
@@ -945,17 +946,69 @@ local DIVIDER = 6 -- the divider's width
 local BODY_GAP = 2 -- the room between the tree, the divider and the grid
 local NARROWEST = 60 -- the narrowest that a drag of the divider leaves the tree, and the grid
 
--- a file's or a folder's icon in the grid, from its kind of fs's (DESIGN 10): a small picture of a file that a viewer shows as an image,
--- or its kind's icon in its colour, a file's dimmed and a folder's in the accent if the kind gives none; a folder of no kind is ui's
--- folder, and a file of no kind, or of a kind without an icon, a page with its ending on it
-local function icon(path, dir)
-  local kind = fs.kindOf(dir and path .. "/" or path)
-  if kind and kind.view == "image" and not dir then
-    return ui.image(folder .. path, { width = ICON, height = ICON }), "image"
+-- The grid's small pictures of image files, which image reads in the background, by a file's full path and their longest side in pixels.
+-- Each keeps its picture, false for a file that cannot be read, and what the file was then: once that changed, it is read again, and the
+-- old picture shows meanwhile. A show asks only for those of the tiles that it builds, and at most three are read at once, so a tile that
+-- scrolled away is not read before those in view, and other plugins' work in the background does not wait for them all. Past
+-- THUMBNAILS_KEPT, those that the last two shows did not use go.
+local THUMBNAILS_KEPT, THUMBNAILS_AT_ONCE = 500, 3
+local thumbnails = {} ---@type table<string, { picture?: ecs.Handle|false, size?: integer, modified?: number, listing?: integer, reading?: boolean, usedAt: integer }>
+local thumbnailCount, readingCount, showCount = 0, 0, 0
+
+local function readThumbnail(path, side, kept)
+  kept.reading = true
+  readingCount += 1
+  local started = image.loadThumbnail(path, side, function(picture)
+    readingCount -= 1
+    kept.picture, kept.reading = picture or false, nil
+    for panel in pairs(panels) do
+      panel:redraw()
+    end
+  end)
+  if not started then
+    readingCount -= 1
+    kept.picture, kept.reading = false, nil
   end
+end
+
+-- the small picture of an image file as it is known now, or nil while there is none; it is read when it is missing or the file changed
+local function thumbnailOf(path, side)
+  local key = path .. "@" .. side
+  local kept = thumbnails[key]
+  if not kept then
+    if thumbnailCount >= THUMBNAILS_KEPT then
+      for old, entry in pairs(thumbnails) do
+        if entry.usedAt < showCount - 1 and not entry.reading then
+          thumbnails[old], thumbnailCount = nil, thumbnailCount - 1
+        end
+      end
+    end
+    kept = {}
+    thumbnails[key], thumbnailCount = kept, thumbnailCount + 1
+  end
+  kept.usedAt = showCount
+  -- the file is looked at once after each change in the folder (listing)
+  if kept.listing ~= listing and not kept.reading then
+    local file = fs.info(path)
+    local same = kept.picture ~= nil and kept.size == file?.size and kept.modified == file?.modified
+    if same or readingCount < THUMBNAILS_AT_ONCE then
+      kept.listing, kept.size, kept.modified = listing, file?.size, file?.modified
+      if not same then
+        readThumbnail(path, side, kept)
+      end
+    end
+  end
+  return kept.picture or nil
+end
+
+-- a file's or a folder's icon in the grid, from its kind of fs's (DESIGN 10), its label and its colour: the kind's, a file's dimmed and a
+-- folder's in the accent if it gives none; a folder of no kind is ui's folder, and a file of no kind, or of a kind without an icon, a page
+-- with its ending on it. And whether it is a file that a viewer shows as an image, whose small picture shows in place of the icon
+local function iconOf(path, dir)
+  local kind = fs.kindOf(dir and path .. "/" or path)
   local name = kind?.icon or dir and "folder" or "file"
   local label = name == "file" and (path:match("%.(%w+)$") or ""):upper():sub(1, 4) or nil
-  return ui.icon(name, { width = ICON, height = ICON, label = label, color = kind?.color or dir and "accent" or "textDim" }), name
+  return name, label, kind?.color or dir and "accent" or "textDim", not dir and kind?.view == "image"
 end
 
 -- the tree of the folder's folders, the folder itself at its top; a double click on one, or Return, shows it in the grid
@@ -1017,7 +1070,10 @@ end
 -- the tile of a file or a folder: its icon over its name
 function Files:tile(id)
   local isDir = self.folders[id] == true
-  local picture, mark = icon(id, isDir), markOf(id)
+  local name, label, color, pictured = iconOf(id, isDir)
+  local thumbnail = pictured and thumbnailOf(folder .. id, math.ceil(ICON * self.scale))
+  local picture = thumbnail and ui.image(thumbnail, { width = ICON, height = ICON }) or ui.icon(name, { width = ICON, height = ICON, label = label, color = color })
+  local mark = markOf(id)
   -- a mark stands at the icon's top right, with as much room at its left, so the icon stays in the tile's middle (setMarks)
   if mark then
     picture = ui.row({ align = "start" }, {
@@ -1135,6 +1191,7 @@ end
 
 function Files:view(surface)
   self.scale = surface.scale
+  showCount += 1
   local children = {}
   if folder == "" then
     children[1] = ui.text("No folder open.", { style = STYLES.note })
@@ -1453,7 +1510,6 @@ function Files:beforeEvent(event)
   end
 end
 
--- what a restored panel takes back, and the pictures, marks, chosen files, navigation state and drop hover which a test reads
 -- what the panel reads back when it opens again
 function Files:saveState()
   return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, chosen = self:selectedList(), treeShown = self.treeShown,
@@ -1464,7 +1520,9 @@ end
 function Files:testState()
   local icons, marks = {}, {}
   for _, id in ipairs(self.tiles) do
-    icons[id], marks[id] = select(2, icon(id, self.folders[id] == true)), markOf(id)?.letter
+    local name, _, _, pictured = iconOf(id, self.folders[id] == true)
+    local thumbnail = pictured and thumbnails[folder .. id .. "@" .. math.ceil(ICON * (self.scale or 1))]
+    icons[id], marks[id] = thumbnail and thumbnail.picture and "image" or name, markOf(id)?.letter
   end
   return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, chosen = self:selectedList(),
     treeShown = self.treeShown, treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = icons, marks = marks, count = #self.tiles, built = #self.built,

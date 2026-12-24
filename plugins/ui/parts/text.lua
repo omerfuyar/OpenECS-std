@@ -467,9 +467,9 @@ end
 
 -- images read once for each path and scale, so that they are drawn sharp.
 -- When the cache is full, it drops the images that no show used since the show before the last, so a panel that shows many keeps them all.
--- A file that could not be read is tried again after a while, so an image that is saved later shows.
+-- Each show looks at an image's file once, and reads one that changed, or that came, again, so an image that another program saves shows.
+local fs = require("fs")
 local IMAGES_KEPT = 64
-local IMAGE_RETRY_SECONDS = 2
 local images = {}
 vars.imageCount = 0
 vars.showCount = 0 -- grows with each show, of any panel
@@ -478,7 +478,14 @@ local function loadImageCached(path, scale)
   local key = path .. "@" .. scale
   local found = images[key]
 
-  if found and not found.picture and os.time() - found.triedAt >= IMAGE_RETRY_SECONDS then
+  if found and found.usedAt == vars.showCount then
+    return found.picture
+  end
+
+  local file = fs.info(path)
+  local fileSize, modified = file?.size, file?.modified
+
+  if found and (found.fileSize ~= fileSize or found.modified ~= modified) then
     images[key], found, vars.imageCount = nil, nil, vars.imageCount - 1
   end
 
@@ -491,7 +498,7 @@ local function loadImageCached(path, scale)
       end
     end
 
-    found = { picture = image.load(path, scale), triedAt = os.time() }
+    found = { picture = image.load(path, scale), fileSize = fileSize, modified = modified }
     images[key] = found
     vars.imageCount += 1
   end

@@ -5,7 +5,7 @@
 ---@class fs.Info
 ---@field type "file"|"folder"|"other"
 ---@field size integer In bytes.
----@field modified integer When it last changed, in seconds since 1970.
+---@field modified number When it last changed, in seconds since 1970, with parts of a second.
 
 ---An entry of a folder: its name, and what it is.
 ---@class fs.Entry: fs.Info
