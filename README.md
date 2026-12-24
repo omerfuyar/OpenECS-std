@@ -26,12 +26,15 @@ The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS):
 - **syntax:** syntax highlighting of C, Lua, JSON and GLSL with tree-sitter, as ranges or as ui's spans.
 - **video:** MPEG-1 video files with their MP2 sound, drawn with draw and played with mixer.
 - **settings:** the settings window.
-- **launcher:** picks a preset or session when OpenECS starts without one.
+- **launcher:** lists your tools when OpenECS starts without a preset, the ones used last first, and the folders that OpenECS keeps.
 - **panels:** the panel list: every panel type of the tool, by plugin, to open one; and the spacer, `panels.spacer`, a plain panel that fills a place in the layout, such as a split's other side.
 - **plugins:** the plugin list: every plugin in the plugin folders, to enable or disable one while the tool runs.
+- **keys:** the key list: every key of the tool, by plugin, to change, remove or add one; and the keys that can follow the prefix, shown while the core waits for one.
+- **profiler:** where the main thread's time goes: each frame's parts, and each plugin's, panel's and Lua function's share.
 - **files:** a folder's files as a tree, to open, make, rename, move and delete them, with undo, which a tool tells how its files open, and which other plugins mark.
 - **viewer:** shows a file as what it is, through views: an image, a sound, a text, and the views that other plugins register.
 - **console:** a log that plugins add lines to, whose lines that name a file open it in a code editor.
+- **history:** undo and redo for any tool: plugins push a record for each change, and a panel lists them.
 - **git:** a folder's version control with the git program, as Unity Version Control shows it: its changes as a tree of folders to tick and commit, pulls and pushes, history, branches and conflicts, `.gitignore`, and the repository's remotes, identity, submodules and settings, and marks of the changes in the files panel.
 
 OpenECS ships all std plugins. This repository is a submodule of OpenECS, in its `std/` folder.
