@@ -333,6 +333,8 @@
 ---@field valid? boolean false marks the text as wrong.
 ---@field placeholder? string The text an empty field shows, dimmed, until it is typed in, such as Search.
 ---@field secret? boolean A field for a secret, such as a password: it shows a dot for each character, and Ctrl+C and Ctrl+X copy nothing.
+---@field wrap? boolean Its text breaks into lines at the field's width, and the field is as tall as its lines; Shift+Return starts a new line. Without it, it holds one line, as a secret always does.
+---@field maxLines? integer The most lines it is tall: it wraps, as with wrap = true, and scrolls while it is edited; the last line it shows ends with an ellipsis when more follow.
 
 ---@class ui.NumberProps: ui.Props
 ---@field id string

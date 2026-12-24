@@ -10,7 +10,8 @@ local movedAreas, movedScroll, reportChanged, replay = shared.movedAreas, shared
 local clamp, shallowCopy, spare, elements, measure = shared.clamp, shared.shallowCopy, shared.spare, shared.elements, shared.measure
 local listKept, itemHeight, itemSpan, arrange = shared.listKept, shared.itemHeight, shared.itemSpan, shared.arrange
 local cursorRect, paint, find, interactive, scrollable = shared.cursorRect, shared.paint, shared.find, shared.interactive, shared.scrollable
-local isList, findById, stopEditing, leaveField = shared.isList, shared.findById, shared.stopEditing, shared.leaveField
+local isList, findById, findAround = shared.isList, shared.findById, shared.findAround
+local stopEditing, leaveField = shared.stopEditing, shared.leaveField
 local startEditing, revealItem, handleTyping = shared.startEditing, shared.revealItem, shared.handleTyping
 local openDropdown, openColorPicker = shared.openDropdown, shared.openColorPicker
 local scrollIntoView, rowParts, keyList, handleKeyDown = shared.scrollIntoView, shared.rowParts, shared.keyList, shared.handleKeyDown
@@ -195,6 +196,36 @@ function inside.anchorLists(state)
   return moved
 end
 
+-- An edited field that wraps scrolls to its cursor after a key or a drag moved it, and so does the scroll element around the field, which may
+-- show a part of the field only. Whether one of them scrolled, so the panel is arranged again
+function inside.followCursor(state, root)
+  local field = state.cursorMoved and findById(root, state.editing)
+  state.cursorMoved = nil
+
+  if not (field and field.wrap) then
+    return false
+  end
+
+  -- on a board, a scroll element around the board is not measured as the field is
+  local around = findAround(root, field.id, function(node)
+    return scrollable(node) and node.layout.board == field.layout.board
+  end, nil)
+
+  local moved = false
+
+  for _, scroll in ipairs({ field, around }) do
+    if scrollable(scroll) then
+      -- the cursor's line, with the room that a field has above its first line and below its last
+      local cursor, offset = cursorRect(field, state), scroll.layout.offset
+      scrollIntoView(state, scroll, { layout = { y = cursor.y - size.paddingY, height = cursor.height + 2 * size.paddingY } })
+      scroll.layout.offset = state.scroll[scroll.id]
+      moved = moved or scroll.layout.offset ~= offset
+    end
+  end
+
+  return moved
+end
+
 -- what each list with anchor shows after a show: its offset, whether it is at its anchor's edge, and the item at the top of its view
 function inside.keepAnchors(state)
   for list in pairs(state.anchored) do
@@ -254,15 +285,15 @@ function services.anchorMoved(panel, id, index)
   was.offset, was.index = state.scroll[id], index
 end
 
--- keeps each scroll element's offset as the layout kept it, from 0 to as far as its content goes, and the height of each list's view
+-- keeps the offset of each element that scrolls as the layout kept it, from 0 to as far as its content goes, and the height of each list's view
 local function keepScrollOffsets(node, state)
-  if node.type == "scroll" then
+  if node.layout.contentHeight then
     state.scroll[node.id] = node.layout.offset
+  end
 
-    -- a scroll element on a board moves where the board's view puts it, so its pixels are not moved as it scrolls
-    if not node.layout.board then
-      state.scrolls[node.id] = node.layout
-    end
+  -- a scroll element on a board moves where the board's view puts it, so its pixels are not moved as it scrolls
+  if node.type == "scroll" and not node.layout.board then
+    state.scrolls[node.id] = node.layout
   end
 
   if node.items then
@@ -339,8 +370,10 @@ function services.show(panel, surface, root)
   measure(root, state, width)
   arrange(root, 0, 0, width, height, state)
 
-  -- a list with anchor keeps its place among items that came or went, so it is placed again where it was
-  if inside.anchorLists(state) then
+  -- a list with anchor keeps its place among items that came or went, and the cursor of an edited field shows, so they are placed again there
+  local anchored, followed = inside.anchorLists(state), inside.followCursor(state, root)
+
+  if anchored or followed then
     arrange(root, 0, 0, width, height, state)
   end
 

@@ -39,9 +39,9 @@ local function growOf(node)
   return node.grow == true and 1 or node.grow or 0
 end
 
--- whether an element can be narrower than it needs, as it is then taller: a text that wraps, and a column, unless they have a width
+-- whether an element can be narrower than it needs, as it is then taller: a text or a field that wraps, and a column, unless they have a width
 local function bends(node)
-  return not node.width and ((node.type == "text" and node.wrap) or (CONTAINERS[node.type] and not horizontal(node))) or false
+  return not node.width and (((node.type == "text" or node.type == "field") and node.wrap) or (CONTAINERS[node.type] and not horizontal(node))) or false
 end
 
 -- whether an element takes the whole cross size of its parent when nothing says otherwise:
@@ -641,6 +641,16 @@ function measure(node, state, room)
     width, height = size.fieldWidth, inside.CURVE.height
   elseif node.type == "gradient" then
     width, height = size.fieldWidth, inside.GRADIENT.bar + inside.GRADIENT.marker + 2
+  elseif node.type == "field" and node.wrap then
+    -- its text breaks at the width that its row or its column gives it, or at a field's own, and it is as tall as its lines; what stands
+    -- beside it is centred on the first
+    width = innerWidthOf(node, room) or size.fieldWidth
+    width = node.stretch == false and growOf(node) == 0 and not node.width and math.min(width, size.fieldWidth) or width
+    local count = #inside.fieldLines(node, state, width)
+    height = math.min(count, node.maxLines or count) * line + 2 * size.paddingY
+    layout.firstLine = (node.height or height) > boxed and boxed or nil
+    -- the edited field scrolls the lines that it has no room for; another passes the wheel on, and shows its first lines
+    layout.contentHeight = state.editing == node.id and count * line + 2 * size.paddingY or nil
   elseif TAKES_TYPING[node.type] then
     width, height = node.isNumber and math.max(size.numberWidth, inside.digitsWidth(node) + inside.unitWidth(node)) or size.fieldWidth, boxed
 
@@ -730,6 +740,11 @@ end
 
 local arrange
 
+-- how far down its content an element that scrolls shows, up to as far as the content goes
+local function offsetOf(node, state)
+  return clamp(state.scroll[node.id] or 0, 0, math.max(0, node.layout.contentHeight - node.layout.height))
+end
+
 -- places the children of a row from first to last beside each other, from x: the growing ones share the room that the children leave of the
 -- width, or give what they need beyond it, and each is aligned in the height by the row's align. used is what the children take, with the
 -- gaps between them, and widths their widths where the row gave them others than their own (measureNarrow)
@@ -787,6 +802,7 @@ function arrange(node, x, y, width, height, state)
   end
 
   if not CONTAINERS[node.type] then
+    layout.offset = layout.contentHeight and offsetOf(node, state)
     return
   end
 
@@ -832,7 +848,7 @@ function arrange(node, x, y, width, height, state)
       layout.x, layout.y, layout.width, layout.height = x, y, width, height
     end
 
-    layout.offset = clamp(state.scroll[node.id] or 0, 0, math.max(0, layout.contentHeight - height))
+    layout.offset = offsetOf(node, state)
 
     if layout.contentHeight > height then
       innerWidth = innerWidth - size.scrollbarWidth - 4

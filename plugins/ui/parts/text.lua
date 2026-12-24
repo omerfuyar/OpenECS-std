@@ -170,8 +170,8 @@ local function wordParts(font, word, textSize, width)
   return parts
 end
 
--- the lines of a text that wraps at a width: it breaks at spaces, and at its own new lines; a word wider than the width breaks into parts (wordParts),
--- and a line keeps the blanks it starts with, so indented text stays indented
+-- the lines of a text that wraps at a width, and the width of the widest: it breaks at spaces, and at its own new lines; a word wider than the
+-- width breaks into parts (wordParts), and a line keeps the blanks it starts with, so indented text stays indented
 local function wrap(font, text, textSize, width)
   local lines = {}
 
@@ -195,17 +195,52 @@ local function wrap(font, text, textSize, width)
     lines[#lines + 1] = current or ""
   end
 
+  local widest = 0
+
+  for _, line in ipairs(lines) do
+    widest = math.max(widest, measureText(font, line, textSize))
+  end
+
+  return { lines = lines, width = widest }
+end
+
+-- the lines of a paragraph that a field holds and wraps at a width, each { first, last }, the bytes in it, and broken when the paragraph goes
+-- on in the next: a line breaks after the blanks behind a word, and as wrap does inside a word, so each byte that is typed is in one line
+local function breakTyped(font, text, textSize, width)
+  local lines, first, at = {}, 1, 1
+
+  for word, blanks in text:gmatch("(%S*)(%s*)") do
+    for _, part in ipairs(word ~= "" and wordParts(font, word, textSize, width) or {}) do
+      if at > first and measureText(font, text:sub(first, at + #part - 1), textSize) > width then
+        lines[#lines + 1] = { first = first, last = at - 1, broken = true }
+        first = at
+      end
+
+      at += #part
+    end
+
+    at += #blanks
+  end
+
+  lines[#lines + 1] = { first = first, last = #text }
   return lines
 end
 
--- the lines of a text that wraps at a width, and the width of the widest, kept as measured texts are: each show wraps the same texts again,
--- and wrapping measures many texts, each line so far with the next word, which would fill the kept measures
-local function wrapKept(font, text, textSize, width)
-  local bySize = vars.wrapped[font]
+-- what wrap or breakTyped gives for a text at a width, kept as measured texts are: each show wraps the same texts again, and wrapping
+-- measures many texts, each line so far with the next word, which would fill the kept measures
+local function keptLines(breakInto, font, text, textSize, width)
+  local byFont = vars.wrapped[breakInto]
+
+  if byFont == nil then
+    byFont = {}
+    vars.wrapped[breakInto] = byFont
+  end
+
+  local bySize = byFont[font]
 
   if bySize == nil then
     bySize = {}
-    vars.wrapped[font] = bySize
+    byFont[font] = bySize
   end
 
   local key = (textSize * 1024 + vars.textScale) .. ":" .. width
@@ -221,20 +256,37 @@ local function wrapKept(font, text, textSize, width)
   if kept == nil then
     if vars.wrappedCount >= MEASURED_MOST then
       vars.wrapped, vars.wrappedCount = {}, 0
-      return wrapKept(font, text, textSize, width)
+      return keptLines(breakInto, font, text, textSize, width)
     end
 
-    kept = { lines = wrap(font, text, textSize, width), width = 0 }
-
-    for _, line in ipairs(kept.lines) do
-      kept.width = math.max(kept.width, measureText(font, line, textSize))
-    end
-
+    kept = breakInto(font, text, textSize, width)
     byText[text] = kept
     vars.wrappedCount += 1
   end
 
+  return kept
+end
+
+-- the lines of a text that wraps at a width, and the width of the widest
+local function wrapKept(font, text, textSize, width)
+  local kept = keptLines(wrap, font, text, textSize, width)
   return kept.lines, kept.width
+end
+
+-- the lines of the text of a field that wraps at a width, each { first, last }, the bytes in it, and broken when its paragraph goes on in the
+-- next; what is typed changes one paragraph, so the others' lines are kept
+local function typedLines(font, text, textSize, width)
+  local lines, before = {}, 0
+
+  for paragraph in (text .. "\n"):gmatch("(.-)\n") do
+    for _, line in ipairs(keptLines(breakTyped, font, paragraph, textSize, width)) do
+      lines[#lines + 1] = { first = before + line.first, last = before + line.last, broken = line.broken }
+    end
+
+    before += #paragraph + 1
+  end
+
+  return lines
 end
 
 local spanFont, layoutSpans
@@ -450,5 +502,5 @@ end
 
 shared.lineHeight, shared.clamp, shared.snap, shared.shallowCopy, shared.isEnter = lineHeight, clamp, snap, shallowCopy, isEnter
 shared.nextCharacter, shared.previousCharacter, shared.wordStartBefore = nextCharacter, previousCharacter, wordStartBefore
-shared.wordEndAfter, shared.ellipsize, shared.wrapKept, shared.spanFont = wordEndAfter, ellipsize, wrapKept, spanFont
-shared.layoutSpans, shared.loadImageCached = layoutSpans, loadImageCached
+shared.wordEndAfter, shared.isSpace, shared.ellipsize, shared.wrapKept, shared.typedLines = wordEndAfter, isSpace, ellipsize, wrapKept, typedLines
+shared.spanFont, shared.layoutSpans, shared.loadImageCached = spanFont, layoutSpans, loadImageCached

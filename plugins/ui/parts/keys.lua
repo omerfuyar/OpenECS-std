@@ -2,13 +2,14 @@
 
 local shared = require("parts.shared")
 
-local ecs, size, TAKES_TYPING, fontSize, fontOf = shared.ecs, shared.size, shared.TAKES_TYPING, shared.fontSize, shared.fontOf
-local measureText, board, inside, lineHeight, clamp = shared.measureText, shared.board, shared.inside, shared.lineHeight, shared.clamp
+local ecs, TAKES_TYPING, fontSize, fontOf = shared.ecs, shared.TAKES_TYPING, shared.fontSize, shared.fontOf
+local board, inside, lineHeight, clamp = shared.board, shared.inside, shared.lineHeight, shared.clamp
 local isEnter, nextCharacter, previousCharacter = shared.isEnter, shared.nextCharacter, shared.previousCharacter
 local wordStartBefore, wordEndAfter, snapNumber = shared.wordStartBefore, shared.wordEndAfter, shared.snapNumber
 local formatNumber, readNumber, CONTAINERS, paddingOf = shared.formatNumber, shared.readNumber, shared.CONTAINERS, shared.paddingOf
-local listKept, itemSpan, overflows, selection = shared.listKept, shared.itemSpan, shared.overflows, shared.selection
-local choiceRects, sliderValue, fieldText, linkSpans = shared.choiceRects, shared.sliderValue, shared.fieldText, shared.linkSpans
+local listKept, itemSpan, selection = shared.listKept, shared.itemSpan, shared.selection
+local choiceRects, sliderValue, linkSpans = shared.choiceRects, shared.sliderValue, shared.linkSpans
+local movedCursor = shared.movedCursor
 local interactive, linkAt, scrollable, isListItem = shared.interactive, shared.linkAt, shared.scrollable, shared.isListItem
 local isList, findById, findAround, call, stopEditing = shared.isList, shared.findById, shared.findAround, shared.call, shared.stopEditing
 local leaveField, combination, MODIFIER_KEYS = shared.leaveField, shared.combination, shared.MODIFIER_KEYS
@@ -18,7 +19,7 @@ local openDropdown, openColorPicker = shared.openDropdown, shared.openColorPicke
 local function startEditing(panel, state, node)
   if state.editing ~= node.id then
     leaveField(panel, state)
-    state.editing, state.typed, state.cursorPosition = node.id, node.text, #node.text + 1
+    state.editing, state.typed, state.cursorPosition, state.cursorMoved = node.id, node.text, #node.text + 1, true
     panel:setTextInput(node.type == "field")
   end
 end
@@ -67,34 +68,6 @@ local function replace(state, text)
   state.cursorPosition, state.anchor = first + #text, nil
 end
 
--- the byte position in a field's text nearest to a position across it, in layout units
-local function positionAt(node, text, textX, x)
-  local font, textSize = fontOf(node), node.size or fontSize()
-  local at, left = 1, textX
-
-  while at <= #text do
-    local after = nextCharacter(text, at)
-    local right = textX + measureText(font, inside.shown(node, text:sub(1, after - 1)), textSize)
-
-    if x < (left + right) / 2 then
-      return at
-    end
-
-    at, left = after, right
-  end
-
-  return at
-end
-
--- where an edited field's text starts, or a field's that is not edited
-local function textStart(node, state)
-  if state.editing == node.id then
-    return (fieldText(node, state))
-  end
-
-  return node.layout.x + size.paddingX
-end
-
 -- a key element that is edited takes the next key press as its combination; Escape keeps the one it had
 local function captureKey(panel, state, node, event)
   if event.type ~= "keyDown" or MODIFIER_KEYS[event.key] then
@@ -118,25 +91,6 @@ local function stepNumber(node, state, up)
   node.onSubmit(state.typed)
 end
 
--- the cursor's place after a move key in an edited field: Home and End go to the ends, Ctrl moves by words, and the arrows by characters
-local function movedCursor(text, at, key, ctrl)
-  if key == "Home" then
-    return 1
-  elseif key == "End" then
-    return #text + 1
-  elseif ctrl and key == "Right" then
-    return wordEndAfter(text, at)
-  elseif ctrl then
-    return wordStartBefore(text, at)
-  elseif key == "Left" then
-    return at > 1 and previousCharacter(text, at) or 1
-  end
-
-  return at <= #text and nextCharacter(text, at) or at
-end
-
-local MOVE_KEYS = { Left = true, Right = true, Home = true, End = true }
-
 -- handles a key or text event while a field is edited
 local moveSelection -- chooses another item of a list; defined with the list's keys
 local revealItem -- scrolls a list so that an item shows; defined with scrollIntoView
@@ -147,6 +101,7 @@ local function editField(panel, state, node, event)
   local typed, at = state.typed, state.cursorPosition
   local first, last = selection(state)
   local key = event.type == "keyDown" and event.key or nil
+  local moved = key and movedCursor(node, state, key, event.ctrl)
   local edited = false
 
   if event.type == "text" then
@@ -165,10 +120,10 @@ local function editField(panel, state, node, event)
   elseif (key == "Left" or key == "Right") and first and not event.shift and not event.ctrl then
     -- an arrow ends a selection at its side
     state.cursorPosition, state.anchor = key == "Left" and first or last, nil
-  elseif MOVE_KEYS[key] then
+  elseif moved then
     -- Shift keeps the anchor, so the move selects
     state.anchor = event.shift and (state.anchor or at) or nil
-    state.cursorPosition = movedCursor(typed, at, key, event.ctrl)
+    state.cursorPosition = moved
   elseif key == "A" and event.ctrl then
     state.anchor, state.cursorPosition = 1, #typed + 1
   elseif (key == "C" or key == "X") and event.ctrl and node.secret then
@@ -181,13 +136,17 @@ local function editField(panel, state, node, event)
       edited = true
     end
   elseif key == "V" and event.ctrl then
-    -- a field holds one line, so the lines of the pasted text are joined by spaces
-    local pasted = (ecs.clipboard.getText() or ""):gsub("\r?\n", " ")
+    -- a field without wrap holds one line, so the lines of the pasted text are joined by spaces
+    local pasted = (ecs.clipboard.getText() or ""):gsub("\r?\n", node.wrap and "\n" or " ")
 
     if pasted ~= "" then
       replace(state, pasted)
       edited = true
     end
+  elseif key and isEnter(event) and node.wrap and event.shift then
+    -- Return submits every field, so a new line takes Shift
+    replace(state, "\n")
+    edited = true
   elseif key and isEnter(event) then
     -- onSubmit gives false to keep typing, such as for a text it cannot read
     if not (node.onSubmit and node.onSubmit(state.typed) == false) then
@@ -211,7 +170,11 @@ local function editField(panel, state, node, event)
     return false
   end
 
+  -- the next show brings the cursor into view
+  state.cursorMoved = state.cursorMoved or edited or moved ~= nil
+
   if edited then
+    state.typedAcross = nil
     call(node.onChange, state.typed)
   end
 
@@ -287,7 +250,7 @@ function revealItem(state, list, index)
     scrollIntoView(state, list, list.items[index])
 
     -- a list in a section shows all its items, and the scroll element around it scrolls them into view
-    local around = list.layout and not overflows(list) and findAround(state.root, list.id, function(node)
+    local around = list.layout and not scrollable(list) and findAround(state.root, list.id, function(node)
       return node.type == "scroll" and node ~= list
     end, nil)
 
@@ -498,7 +461,7 @@ local function scrollWithKey(state, node, key)
 
   local scroll = node and (isScroll(node) and node or findAround(state.root, node.id, isScroll, nil))
 
-  if not scroll or not overflows(scroll) then
+  if not scroll or not scrollable(scroll) then
     return false
   end
 
@@ -592,6 +555,6 @@ inside.CURVE = { height = 80, inset = 5, reach = 7, steps = 64, handle = 16 }
 -- the ways from a curve's point to the next that a point keeps
 inside.CURVE_BLENDS = { smooth = true, linear = true, steps = true }
 
-shared.startEditing, shared.activate, shared.positionAt, shared.textStart = startEditing, activate, positionAt, textStart
+shared.startEditing, shared.activate = startEditing, activate
 shared.revealItem, shared.handleTyping, shared.scrollIntoView, shared.rowParts = revealItem, handleTyping, scrollIntoView, rowParts
 shared.keyList, shared.handleKeyDown, shared.slide = keyList, handleKeyDown, slide

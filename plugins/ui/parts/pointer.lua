@@ -9,7 +9,7 @@ local inside, lineHeight, clamp, snapNumber = shared.inside, shared.lineHeight, 
 local formatNumber, thumb, choiceRects, find = shared.formatNumber, shared.thumb, shared.choiceRects, shared.find
 local interactive, scrollable, isListItem, isList = shared.interactive, shared.scrollable, shared.isListItem, shared.isList
 local findById, call, leaveField, startEditing = shared.findById, shared.call, shared.leaveField, shared.startEditing
-local activate, positionAt, textStart, slide = shared.activate, shared.positionAt, shared.textStart, shared.slide
+local activate, positionAt, slide = shared.activate, shared.positionAt, shared.slide
 
 -- Escape while a number or a slider is dragged ends the drag and puts the value back: onSubmit gets the value the press started from, so a
 -- panel that showed the drag's values shows the old one again; the release then gives nothing. Whether a drag was cancelled
@@ -313,8 +313,9 @@ local function handlePointerMove(panel, state, x, y, shift)
     panel:redraw()
   end
 
-  -- the dragged scroll element may be gone since the press, when the view changed; the drag ends then
+  -- the element whose bar is dragged may be gone since the press, or scroll no longer, when the view changed; the drag ends then
   local dragged = state.dragging and findById(root, state.dragging)
+  dragged = dragged and scrollable(dragged) and dragged or nil
   state.dragging = dragged and state.dragging or nil
 
   if dragged then
@@ -382,7 +383,7 @@ local function handlePointerMove(panel, state, x, y, shift)
     local node = findById(root, state.selecting)
 
     if node and state.editing == node.id then
-      state.cursorPosition = positionAt(node, state.typed, textStart(node, state), (board.into(node, x, y)))
+      state.cursorPosition, state.cursorMoved = positionAt(node, state, board.into(node, x, y)), true
     end
 
     panel:redraw()
@@ -548,11 +549,10 @@ local function handlePointerDown(panel, state, event, x, y)
   elseif node and node.type == "field" then
     -- the press puts the cursor where it is, with Shift it selects up to there, and a drag selects
     local edited = state.editing == node.id
-    local textX = textStart(node, state)
+    local to = positionAt(node, state, board.into(node, x, y))
     startEditing(panel, state, node)
-    local to = positionAt(node, state.typed, textX, (board.into(node, x, y)))
     state.anchor = (edited and event.shift) and (state.anchor or state.cursorPosition) or to
-    state.cursorPosition, state.selecting = to, node.id
+    state.cursorPosition, state.cursorMoved, state.selecting, state.typedAcross = to, nil, node.id, nil
   elseif node and node.type == "key" then
     startEditing(panel, state, node)
   elseif node and node.type == "slider" then
@@ -631,7 +631,7 @@ local function handlePointerUp(panel, state, x, y)
     dragged.onSubmit(formatNumber(drag.shown or drag.value))
   elseif dragged then
     startEditing(panel, state, dragged)
-    state.cursorPosition = positionAt(dragged, state.typed, textStart(dragged, state), drag.x)
+    state.cursorPosition = positionAt(dragged, state, drag.x, dragged.layout.y)
   end
 
   if pressed and node and node.id == pressed.id and node.type == pressed.type and not TAKES_TYPING[node.type] and node.type ~= "slider" and node.type ~= "curve" and node.type ~= "gradient" then

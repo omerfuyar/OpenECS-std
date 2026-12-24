@@ -10,6 +10,7 @@ require("parts.record")
 require("parts.text")
 require("parts.elements")
 require("parts.layout")
+require("parts.typed")
 require("parts.paint")
 require("parts.popups")
 require("parts.keys")
@@ -558,7 +559,7 @@ ecs.service.register({
   },
   field = {
     sig = "value<ui.Element>(string text, value<ui.FieldProps?> props)",
-    doc = "A text field; onChange gets each edit and onSubmit the text when Return is pressed\n"
+    doc = "A text field; onChange gets each edit and onSubmit the text when Return is pressed; with wrap or maxLines, it holds several lines, and Shift+Return starts a new one\n"
         .. "@param text The field's text, which typing starts from; empty if nil\n"
         .. "@param props The field's properties (ui.FieldProps), which must have an id\n"
         .. "@return The field",

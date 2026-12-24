@@ -8,7 +8,8 @@ local triangle, size, INTERACTIVE, TAKES_TYPING = shared.triangle, shared.size, 
 local fontSize, fontOf, measureText, board, inside = shared.fontSize, shared.fontOf, shared.measureText, shared.board, shared.inside
 local lineHeight, clamp, ellipsize, spanFont = shared.lineHeight, shared.clamp, shared.ellipsize, shared.spanFont
 local loadImageCached, snapNumber, readNumber, CONTAINERS = shared.loadImageCached, shared.snapNumber, shared.readNumber, shared.CONTAINERS
-local choiceWidths = shared.choiceWidths
+local choiceWidths, fieldView, shownLines = shared.choiceWidths, shared.fieldView, shared.shownLines
+local widthOf, cursorRect = shared.widthOf, shared.cursorRect
 
 local function contains(node, x, y)
   local box = node.layout
@@ -21,12 +22,12 @@ local function contains(node, x, y)
   return x >= box.x and x < box.x + box.width and y >= box.y and y < box.y + box.height
 end
 
--- whether a scroll element's content is taller than it, so it scrolls
-local function overflows(node)
-  return node.layout.contentHeight > node.layout.height
+-- whether an element scrolls: a scroll element whose content is taller than it, or a field that is edited and has more lines than it shows
+local function scrollable(node)
+  return node.layout.contentHeight ~= nil and node.layout.contentHeight > node.layout.height
 end
 
--- the top and the length of a scroll element's thumb, along its height
+-- the top and the length of the thumb of an element that scrolls, along its height
 local function thumb(node)
   local box = node.layout
   local length = math.max(math.min(size.thumbMin, box.height), box.height * box.height / box.contentHeight)
@@ -69,28 +70,6 @@ local function sliderValue(node, x)
   local travel = box.width - 2 * radius
   local progress = travel > 0 and clamp((x - box.x - radius) / travel, 0, 1) or 0
   return snapNumber(node, node.min + progress * (node.max - node.min))
-end
-
--- what a field shows of a text: a secret's is a dot for each character, so its widths and its cursor's places are the dots'
-function inside.shown(node, text)
-  return node.secret and (text:gsub("[^\128-\191][\128-\191]*", "•")) or text
-end
-
--- the text an edited field shows, where it starts, and the width before the cursor: the text moves left when the cursor would leave the field,
--- so the cursor stays in view
-local function fieldText(node, state)
-  local font, textSize = fontOf(node), node.size or fontSize()
-  local room = node.layout.width - 2 * size.paddingX
-  local before = measureText(font, inside.shown(node, state.typed:sub(1, state.cursorPosition - 1)), textSize)
-  local textX = node.layout.x + size.paddingX - (before > room and before - room or 0)
-  return textX, before
-end
-
--- the rectangle of an edited field's cursor, in layout units
-local function cursorRect(node, state)
-  local line = lineHeight(fontOf(node), node.size or fontSize())
-  local textX, before = fieldText(node, state)
-  return { x = textX + before, y = node.layout.y + (node.layout.height - line) / 2, width = 2, height = line }
 end
 
 -- a small triangle that points down, centred on a point
@@ -214,27 +193,65 @@ local function paintToggle(node, surface, hover, pressed)
   end
 end
 
+-- the bar of an element that scrolls, over what it shows: no track, a pill in the bar's width, as editors draw it
+local function paintThumb(node, surface, state)
+  local box = node.layout
+  local start, length = thumb(node)
+  local x = box.x + box.width - size.scrollbarWidth
+  local width = size.scrollbarWidth - 2
+  local over = state.hover == node and (state.pointerX or 0) >= x
+  local color = state.dragging == node.id and "accent" or over and "buttonHover" or "button"
+  draw.rounded(surface, x + 1, start + 1, width, length - 2, width / 2, color)
+end
+
+-- the lines of a field in view, with the selection and the cursor of the edited one; the last line that a field shows of more while it is not
+-- edited ends with an ellipsis, as a text's with maxLines does
+local function paintLines(node, surface, state)
+  local box, view = node.layout, fieldView(node, state)
+  local font, textSize = fontOf(node), node.size or fontSize()
+  local editing = state.editing == node.id
+  local first, last = selection(state)
+  local top = math.max(math.floor((box.y - view.y) / view.height) + 1, 1)
+  local final = math.min(editing and math.ceil((box.y + box.height - view.y) / view.height) or shownLines(node, view), #view.lines)
+
+  for index = top, final do
+    local line, y = view.lines[index], view.y + (index - 1) * view.height
+
+    -- a new line that is chosen shows as a blank does
+    if editing and first and first <= line.last + 1 and last > line.first then
+      local left = widthOf(node, view.text, line.first, first - 1)
+      local right = widthOf(node, view.text, line.first, math.min(last - 1, line.last))
+      right += (not line.broken and last > line.last + 1) and measureText(font, " ", textSize) or 0
+      draw.fill(surface, view.x + left, y, right - left, view.height, "selected")
+    end
+
+    local text = inside.shown(node, view.text:sub(line.first, line.last))
+
+    if not editing and index == final and final < #view.lines then
+      text = ellipsize(font, (text:gsub("%s+$", "")), textSize, box.width - 2 * size.paddingX, true)
+    end
+
+    draw.text(surface, font, text, view.x, y, textSize, node.color or "text")
+  end
+
+  if editing then
+    local cursor = cursorRect(node, state)
+    draw.fill(surface, cursor.x, cursor.y, cursor.width, cursor.height, "accent")
+  end
+end
+
 -- what paintTyped clips: the edited one's text, selection and cursor, a key element's request for a key, or the text or placeholder
 function inside.typed()
   local node, surface, state = inside.arguments()
   local box = node.layout
   local font, textSize = fontOf(node), node.size or fontSize()
-  local line = lineHeight(font, textSize)
-  local textY = box.y + (box.height - line) / 2
+  -- the placeholder of a field that wraps stands where its first line does
+  local textY = node.wrap and box.y + size.paddingY or box.y + (box.height - lineHeight(font, textSize)) / 2
   local editing = state.editing == node.id
   local room = box.width - 2 * size.paddingX
 
-  if editing and node.type == "field" then
-    local textX, before = fieldText(node, state)
-    local first, last = selection(state)
-
-    if first then
-      local left = textX + measureText(font, inside.shown(node, state.typed:sub(1, first - 1)), textSize)
-      draw.fill(surface, left, textY, textX + measureText(font, inside.shown(node, state.typed:sub(1, last - 1)), textSize) - left, line, "selected")
-    end
-
-    draw.text(surface, font, inside.shown(node, state.typed), textX, textY, textSize, node.color or "text")
-    draw.fill(surface, textX + before, textY, 2, line, "accent")
+  if node.type == "field" and (editing or node.wrap and node.text ~= "") then
+    paintLines(node, surface, state)
   elseif editing then
     draw.text(surface, font, "Press a key", box.x + size.paddingX, textY, textSize, "textDim")
   else
@@ -272,6 +289,10 @@ local function paintTyped(node, surface, state)
   draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, "field")
 
   inside.clip(surface, box.x + 1, box.y + 1, box.width - 2, box.height - 2, inside.typed, node, state)
+
+  if scrollable(node) then
+    paintThumb(node, surface, state)
+  end
 
   -- a number field marks a typed text that is not a number
   local valid = node.valid ~= false and not (editing and node.isNumber and readNumber(state.typed) == nil)
@@ -565,14 +586,8 @@ local function paintScroll(node, surface, state)
   local box = node.layout
   inside.clip(surface, box.x, box.y, box.width, box.height, inside.scroll, node, state)
 
-  if overflows(node) then
-    -- no track: a pill in the bar's width, as editors draw it
-    local start, length = thumb(node)
-    local x = box.x + box.width - size.scrollbarWidth
-    local width = size.scrollbarWidth - 2
-    local over = state.hover == node and (state.pointerX or 0) >= x
-    local color = state.dragging == node.id and "accent" or over and "buttonHover" or "button"
-    draw.rounded(surface, x + 1, start + 1, width, length - 2, width / 2, color)
+  if scrollable(node) then
+    paintThumb(node, surface, state)
   end
 end
 
@@ -971,10 +986,6 @@ local function linkAt(node, x, y)
   end
 end
 
-local function scrollable(node)
-  return node.type == "scroll" and overflows(node)
-end
-
 local function isListItem(node)
   return node.itemIndex ~= nil
 end
@@ -1012,8 +1023,8 @@ local function findAround(node, id, test, around)
   end
 end
 
-shared.contains, shared.overflows, shared.thumb, shared.selection, shared.choiceRects = contains, overflows, thumb, selection, choiceRects
-shared.sliderValue, shared.fieldText, shared.cursorRect, shared.paint = sliderValue, fieldText, cursorRect, paint
+shared.contains, shared.thumb, shared.selection, shared.choiceRects = contains, thumb, selection, choiceRects
+shared.sliderValue, shared.paint = sliderValue, paint
 shared.linkSpans, shared.readColor, shared.firstWhere, shared.find, shared.interactive = linkSpans, readColor, firstWhere, find, interactive
 shared.linkAt, shared.scrollable, shared.isListItem, shared.isList, shared.findById = linkAt, scrollable, isListItem, isList, findById
 shared.findAround = findAround
