@@ -879,17 +879,19 @@ local function readLabel(label)
   return spans, table.concat(plain)
 end
 
+-- reads the maxLines of a text or a field, which wraps then, and shows at most that many lines
+local function readMaxLines(node)
+  if node.maxLines ~= nil then
+    ecs.check(type(node.maxLines) == "number" and node.maxLines >= 1, "maxLines is a number of lines, 1 or more.")
+    node.maxLines, node.wrap = math.floor(node.maxLines), true
+  end
+end
+
 -- a text, or a list of spans; text keeps the plain text either way
 function elements.text(text, props)
   local node = element("text", props)
   node.spans, node.text = readLabel(text)
-
-  -- a text with maxLines wraps, and shows at most that many lines
-  ecs.check(node.maxLines == nil or (type(node.maxLines) == "number" and node.maxLines >= 1), "A text's maxLines is a number of lines, 1 or more.")
-
-  if node.maxLines then
-    node.maxLines, node.wrap = math.floor(node.maxLines), true
-  end
+  readMaxLines(node)
 
   -- a wrapMark is drawn where spans break, and a gutter before them, so a plain text that has one is one span
   if (node.wrapMark or node.gutter) and not node.spans then
@@ -1000,11 +1002,14 @@ function elements.dropdown(selected, choices, props)
   return node
 end
 
+-- a text that the user types: a line, or with wrap or maxLines as many as it takes at the field's width
 function elements.field(text, props)
   local node = element("field", props)
   node.fills = node.fills ~= false
   node.text = tostring(text or "")
+  readMaxLines(node)
   ecs.check(node.id, "A field needs an id, which keeps what is typed.")
+  ecs.check(not (node.wrap and node.secret), "A secret holds one line, so it has no wrap.")
   return node
 end
 
@@ -1035,6 +1040,7 @@ end
 -- Return
 function elements.number(value, props)
   local node = elements.field("", props)
+  ecs.check(not node.wrap, "A number holds one line, so it has no wrap.")
   local onChange, onSubmit = node.onChange, node.onSubmit
   node.isNumber = true
   -- a number shows at most 3 digits after the point, unless the panel says otherwise, at the field's left as every field's text (DESIGN 5)
@@ -1130,6 +1136,7 @@ function elements.search(query, props)
 
   fieldProps.placeholder ..= " (Ctrl+F)"
   local field = elements.field(query, fieldProps)
+  ecs.check(not field.wrap, "A search holds one line, so it has no wrap.")
   field.isSearch = true
   local children = { field }
 

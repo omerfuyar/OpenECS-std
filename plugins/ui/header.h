@@ -152,9 +152,9 @@ struct UiProps
     UiFlag fold;                   // UI_FALSE: a section whose heading does not fold, always open
     const char *unit;              // a number's unit, such as "px", dimmed at its right while it is not typed in
     const char *note;              // a property's note, such as a setting's description: a dimmed line under its row, which wraps
-    UiFlag wrap;                   // text that breaks into lines at its width, or a row whose children go on more lines when they do not fit; without it, only a row with a control does, such as a field, once the control has no room
+    UiFlag wrap;                   // a text or a field that breaks into lines at its width, or a row whose children go on more lines when they do not fit; without it, only a row with a control does, such as a field, once the control has no room
     const char *wrapMark;          // what a text that wraps shows, dimmed, at the start of each line after a break, such as "↪ "; its lines start after it
-    i32 maxLines;                  // the most lines a text shows: it wraps, and its last shown line ends with an ellipsis when more follow
+    i32 maxLines;                  // the most lines a text or a field shows: it wraps, and its last shown line ends with an ellipsis when more follow; a field scrolls while it is edited
     const char *gutter;            // what a text shows, dimmed, before its first line, such as its line's number; its lines start after it, and a wrapMark stands at its end
     UiFlag vertical;               // a separator up a row
     const char *label;             // a toggle's label
@@ -1365,6 +1365,7 @@ static inline bool Ui__TypedText(const char *type, char *buffer, usz capacity, c
 }
 
 /// @brief A text field, whose text is in a buffer of a capacity, which each edit changes. UI_SUBMITTED says whether Return was pressed in it.
+/// With wrap or maxLines, it holds several lines, and Shift+Return starts a new one.
 /// @return Whether the text changed.
 static inline bool Ui_Field(char *buffer, usz capacity, const UiProps *props)
 {

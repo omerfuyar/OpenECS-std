@@ -17,7 +17,10 @@ end
 -- ends the editing of a field or key element
 local function stopEditing(panel, state)
   if state.editing then
+    -- a field with more lines than it shows starts at its first one again
+    state.scroll[state.editing] = nil
     state.editing, state.typed, state.cursorPosition, state.anchor, state.selecting = nil, nil, nil, nil, nil
+    state.typedAcross, state.cursorMoved = nil, nil
     panel:setTextInput(false)
     panel:redraw()
   end
