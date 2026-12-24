@@ -508,6 +508,15 @@ function services.show(panel, surface, root)
   state.calls, state.callCount, state.spare, state.shownScrolls = calls, count, last, state.scrolls
   state.clips, state.spareClips = clips, lastClips
 
+  -- the tables that this show had no call for let go of what an earlier show put in them, such as an image
+  for i = count + 1, #calls do
+    if calls[i].name == nil then
+      break
+    end
+
+    clearTable(calls[i])
+  end
+
   -- an input method shows its candidates at the edited field's cursor
   local edited = state.editing and findById(root, state.editing)
 

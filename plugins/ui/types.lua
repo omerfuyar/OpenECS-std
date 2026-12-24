@@ -259,7 +259,7 @@
 ---@field text? string Empty for a picture.
 ---@field icon? string An icon, as ui.icon names it: one of ui's, such as eye, lock, move or fileText, or one that a plugin registered with
 ---ui.registerIcon, in the span's colour.
----@field image? string The path of an image, which fits a square a line high.
+---@field image? ui.ImageSource An image, which fits a square a line high.
 ---@field bold? boolean
 ---@field italic? boolean
 ---@field mono? boolean In the mono font, for code.

@@ -666,7 +666,11 @@ function inside.runs(node, surface, x, y)
       elseif span.icon then
         draw.icon(surface, span.icon, runX, runY, run.width, color)
       elseif span.image then
-        local picture = loadImageCached(span.image, vars.textScale)
+        local picture = span.image
+
+        if type(picture) == "string" then
+          picture = loadImageCached(picture, vars.textScale)
+        end
 
         if picture then
           local imageWidth, imageHeight = draw.imageSize(picture)

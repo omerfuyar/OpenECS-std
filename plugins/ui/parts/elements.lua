@@ -845,14 +845,14 @@ local function checkIcon(name)
 end
 
 -- a span of a text: a text, a table of its text and its style, or a picture a line high, an icon or an image, given as its element or
--- as a table with its icon's name or its image's path; a picture's text is empty
+-- as a table with its icon's name, or its image, a file's path or an image of draw; a picture's text is empty
 function inside.span(span)
   if type(span) ~= "table" then
     return { text = tostring(span) }
   elseif span.type == "icon" then
     return { text = "", icon = span.name, color = span.color }
   elseif span.type == "image" then
-    return { text = "", image = span.path }
+    return { text = "", image = span.path or span.picture }
   end
 
   if span.icon ~= nil then

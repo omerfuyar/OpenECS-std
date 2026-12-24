@@ -444,7 +444,7 @@ do
 
     for _, span in ipairs(node.spans) do
       keyParts[parts + 1] = (span.mono and 16 or 0) + styleBits(span)
-      keyParts[parts + 2] = span.icon and "\1icon:" .. span.icon or span.image and "\1image:" .. span.image or span.text
+      keyParts[parts + 2] = (span.icon or span.image) and "\1picture" or span.text
       parts += 2
     end
 
