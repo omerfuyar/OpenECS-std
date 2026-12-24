@@ -1133,7 +1133,7 @@ function Files:revealTile(id)
   end
 end
 
-function Files:draw(surface)
+function Files:view(surface)
   self.scale = surface.scale
   local children = {}
   if folder == "" then
@@ -1187,14 +1187,18 @@ function Files:draw(surface)
     if self.treeShown then
       width -= self.treeWidth + DIVIDER + 2 * BODY_GAP
       body[1] = self:tree()
-      -- the divider is clickable, so it lights up under the pointer; Files.event takes its drag
-      body[2] = ui.row({ id = "divider", width = DIVIDER, stretch = true, align = "center", hoverBackground = "hover",
+      -- the divider is clickable, so it lights up under the pointer, which shows two arrows across, as over a divider between side-by-side
+      -- panels (OpenECS DESIGN 4); Files.beforeEvent takes its drag
+      body[2] = ui.row({ id = "divider", width = DIVIDER, stretch = true, align = "center", hoverBackground = "hover", cursor = "resizeX",
         tooltip = "Drag to resize folder tree", onClick = function() end }, { ui.separator({ id = "dividerLine", vertical = true, stretch = true }) })
     end
     body[#body + 1] = self:grid(width)
     children[#children + 1] = ui.row({ id = "body", grow = 1, stretch = true, gap = BODY_GAP }, body)
   end
-  ui.show(self.panel, surface, ui.column({ padding = PADDING, gap = 6 }, children))
+  return ui.column({ padding = PADDING, gap = 6 }, children)
+end
+
+function Files:afterShow()
   -- while the grid has the keys, its list has ui's, and not the pressed tile, so Page Down goes on once the tile is out of view, and in another folder
   if self.gridKeys and self.keyed ~= self.listID and not ui.focus(self.panel) then
     self.keyed = self.listID
@@ -1305,7 +1309,9 @@ end
 
 local GRID_KEYS = { Left = true, Right = true, Up = true, Down = true, Return = true }
 
-function Files:event(event)
+-- the drags that the panel starts itself, of the divider, of the grid's tiles and of a rectangle over them, and the grid's keys, before ui
+-- sees them; true takes the event
+function Files:beforeEvent(event)
   if event.type == "dragLeave" or event.type == "drop" then
     if self.dropTarget ~= nil then
       self.dropTarget = nil
@@ -1369,7 +1375,7 @@ function Files:event(event)
     local widest = body and body.width - DIVIDER - NARROWEST or math.huge
     self.treeWidth = math.floor(math.max(NARROWEST, math.min(widest, self.resizing + (event.x - self.pressX) / (self.scale or 1))))
     self.panel:redraw()
-    return
+    return true
   elseif event.type == "pointerMove" and self.marquee then
     local scale = self.scale or 1
     local m = self.marquee
@@ -1405,7 +1411,7 @@ function Files:event(event)
         self.selected = first
       end
       self.panel:redraw()
-      return
+      return true
     end
   elseif event.type == "pointerMove" and self.pressed then
     -- files are dragged out of the grid as a list of paths, as another application's files come
@@ -1439,21 +1445,11 @@ function Files:event(event)
     and (event.key == "a" or event.key == "A") and not ui.focus(self.panel) then
     self:selectAll()
     self.panel:redraw()
-    return
+    return true
   elseif event.type == "keyDown" and self.gridKeys and GRID_KEYS[event.key] and not (event.ctrl or event.alt or event.shift or event.super)
     and not ui.focus(self.panel) and self:gridKey(event.key) then
     self.panel:redraw()
-    return
-  end
-  ui.event(self.panel, event)
-  -- over the divider, and while it drags, the pointer shows two arrows across, as over a divider between side-by-side panels (OpenECS
-  -- DESIGN 4); ui changes the shape only when what it wants changes, so it keeps this one
-  if event.type == "pointerMove" then
-    local over = self.resizing ~= nil or (self.treeShown and self:within("divider", event))
-    if over ~= (self.overDivider == true) then
-      self.overDivider = over
-      self.panel.cursor = over and "resizeX" or "default"
-    end
+    return true
   end
 end
 
@@ -1479,11 +1475,10 @@ function Files:testState()
 end
 
 function Files:destroy()
-  ui.forget(self.panel)
   panels[self.panel] = nil
 end
 
-ecs.panel.registerType({
+ecs.panel.registerType(ui.panelType({
   name = "tree",
   title = "Files",
   category = "Project",
@@ -1491,12 +1486,13 @@ ecs.panel.registerType({
   -- the kinds of file come and go with their plugins
   redrawOn = { "files.changed", "ecs.pluginsChanged" },
   create = Files.create,
-  draw = Files.draw,
-  event = Files.event,
+  view = Files.view,
+  afterShow = Files.afterShow,
+  beforeEvent = Files.beforeEvent,
   saveState = Files.saveState,
   testState = Files.testState,
   destroy = Files.destroy,
-})
+}))
 
 -- Shows a file in each files panel that is shown and not locked: chooses it in the grid, without the tool's choose, shows its folder
 -- there and chooses that folder in the tree, with the folders above it open, and scrolls to both. A panel that is not shown, such as one

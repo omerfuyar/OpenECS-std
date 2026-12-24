@@ -137,6 +137,7 @@ struct UiProps
     const char *align;             // where a container puts children that do not stretch: "start", "center" or "end"; "end" puts a field's or number's text at its right
     const char *background;        // a colour, such as "#202226", or a theme colour, such as "panel"
     const char *hoverBackground;   // the background while the pointer is over it
+    const char *cursor;            // the pointer's shape over it, when it takes the pointer: a name of Lua's ecs.Cursor, such as "resizeX" over a divider; ui's own if nullptr
     const char *border;            // the colour of a line around it
     const char *color;             // the colour of its text
     f64 size;                      // the font size of its text
@@ -483,6 +484,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetString(table, "align", props->align);
     Ui_SetString(table, "background", props->background);
     Ui_SetString(table, "hoverBackground", props->hoverBackground);
+    Ui_SetString(table, "cursor", props->cursor);
     Ui_SetString(table, "border", props->border);
     Ui_SetString(table, "color", props->color);
     Ui_SetString(table, "font", props->font);

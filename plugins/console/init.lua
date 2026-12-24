@@ -429,7 +429,7 @@ function Console:filter()
   return kept
 end
 
-function Console:draw(surface)
+function Console:view()
   local filtered = self:filter()
   local counts, shown = filtered.counts, filtered.shown
   local items, selected = {}, self.chosen and filtered.places[self.chosen]
@@ -445,7 +445,7 @@ function Console:draw(surface)
   -- was too short to scroll; one scrolled away from it stays where it is. Newest first, the entry being read stays in place (above)
   local following = self.sort == "oldest" and self.atEnd ~= false and #shown > (self.endCount or 0)
   self.atEnd = following or #shown == 0 or last >= #shown
-  self.endCount = #shown
+  self.endCount, self.following = #shown, following
   for index = first, last do
     items[#items + 1] = entryBox(shown[index], shown[index] == self.chosen)
   end
@@ -508,7 +508,7 @@ function Console:draw(surface)
     sources[#sources + 1] = ui.text("none yet", { style = STYLES.note })
   end
   -- the search, the Show dropdown and Clear are a bar along the top, over the sources and the entries
-  ui.show(self.panel, surface, ui.column({}, {
+  return ui.column({}, {
     ui.row({ style = STYLES.bar, gap = 8, align = "center", wrap = true }, header),
     ui.row({ style = STYLES.bar, gap = 8, align = "center", wrap = true }, sources),
     -- a click chooses an entry, a double click or Return goes to what it is about, as in every list (OpenECS-std DESIGN 5), and a right
@@ -525,24 +525,26 @@ function Console:draw(surface)
         self:menu(shown[index])
       end
     end }, items),
-  }))
-  -- a new console, and a change of Sort, show that edge
-  if self.follow and #shown > 0 then
+  })
+end
+
+-- a new console, and a change of Sort, show the edge where new entries come
+function Console:afterShow()
+  if self.follow and self.shown > 0 then
     self.follow = false
-    ui.revealItem(self.panel, "entries", self.sort == "oldest" and #shown or 1)
-  elseif following then
-    ui.revealItem(self.panel, "entries", #shown)
+    ui.revealItem(self.panel, "entries", self.sort == "oldest" and self.shown or 1)
+  elseif self.following then
+    ui.revealItem(self.panel, "entries", self.shown)
   end
 end
 
+-- a console that shows clears its badge; one that is hidden counts the entries that come
 function Console:event(event)
-  -- a console that shows clears its badge; one that is hidden counts the entries that come
   if event.type == "shown" or event.type == "hidden" then
     self.visible = event.type == "shown"
     self.unseen = self.visible and 0 or self.unseen
     showBadge(self)
   end
-  ui.event(self.panel, event)
 end
 
 -- what the panel reads back when it opens again: the level it shows from, its order and the sources it hides
@@ -565,21 +567,21 @@ function Console:testState()
 end
 
 function Console:destroy()
-  ui.forget(self.panel)
   panels[self.panel] = nil
 end
 
-ecs.panel.registerType({
+ecs.panel.registerType(ui.panelType({
   name = "log",
   title = "Console",
   category = "Debug",
   create = Console.create,
-  draw = Console.draw,
+  view = Console.view,
+  afterShow = Console.afterShow,
   event = Console.event,
   saveState = Console.saveState,
   testState = Console.testState,
   destroy = Console.destroy,
-})
+}))
 
 ecs.service.register({
   add = {

@@ -81,7 +81,7 @@ for kind, names in pairs({
   look = "width height grow stretch padding gap align background hoverBackground border color size font",
   lua = "open up colors lines x y wires onChange onSubmit onSelect onToggle onMark onLink onMove",
   all = "id style tooltip tooltips keys selectable title selected sort ascending vertical wrap label look min max step digits smooth columns rows valid "
-    .. "alpha secret disabled placeholder dialog pattern location results folders count first wrapMark maxLines gutter slot icon fold fill fills unit note "
+    .. "alpha secret disabled placeholder dialog pattern location results folders count first wrapMark maxLines gutter slot icon fold fill fills unit note cursor "
     .. "maxHeight marquee anchor side shape grid minZoom maxZoom onClick onOpen onSort onMenu onDrop onDragOver onDrag",
 }) do
   for name in names:gmatch("%S+") do

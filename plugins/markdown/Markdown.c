@@ -987,7 +987,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param document The document node, whose children are its blocks; nothing without memory\n"
          "@param error Why there is no document, as memory ran out; nothing if there is"},
         {"elements", (ECSFunction)MarkdownElements, "void(buffer text, out value<markdown.Description?> description, out string error)",
-         "Read Markdown into a description of ui's elements, which ui.showDescription shows: a column of wrapped texts, lists, quotes, code, tables and lines\n"
+         "Read Markdown into a description of ui's elements, which ui.build makes an element of: a column of wrapped texts, lists, quotes, code, tables and lines\n"
          "@param text The Markdown text\n"
          "@param description The description of the column; nothing without memory\n"
          "@param error Why there is no description, as memory ran out; nothing if there is"},
