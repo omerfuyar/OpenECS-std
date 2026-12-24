@@ -2329,15 +2329,15 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param angle The turn in degrees, clockwise; 0 leaves it upright\n"
          "@param color The colour each pixel's colour is multiplied by; its alpha fades the whole texture, and white leaves it as it is"},
         {"text", (ECSFunction)GpuText, "float(handle<ecs.surface> surface, handle<draw.font> font, string text, float x, float y, float size, color color)",
-         "Draw text in one of draw's fonts, in its style, such as draw.styledFont gives, with its line's top left at a position, and give its width\n"
+         "Draw text in one of draw's fonts, in its style, such as draw.styledFont gives, with its first line's top left at a position, and give its width; a new line in it starts a line below\n"
          "@param surface The GPU panel's surface, as its draw gives it\n"
          "@param font The font, such as draw.font gives\n"
          "@param text The text, in UTF-8\n"
-         "@param x The left of the text's line, in layout units\n"
-         "@param y The top of the text's line, in layout units\n"
+         "@param x The lines' left, in layout units\n"
+         "@param y The first line's top, in layout units\n"
          "@param size The font's size, in layout units\n"
          "@param color The text's colour, blended by its alpha\n"
-         "@return The text's width in layout units; 0 for empty text, or when it cannot draw"},
+         "@return The text's width in layout units, which is its widest line's; 0 for empty text, or when it cannot draw"},
         {"glyphs", (ECSFunction)GpuGlyphs, "void(handle<draw.font> font, string text, float size, out value<gpu.Glyphs?> glyphs, out string error)",
          "Give the glyphs of a text in one of draw's fonts at a size in pixels, for a pipeline of a plugin's own: for each texture of the glyphs, its number, which a draw's atlas samples, and the glyphs' rectangles as vertices and indices\n"
          "@param font The font, such as draw.font gives\n"

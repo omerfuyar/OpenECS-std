@@ -13,7 +13,15 @@
 
 #pragma region Source Only
 
-/// @brief The monospace font draw ships with, in its folder.
+/// @brief How many bytes the lines of text that were drawn last take at most, each its picture and its key, or as many as the surface they are drawn into takes, if that is more; those
+/// drawn before them take as many at most.
+#define DRAW_KEPT_BYTES ((usz)8 * 1024 * 1024)
+
+/// @brief The widest line of text that is kept, in pixels. A wider one is drawn again each time, as far as it shows.
+#define DRAW_KEPT_WIDTH 4096
+
+/// @brief How many letters a kept line's key has before its words: two for each byte of its open font's pointer, and of its colour in as many bytes.
+#define DRAW_KEY_LETTERS (4 * sizeof(uintptr_t))
 
 /// @brief A font file opened at one size, in pixels.
 typedef struct DrawFontSize
@@ -45,6 +53,14 @@ typedef struct DrawClip
     SDL_Rect rect;
 } DrawClip;
 
+/// @brief A line of text that was drawn, kept for its next draws.
+typedef struct DrawKeptText
+{
+    char *key;            // as DrawWriteTextKey writes it
+    SDL_Surface *picture; // the line in its colour, or nullptr when nothing of it shows, as of spaces
+    f32 width;            // in pixels, as DrawMeasure gives it
+} DrawKeptText;
+
 /// @brief A point in pixels.
 typedef struct DrawPoint
 {
@@ -55,10 +71,13 @@ typedef struct DrawPoint
 static struct
 {
     ECSPlugin plugin;
-    DrawFont **fonts;       // stb_ds array of every font asked for so far
-    DrawClip *clips;        // stb_ds array of the surfaces that have a clip rectangle
-    TTF_TextEngine *engine; // draws text into surfaces, and keeps the glyphs it drew
-    char *expanded;         // stb_ds array: the last text that DrawExpandTabs copied
+    DrawFont **fonts;     // stb_ds array of every font asked for so far
+    DrawClip *clips;      // stb_ds array of the surfaces that have a clip rectangle
+    DrawKeptText *texts;  // stb_ds string map of the lines of text drawn last
+    DrawKeptText *before; // stb_ds string map of those drawn before them
+    usz textBytes;        // what the lines drawn last take
+    char *textKey;        // stb_ds array: the key of the line being drawn, kept between draws
+    char *expanded;       // stb_ds array: the last text that DrawExpandTabs copied
     bool ttfStarted;
     ECSSubscription settingChanged; // hears ecs.font change, the core's setting that the "ui" font follows
 } DRAW = {0};
@@ -810,9 +829,24 @@ static char *DrawFontPath(const char *name)
     return ECSPath_GetFull(&path, file) ? nullptr : path;
 }
 
-/// @brief Closes the sizes a font has open, such as when its file changes.
+/// @brief Frees a map of kept lines of text.
+static void DrawFreeTexts(DrawKeptText **texts)
+{
+    for (i64 i = 0; i < shlen(*texts); i++)
+    {
+        SDL_DestroySurface((*texts)[i].picture);
+    }
+
+    shfree(*texts);
+}
+
+/// @brief Closes the sizes a font has open, such as when its file changes, and forgets every kept line of text, as the font may have drawn it.
 static void DrawCloseSizes(DrawFont *font)
 {
+    DrawFreeTexts(&DRAW.texts);
+    DrawFreeTexts(&DRAW.before);
+    DRAW.textBytes = 0;
+
     for (usz i = 0; i < arrlenu(font->sizes); i++)
     {
         TTF_CloseFont(font->sizes[i].font);
@@ -1048,39 +1082,16 @@ static const char *DrawExpandTabs(const char *text)
     return DRAW.expanded;
 }
 
-static void DrawMeasure(void *font, const char *text, f32 size, f32 scale, f32 *retWidth, f32 *retLineHeight);
-
-static f32 DrawText(ECSSurface *surface, void *font, const char *text, f32 x, f32 y, f32 size, ECSColor color)
+/// @brief Gives the line that a text starts with, and moves the text on to the next line, or to nullptr after the last.
+/// @param retLength Gets the line's length, without its line break.
+static const char *DrawTakeLine(const char **text, usz *retLength)
 {
-    if (text[0] == '\0' || surface->scale <= 0.0f)
-    {
-        return 0.0f;
-    }
-
-    TTF_Font *opened = DrawFindOrOpenSize(font, size * surface->scale);
-    SDL_Surface *target = opened == nullptr ? nullptr : DrawWrapSurface(surface);
-
-    if (target == nullptr)
-    {
-        return 0.0f;
-    }
-
-    TTF_Text *drawn = TTF_CreateText(DRAW.engine, opened, DrawExpandTabs(text), 0);
-
-    if (drawn != nullptr)
-    {
-        TTF_SetTextColor(drawn, (Uint8)(color >> 16u), (Uint8)(color >> 8u), (Uint8)color, (Uint8)(color >> 24u));
-        TTF_DrawSurfaceText(drawn, (int)SDL_roundf(x * surface->scale), (int)SDL_roundf(y * surface->scale), target);
-        TTF_DestroyText(drawn);
-    }
-
-    SDL_DestroySurface(target);
-
-    // the width is the one measure gives, so text drawn after it starts where it would in a line measured whole
-    f32 width = 0.0f;
-    f32 lineHeight = 0.0f;
-    DrawMeasure(font, text, size, surface->scale, &width, &lineHeight);
-    return width;
+    const char *line = *text;
+    const char *end = SDL_strchr(line, '\n');
+    usz length = end == nullptr ? SDL_strlen(line) : (usz)(end - line);
+    *retLength = length > 0 && line[length - 1] == '\r' ? length - 1 : length;
+    *text = end == nullptr ? nullptr : end + 1;
+    return line;
 }
 
 static void DrawMeasure(void *font, const char *text, f32 size, f32 scale, f32 *retWidth, f32 *retLineHeight)
@@ -1098,15 +1109,182 @@ static void DrawMeasure(void *font, const char *text, f32 size, f32 scale, f32 *
     // the text is measured at the size it is drawn at, as a font's glyphs do not grow evenly with its size
     scale = scale > 0.0f ? scale : 1.0f;
     TTF_Font *opened = DrawFindOrOpenSize(measured, size * scale);
-    int width = 0;
+    int widest = 0;
 
-    if (opened != nullptr)
+    for (const char *rest = opened == nullptr ? nullptr : DrawExpandTabs(text); rest != nullptr;)
     {
-        TTF_GetStringSize(opened, DrawExpandTabs(text), 0, &width, nullptr);
+        usz length = 0;
+        const char *line = DrawTakeLine(&rest, &length);
+        int width = 0;
+
+        // SDL_ttf takes a length of 0 as the whole text
+        if (length > 0)
+        {
+            TTF_GetStringSize(opened, line, length, &width, nullptr);
+        }
+
+        widest = SDL_max(widest, width);
     }
 
-    *retWidth = (f32)width / scale;
+    *retWidth = (f32)widest / scale;
     *retLineHeight = opened == nullptr ? 0.0f : (f32)TTF_GetFontHeight(opened) / scale;
+}
+
+/// @brief Writes the key of a line of text: its open font's pointer and its colour, each byte as two letters, since a zero byte would end the key, then its words.
+static void DrawWriteTextKey(const TTF_Font *opened, ECSColor color, const char *line, usz length)
+{
+    const uintptr_t look[] = {(uintptr_t)opened, color};
+    u8 bytes[sizeof(look)];
+    SDL_memcpy(bytes, look, sizeof(look));
+    arrsetlen(DRAW.textKey, DRAW_KEY_LETTERS + length + 1);
+
+    for (usz i = 0; i < SDL_arraysize(bytes); i++)
+    {
+        DRAW.textKey[2 * i] = (char)('a' + ((unsigned)bytes[i] >> 4U));
+        DRAW.textKey[2 * i + 1] = (char)('a' + ((unsigned)bytes[i] & 15U));
+    }
+
+    SDL_memcpy(DRAW.textKey + DRAW_KEY_LETTERS, line, length);
+    DRAW.textKey[DRAW_KEY_LETTERS + length] = '\0';
+}
+
+/// @brief Keeps a line of text by the key that was written last. Once the lines drawn last take DRAW_KEPT_BYTES, those before them are forgotten, so a panel's words are drawn
+/// once, and a counter that changes in each frame does not fill the memory.
+/// @param target What the line is drawn into: a large one, as on a screen of 4K, keeps all the lines that fill it.
+/// @return The line, which the kept ones own, until the next one is kept.
+static const DrawKeptText *DrawKeepText(const SDL_Surface *target, DrawKeptText text)
+{
+    usz bytes = arrlenu(DRAW.textKey) + (text.picture == nullptr ? 0 : (usz)text.picture->pitch * (usz)text.picture->h);
+
+    if (DRAW.textBytes + bytes > SDL_max(DRAW_KEPT_BYTES, (usz)target->pitch * (usz)target->h))
+    {
+        DrawFreeTexts(&DRAW.before);
+        DRAW.before = DRAW.texts;
+        DRAW.texts = nullptr;
+        DRAW.textBytes = 0;
+    }
+
+    if (DRAW.texts == nullptr)
+    {
+        sh_new_strdup(DRAW.texts);
+    }
+
+    text.key = DRAW.textKey;
+    shputs(DRAW.texts, text);
+    DRAW.textBytes += bytes;
+    return &DRAW.texts[shgeti(DRAW.texts, DRAW.textKey)];
+}
+
+/// @brief Finds a kept line of text by the key that was written last. One of those drawn before is one of the last then.
+/// @return The line, as DrawKeepText gives it, or nullptr if it is not kept.
+static const DrawKeptText *DrawFindKeptText(const SDL_Surface *target)
+{
+    i64 found = DRAW.texts == nullptr ? -1 : shgeti(DRAW.texts, DRAW.textKey);
+
+    if (found >= 0)
+    {
+        return &DRAW.texts[found];
+    }
+
+    found = DRAW.before == nullptr ? -1 : shgeti(DRAW.before, DRAW.textKey);
+
+    if (found < 0)
+    {
+        return nullptr;
+    }
+
+    DrawKeptText text = DRAW.before[found];
+    DRAW.before[found].picture = nullptr;
+    return DrawKeepText(target, text);
+}
+
+/// @brief Makes the picture of the line of text whose key was written last. It has the line's colour, so SDL blends many of its pixels at once; a white glyph that takes its colour as
+/// it is blended goes pixel by pixel.
+/// @param pixels The font's size in pixels, at which it is opened.
+/// @param room How many pixels of the line can show. The picture of a line wider than DRAW_KEPT_WIDTH ends there, so a long one costs no more than what shows of it.
+static DrawKeptText DrawMakeText(DrawFont *font, TTF_Font *opened, f32 pixels, ECSColor color, int room)
+{
+    const char *words = DRAW.textKey + DRAW_KEY_LETTERS;
+    const SDL_Color ink = {(Uint8)(color >> 16u), (Uint8)(color >> 8u), (Uint8)color, (Uint8)(color >> 24u)};
+    DrawKeptText made = {0};
+    f32 lineHeight = 0.0f;
+    DrawMeasure(font, words, pixels, 1.0f, &made.width, &lineHeight);
+
+    // SDL_ttf draws a colour without alpha as an opaque one
+    if (words[0] == '\0' || ink.a == 0)
+    {
+        return made;
+    }
+
+    const char *expanded = DrawExpandTabs(words);
+    usz length = 0; // the whole line
+
+    if (made.width > DRAW_KEPT_WIDTH)
+    {
+        // whole glyphs are counted, so there is room for the one that the edge cuts
+        TTF_MeasureString(opened, expanded, 0, SDL_max(room, 0) + 2 * (int)lineHeight, nullptr, &length);
+    }
+
+    made.picture = TTF_RenderText_Blended_Wrapped(opened, expanded, length, ink, 0);
+    return made;
+}
+
+/// @brief Draws the line of text whose key was written last with its top left at a place, from its kept picture, or from one that it makes, and keeps when the line is not too wide.
+/// @return The line's width, in pixels.
+static f32 DrawTextLine(SDL_Surface *target, DrawFont *font, TTF_Font *opened, f32 pixels, ECSColor color, SDL_Rect place)
+{
+    const DrawKeptText *kept = DrawFindKeptText(target);
+    DrawKeptText line = kept != nullptr ? *kept : DrawMakeText(font, opened, pixels, color, target->w - place.x);
+
+    if (line.picture != nullptr)
+    {
+        SDL_BlitSurface(line.picture, nullptr, target, &place);
+    }
+
+    if (kept == nullptr && line.width <= DRAW_KEPT_WIDTH)
+    {
+        DrawKeepText(target, line);
+    }
+    else if (kept == nullptr)
+    {
+        SDL_DestroySurface(line.picture);
+    }
+
+    return line.width;
+}
+
+static f32 DrawText(ECSSurface *surface, void *font, const char *text, f32 x, f32 y, f32 size, ECSColor color)
+{
+    if (text[0] == '\0' || surface->scale <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    f32 pixels = size * surface->scale;
+    TTF_Font *opened = DrawFindOrOpenSize(font, pixels);
+    SDL_Surface *target = opened == nullptr ? nullptr : DrawWrapSurface(surface);
+
+    if (target == nullptr)
+    {
+        return 0.0f;
+    }
+
+    SDL_Rect place = {.x = (int)SDL_roundf(x * surface->scale), .y = (int)SDL_roundf(y * surface->scale)};
+    f32 widest = 0.0f;
+
+    // the width is the one measure gives, so text drawn after it starts where it would in a line measured whole
+    for (const char *rest = text; rest != nullptr;)
+    {
+        usz length = 0;
+        const char *line = DrawTakeLine(&rest, &length);
+        DrawWriteTextKey(opened, color, line, length);
+        f32 width = DrawTextLine(target, font, opened, pixels, color, place);
+        widest = SDL_max(widest, width);
+        place.y += TTF_GetFontLineSkip(opened);
+    }
+
+    SDL_DestroySurface(target);
+    return widest / surface->scale;
 }
 
 #pragma endregion Text
@@ -1173,7 +1351,7 @@ static void DrawClipTo(ECSSurface *surface, f32 x, f32 y, f32 width, f32 height,
 
 #pragma endregion Clipping
 
-/// @brief Frees the fonts and the text engine, and stops SDL_ttf. The Destroy function of the plugin.
+/// @brief Frees the fonts and the kept texts, and stops SDL_ttf. The Destroy function of the plugin.
 static void DrawFree(void *data)
 {
     (void)data;
@@ -1188,11 +1366,6 @@ static void DrawFree(void *data)
 
     ECSEvent_Unsubscribe(&DRAW.settingChanged);
 
-    if (DRAW.engine != nullptr)
-    {
-        TTF_DestroySurfaceTextEngine(DRAW.engine);
-    }
-
     // SDL_ttf counts its starts, so the core's own use goes on
     if (DRAW.ttfStarted)
     {
@@ -1201,6 +1374,7 @@ static void DrawFree(void *data)
 
     arrfree(DRAW.fonts);
     arrfree(DRAW.clips);
+    arrfree(DRAW.textKey);
     arrfree(DRAW.expanded);
     SDL_zero(DRAW);
 }
@@ -1211,9 +1385,8 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 {
     DRAW.plugin = plugin;
     DRAW.ttfStarted = TTF_Init();
-    DRAW.engine = DRAW.ttfStarted ? TTF_CreateSurfaceTextEngine() : nullptr;
 
-    if (DRAW.engine == nullptr)
+    if (!DRAW.ttfStarted)
     {
         ECS_LogError(plugin, "Cannot start SDL_ttf: %s", SDL_GetError());
         DrawFree(nullptr);
@@ -1393,22 +1566,22 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param text The text, in UTF-8\n"
          "@return The text without tabs; C reads it only until the next call"},
         {"text", (ECSFunction)DrawText, "float(handle<ecs.surface> surface, handle<draw.font> font, string text, float x, float y, float size, color color)",
-         "Draw text with its line's top left at a position, and give its width\n"
+         "Draw text with its first line's top left at a position, and give its width; a new line in it starts a line below\n"
          "@param surface The panel's surface, as its Draw gives it; draw draws only into pixels surfaces\n"
          "@param font The font\n"
          "@param text The text, in UTF-8\n"
-         "@param x The line's left, in layout units\n"
-         "@param y The line's top, in layout units\n"
+         "@param x The lines' left, in layout units\n"
+         "@param y The first line's top, in layout units\n"
          "@param size The font size, in layout units\n"
          "@param color The colour, blended by its alpha\n"
-         "@return The text's width, in layout units, or 0 if nothing is drawn"},
+         "@return The text's width, in layout units, which is its widest line's; 0 if nothing is drawn"},
         {"measure", (ECSFunction)DrawMeasure, "void(handle<draw.font> font, string text, float size, float scale, out float width, out float lineHeight)",
          "Give the width and the line height of a text\n"
          "@param font The font\n"
          "@param text The text, in UTF-8\n"
          "@param size The font size, in layout units\n"
          "@param scale The scale of the surface the text is drawn into, as the text is measured at the size it is drawn at; 1 without a surface\n"
-         "@param width Gets the text's width, in layout units, or 0 if the font cannot be opened\n"
+         "@param width Gets the text's width, in layout units, which is its widest line's; 0 if the font cannot be opened\n"
          "@param lineHeight Gets the font's line height, in layout units, or 0 if the font cannot be opened"},
         {"clip", (ECSFunction)DrawClipTo, "void(handle<ecs.surface> surface, float x, float y, float width, float height, fn<void()> body)",
          "Draw only inside a rectangle while a function runs\n"
