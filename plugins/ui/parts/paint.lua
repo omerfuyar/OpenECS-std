@@ -238,19 +238,23 @@ function inside.typed()
   elseif editing then
     draw.text(surface, font, "Press a key", box.x + size.paddingX, textY, textSize, "textDim")
   else
+    local shown, unit = node.text, node.unit
+
     -- a dragged number shows the number the drag gives, before the panel has taken it
-    local drag = state.numberDrag
-    local shown = drag and drag.id == node.id and drag.shown and inside.numberText(node, drag.shown) or node.isNumber and inside.numberText(node, node.value) or node.text
+    if node.isNumber then
+      local drag = state.numberDrag
+      shown, unit = inside.shownNumber(node, drag and drag.id == node.id and drag.shown or node.value)
+    end
+
     -- an empty field shows its placeholder, dimmed, until it is typed in
     if shown == "" and node.placeholder then
       draw.text(surface, font, ellipsize(font, tostring(node.placeholder), textSize, room), box.x + size.paddingX, textY, textSize, "textDim")
     else
       -- a number's unit, dimmed, at the field's right end, and the number before it
-      local unitWidth = 0
+      local unitWidth = unit and inside.unitWidth(node) or 0
 
-      if node.unit then
-        unitWidth = measureText(font, node.unit, textSize) + size.paddingX / 2
-        draw.text(surface, font, node.unit, box.x + box.width - size.paddingX - unitWidth + size.paddingX / 2, textY, textSize, "textDim")
+      if unit then
+        draw.text(surface, font, unit, box.x + box.width - size.paddingX - unitWidth + size.paddingX / 2, textY, textSize, "textDim")
       end
 
       -- with align "end", the text that is not typed in stands at the field's right

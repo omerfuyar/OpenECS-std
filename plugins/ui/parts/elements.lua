@@ -5,7 +5,7 @@ local vars = shared.vars
 
 local ecs, newTable, clearTable, size, PROPS = shared.ecs, shared.newTable, shared.clearTable, shared.size, shared.PROPS
 local styles, fontSize, fontOf, measureText, inside = shared.styles, shared.fontSize, shared.fontOf, shared.measureText, shared.inside
-local clamp, snap, shallowCopy = shared.clamp, shared.snap, shared.shallowCopy
+local clamp, snap, shallowCopy, ellipsize, widestOf = shared.clamp, shared.snap, shared.shallowCopy, shared.ellipsize, shared.widestOf
 
 -- a number field's or slider's number, kept from min to max and rounded to step from min, or from 0
 local function snapNumber(node, number)
@@ -17,20 +17,82 @@ local function formatNumber(number)
   return ("%.14g"):format(number)
 end
 
--- a number as a number field shows it while it is not typed in: with digits, at most that many after the point, without the zeros at the
--- end, so 120.0004 shows 120 with 3; typing in it shows the whole number, as formatNumber gives it
-function inside.numberText(node, number)
-  if not node.digits then
-    return formatNumber(number)
+-- a number with at most some digits after its point, a half rounded away from 0, and without the zeros at the end, so 120.0004 gives 120
+-- with 3, and 128.25 gives 128.3 with 1
+local function roundedText(number, digits)
+  local scaled = math.abs(number) * 10 ^ digits
+
+  -- a number too large for a double's 53 bits to hold a digit after its point stays as it is
+  if scaled < 2 ^ 52 then
+    number = (number < 0 and -1 or 1) * math.floor(scaled + 0.5) / 10 ^ digits
   end
 
-  local text = ("%." .. node.digits .. "f"):format(number)
+  local text = ("%." .. digits .. "f"):format(number)
 
-  if node.digits > 0 then
+  if digits > 0 then
     text = text:gsub("0+$", ""):gsub("%.$", "")
   end
 
   return text == "-0" and "0" or text
+end
+
+local DIGITS = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" }
+
+-- the room that a number field's unit takes beside the number, 0 without one
+function inside.unitWidth(node)
+  return node.unit and measureText(fontOf(node), node.unit, node.size or fontSize()) + size.paddingX / 2 or 0
+end
+
+-- the width that four digits and a sign take in a control, with its padding: a number field that shares a row is never narrower (DESIGN 5)
+function inside.digitsWidth(node)
+  local font, textSize = fontOf(node), node.size or fontSize()
+  return 4 * widestOf(font, DIGITS, textSize) + measureText(font, "-", textSize) + 2 * size.paddingX
+end
+
+-- a number with as many of its field's digits after the point as fit in a width; nil when not even its whole part does
+local function fittedText(node, number, room)
+  local font, textSize = fontOf(node), node.size or fontSize()
+
+  for digits = node.digits, 0, -1 do
+    local text = roundedText(number, digits)
+
+    if measureText(font, text, textSize) <= room then
+      return text
+    end
+  end
+
+  return nil
+end
+
+-- a number as its field shows it while it is not typed in: where the field has no room for all of it, its digits after the point go first,
+-- then its unit, and only then is it cut (DESIGN 5). Gives the text, and the unit if it shows beside it; typing in the field shows the
+-- whole number, as formatNumber gives it
+function inside.shownNumber(node, number)
+  local room = node.layout.width - 2 * size.paddingX
+  local text = fittedText(node, number, room - inside.unitWidth(node))
+
+  if text then
+    return text, node.unit
+  end
+
+  return fittedText(node, number, room) or ellipsize(fontOf(node), roundedText(number, 0), node.size or fontSize(), room), nil
+end
+
+-- the whole number of a field that shows less of it, with its unit, for its tooltip (DESIGN 5); nil for another element, and while the
+-- number shows whole, or is typed in, as the field shows all of it then
+function inside.hiddenNumber(node, state)
+  if not node.isNumber or state.editing == node.id then
+    return nil
+  end
+
+  local text, unit = inside.shownNumber(node, node.value)
+  local whole = formatNumber(node.value)
+
+  if unit == node.unit and tonumber(text) == tonumber(whole) then
+    return nil
+  end
+
+  return whole .. (node.unit and " " .. node.unit or "")
 end
 
 -- element constructors -------------------------------------------------------

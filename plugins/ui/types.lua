@@ -79,7 +79,7 @@
 ---@class ui.ContainerProps: ui.Props
 ---@field onClick? fun(clicks: integer) Gets the press's place in a row of quick presses, as the system counts them: 2 for a double click, and 1
 ---for a key.
----@field wrap? boolean A row in a column puts the children that do not fit the rest of a line on the next line.
+---@field wrap? boolean A row in a column puts the children that do not fit the rest of a line on the next line; without it, only a row with a control does, such as a field, once the control has no room.
 
 ---A scroll element; it needs an id, which keeps its offset.
 ---@class ui.ScrollProps: ui.Props
