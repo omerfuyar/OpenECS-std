@@ -1,5 +1,5 @@
--- The launcher: lists the presets, and opens the tool of the one the user chooses (DESIGN 13), and under them OpenECS's folders, which it
--- opens in the system's file manager. It is built with the ui standard plugin.
+-- The launcher: lists the presets, and opens the tool of the one the user chooses (DESIGN 13), or says how to get a tool while there is none,
+-- and under them OpenECS's folders, which it opens in the system's file manager. It is built with the ui standard plugin.
 
 local ecs = require("ecs")
 
@@ -8,8 +8,12 @@ local ui = require("ui")
 -- ui's own styles, which the first-party views share so they look alike
 local STYLES = ui.styles()
 
--- version of a list's saved state: the entry that was chosen, by its name or its folder's; ui keeps whether Folders is closed beside it
+-- version of a list's saved state: the entry that was chosen, by its name, its folder's or its link's; ui keeps whether Folders is closed
+-- beside it
 local STATE_VERSION = 5
+
+-- the page of the template, which a new tool starts from
+local TEMPLATE = "https://github.com/omerfuyar/OpenECS-template"
 
 -- OpenECS's folders and its log, as ecs.path.known names them, in the order the section shows them (DESIGN 16)
 local FOLDERS = {
@@ -49,6 +53,20 @@ local function readEntries()
   return entries
 end
 
+-- the ways to a first tool, which stand in place of the tools while there are none: the template's page, the examples, where OpenECS came
+-- with them, and a preset's file, such as an example's
+local function readLinks()
+  local examples = ecs.path.known("examples")
+  local links = { { link = "template", icon = "folderPackage", title = "The template on GitHub", detail = TEMPLATE } }
+
+  if examples then
+    links[#links + 1] = { link = "examples", icon = "folder", title = "The folder of the examples", detail = examples }
+  end
+
+  links[#links + 1] = { link = "preset", icon = "fileCode", title = "Open a preset…", detail = "any preset.lua on this computer" }
+  return links
+end
+
 -- the folders that OpenECS has, each with its path; one it does not have, as OpenECS's own folders in a test, is left out
 local function readFolders()
   local folders = {}
@@ -57,7 +75,7 @@ local function readFolders()
     local path = ecs.path.known(folder.folder)
 
     if path then
-      folders[#folders + 1] = { folder = folder.folder, title = folder.title, tooltip = folder.tooltip, detail = path }
+      folders[#folders + 1] = { folder = folder.folder, icon = folder.folder == "log" and "fileText" or "folder", title = folder.title, tooltip = folder.tooltip, detail = path }
     end
   end
 
@@ -68,19 +86,26 @@ end
 local Launcher = {}
 Launcher.__index = Launcher
 
--- whether an entry is the same as one chosen before: a tool by its name, a folder by which it is
-local function same(entry, chosen)
-  return chosen ~= nil and (entry.folder ~= nil and entry.folder == chosen.folder or entry.folder == nil and chosen.folder == nil and entry.name == chosen.name)
+-- what names an entry where it is chosen: a tool's name, a folder's or a link's
+local function nameOf(entry)
+  return { name = entry.name, folder = entry.folder, link = entry.link }
 end
 
--- reads the list again, the tools and the folders that match the search by title, name, date or path, and keeps the chosen entry chosen
--- if it is still there, or chooses the first
-function Launcher:refresh()
-  self.entries, self.folders = {}, {}
-  local shown = false
+-- whether an entry is the same as one chosen before
+local function same(entry, chosen)
+  return chosen ~= nil and entry.name == chosen.name and entry.folder == chosen.folder and entry.link == chosen.link
+end
 
-  for _, entry in ipairs(readEntries()) do
-    if ui.matches(self.query, table.concat({ entry.title or "", entry.name or "", entry.detail or "" }, "\n")) then
+-- reads the list again, the tools and the folders that match the search by title, name, date or path, or the links while there is no tool
+-- and no search, and keeps the chosen entry chosen if it is still there, or chooses the first
+function Launcher:refresh()
+  self.entries, self.folders, self.failure = {}, {}, nil
+  local shown = false
+  local tools = readEntries()
+  self.linked = #tools == 0 and self.query == ""
+
+  for _, entry in ipairs(self.linked and readLinks() or tools) do
+    if self.linked or ui.matches(self.query, table.concat({ entry.title or "", entry.name or "", entry.detail or "" }, "\n")) then
       self.entries[#self.entries + 1] = entry
       shown = shown or same(entry, self.chosen)
     end
@@ -95,13 +120,13 @@ function Launcher:refresh()
 
   if not shown then
     local first = self.entries[1] or self.folders[1]
-    self.chosen = first and { name = first.name, folder = first.folder }
+    self.chosen = first and nameOf(first)
   end
 
   self.panel:redraw()
 end
 
--- the chosen entry, a tool or a folder, or nil when none matches the search
+-- the chosen entry, a tool, a link or a folder, or nil when none matches the search
 function Launcher:chosenEntry()
   for _, entries in ipairs({ self.entries, self.folders }) do
     for _, entry in ipairs(entries) do
@@ -112,87 +137,100 @@ function Launcher:chosenEntry()
   end
 end
 
--- opens an entry: a tool, which starts from its last session if it keeps one, or a folder in the system's file manager, or the log with
--- the system's program for it
-local function open(entry)
+-- opens a folder in the system's file manager, or a file, such as the log, with the system's program for it; gives whether it could
+local function openPath(path)
+  -- a file:// URL has a full path with slashes, which starts with one: /home on Linux, /C:/ on Windows
+  local full = ecs.path.full(path)
+  return ecs.app.openURL("file://" .. (full:sub(1, 1) == "/" and "" or "/") .. full)
+end
+
+-- shows above the list why an entry is not opened, until the next one is; the core's messages start small, as they go into others
+function Launcher:tell(ok, message)
+  self.failure = not ok and message:sub(1, 1):upper() .. message:sub(2) .. "." or nil
+  self.panel:redraw()
+end
+
+-- asks for a preset's file, and opens its tool; the dialog starts at the examples, which show what a preset is
+function Launcher:choosePreset()
+  local desc = { type = "openFile", filters = { { name = "Presets", pattern = "lua" } }, location = ecs.path.known("examples") }
+
+  self:tell(ecs.dialog.show(desc, function(files)
+    -- the panel may be closed while the dialog waits
+    if files and lists[self.panel] == self then
+      self:tell(ecs.session.openPreset(files[1]))
+    end
+  end))
+end
+
+-- opens an entry: a tool, which starts from its last session if it keeps one, a folder or the log, or a link
+function Launcher:open(entry)
   if not entry then
     return
-  end
-
-  if entry.folder then
-    -- a file:// URL has a full path with slashes, which starts with one: /home on Linux, /C:/ on Windows
-    local path = ecs.path.full(entry.detail)
-    ecs.app.openURL("file://" .. (path:sub(1, 1) == "/" and "" or "/") .. path)
-    return
-  end
-
-  local ok, message = ecs.session.openPreset(entry.path)
-
-  if not ok then
-    ecs.log.warn(message or "The entry is not opened.")
+  elseif entry.link == "preset" then
+    self:choosePreset()
+  elseif entry.link == "template" then
+    self:tell(ecs.app.openURL(TEMPLATE), ("the system did not open %s"):format(TEMPLATE))
+  elseif entry.folder or entry.link then
+    self:tell(openPath(entry.detail), ("the system did not open %s"):format(entry.detail))
+  else
+    self:tell(ecs.session.openPreset(entry.path))
   end
 end
 
--- a section of entries, with a list of its own, whose rows a click, or Return on the chosen one, opens
-function Launcher:section(title, id, entries, rows, props)
-  local chosen
+-- a section of entries, with a list of its own, whose rows a click, or Return on the chosen one, opens; note is a text above the list, if any
+function Launcher:section(title, id, entries, props, note)
+  local rows, chosen = {}, nil
 
   for index, entry in ipairs(entries) do
     chosen = same(entry, self.chosen) and index or chosen
-  end
-
-  props.id = id
-  return ui.section(title, props, {
-    ui.list({
-      id = "list:" .. id,
-      selected = chosen,
-      onSelect = function(index)
-        self.chosen = { name = entries[index].name, folder = entries[index].folder }
-        self.panel:redraw()
-      end,
-      onClick = function(index)
-        open(entries[index])
-      end,
-    }, rows),
-  })
-end
-
--- the list's elements: the search, a section of the tools, then a section of OpenECS's folders, each with a list of its own; ui keeps
--- whether Folders is closed, and a search shows it open (DESIGN 5)
-function Launcher:view()
-  local rows, sections = {}, {}
-
-  for _, entry in ipairs(self.entries) do
-    rows[#rows + 1] = ui.row({ style = STYLES.item }, {
+    rows[index] = ui.row({ style = STYLES.item, tooltip = entry.tooltip }, {
+      entry.icon and ui.icon(entry.icon, { color = "accent" }) or false,
       ui.text(entry.title),
       ui.text(entry.detail, { style = STYLES.note }),
     })
   end
 
-  if #rows > 0 then
-    sections[#sections + 1] = self:section("Tools", "tools", self.entries, rows, { fold = false })
+  props.id = id
+  return ui.section(title, props, {
+    note and ui.text(note, { color = "textDim", wrap = true }) or false,
+    ui.list({
+      id = "list:" .. id,
+      selected = chosen,
+      onSelect = function(index)
+        self.chosen = nameOf(entries[index])
+        self.panel:redraw()
+      end,
+      onClick = function(index)
+        self:open(entries[index])
+      end,
+    }, rows),
+  })
+end
+
+-- the list's elements: the search, a section of the tools, or of the ways to a first one, then a section of OpenECS's folders, each with a
+-- list of its own; ui keeps whether Folders is closed, and a search shows it open (DESIGN 5)
+function Launcher:view()
+  local sections = {}
+
+  if self.failure then
+    sections[1] = ui.notice("error", self.failure)
+  end
+
+  if #self.entries > 0 then
+    local note = self.linked and (ecs.path.known("examples") and "No tools yet. Make one from the template, or open an example's preset.lua:"
+      or "No tools yet. Make one from the template:") or nil
+    sections[#sections + 1] = self:section("Tools", "tools", self.entries, { fold = false }, note)
   else
-    local empty = self.query ~= "" and "No tool matches the search." or "There are no presets."
-    sections[#sections + 1] = ui.text(empty, { color = "textDim" })
+    sections[#sections + 1] = ui.text(#self.folders > 0 and "No tool matches the search." or "Nothing matches the search.", { color = "textDim" })
   end
 
   if #self.folders > 0 then
-    local folderRows = {}
-
-    for _, folder in ipairs(self.folders) do
-      folderRows[#folderRows + 1] = ui.row({ style = STYLES.item, tooltip = folder.tooltip }, {
-        ui.icon(folder.folder == "log" and "fileText" or "folder", { color = "accent" }),
-        ui.text(folder.title),
-        ui.text(folder.detail, { style = STYLES.note }),
-      })
-    end
-
-    sections[#sections + 1] = self:section("Folders", "folders", self.folders, folderRows, { open = self.query ~= "" or nil })
+    sections[#sections + 1] = self:section("Folders", "folders", self.folders, { open = self.query ~= "" or nil })
   end
 
   return ui.column({ style = STYLES.view }, {
     ui.search(self.query, {
-      placeholder = "Search tools",
+      placeholder = "Search tools and folders",
       results = #self.entries > 0 and "list:tools" or "list:folders",
       onChange = function(query)
         self.query = query
@@ -200,7 +238,7 @@ function Launcher:view()
       end,
       -- Return opens the chosen entry, so a search and Return open a tool or a folder
       onSubmit = function()
-        open(self:chosenEntry())
+        self:open(self:chosenEntry())
       end,
     }),
     ui.scroll({ id = "list", grow = 1, gap = 8 }, sections),
@@ -236,6 +274,11 @@ function Launcher:saveState()
   return { selected = self.chosen }
 end
 
+-- what a test reads of the panel (OpenECS DESIGN 4.1)
+function Launcher:testState()
+  return { failure = self.failure }
+end
+
 function Launcher:event(event)
   if event.type == "shown" then
     self:refresh()
@@ -250,6 +293,7 @@ ecs.panel.registerType(ui.panelType({
   create = Launcher.create,
   destroy = Launcher.destroy,
   saveState = Launcher.saveState,
+  testState = Launcher.testState,
   view = Launcher.view,
   event = Launcher.event,
 }))
