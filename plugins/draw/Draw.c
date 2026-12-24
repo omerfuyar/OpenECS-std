@@ -27,7 +27,7 @@
 typedef struct DrawFontSize
 {
     i32 pixels;
-    TTF_Font *font;
+    TTF_Font *font; // or nullptr if it cannot be opened, which is tried and said once
 } DrawFontSize;
 
 /// @brief A font: a TrueType file, opened at each size asked for. Its handle, draw.font, lives as long as the plugin.
@@ -79,6 +79,7 @@ static struct
     char *textKey;        // stb_ds array: the key of the line being drawn, kept between draws
     char *expanded;       // stb_ds array: the last text that DrawExpandTabs copied
     bool ttfStarted;
+    bool monoReported;              // the log says that draw.monoFont names no font
     ECSSubscription settingChanged; // hears ecs.font change, the core's setting that the "ui" font follows
 } DRAW = {0};
 
@@ -819,14 +820,54 @@ static void DrawDrawImage(ECSSurface *surface, void *imageHandle, f32 x, f32 y, 
 
 #pragma region Text
 
-/// @brief Finds the file of a font name: "ui" is the core's font, "mono" the setting draw.monoFont, and anything else a path. A relative path starts at the executable's folder.
-/// @return The path, to free with SDL_free, or nullptr if out of memory.
+/// @brief Finds a font file, whose relative path starts at the executable's folder.
+/// @return The full path, to free with SDL_free, or nullptr if no font can be opened there; SDL_GetError says why.
+static char *DrawFindFontFile(const char *file)
+{
+    char *path = nullptr;
+    TTF_Font *font = ECSPath_GetFull(&path, file) ? nullptr : TTF_OpenFont(path, 1.0f);
+
+    if (font == nullptr)
+    {
+        SDL_free(path);
+        return nullptr;
+    }
+
+    TTF_CloseFont(font);
+    return path;
+}
+
+/// @brief Finds the file of a font name: "ui" is the core's font, "mono" the setting draw.monoFont, and anything else a path. When a setting names no font, its default takes the place.
+/// @return The path, to free with SDL_free, or nullptr if no font can be opened there; SDL_GetError says why.
 static char *DrawFontPath(const char *name)
 {
-    const char *file = SDL_strcmp(name, "ui") == 0 ? ECSValue_GetString(ECSSetting_Get("ecs.font"), "") : SDL_strcmp(name, "mono") == 0 ? ECSValue_GetString(ECSSetting_Get("draw.monoFont"), "")
-                                                                                                                                        : name;
-    char *path = nullptr;
-    return ECSPath_GetFull(&path, file) ? nullptr : path;
+    bool mono = SDL_strcmp(name, "mono") == 0;
+    const char *setting = mono ? "draw.monoFont" : SDL_strcmp(name, "ui") == 0 ? "ecs.font"
+                                                                               : nullptr;
+    const char *file = setting == nullptr ? name : ECSValue_GetString(ECSSetting_Get(setting), "");
+    char *path = DrawFindFontFile(file);
+
+    if (path != nullptr || setting == nullptr)
+    {
+        return path;
+    }
+
+    // the core itself says that ecs.font names no font; draw.monoFont is said once, and not for each style of it
+    if (mono && !DRAW.monoReported)
+    {
+        DRAW.monoReported = true;
+        ECS_LogWarn(DRAW.plugin, "Cannot open the font '%s' of the setting 'draw.monoFont': %s; the default font is used.", file, SDL_GetError());
+    }
+
+    ECSValue *explanation = nullptr;
+
+    if (!ECSValue_Create(&explanation) && !ECSSetting_Explain(setting, explanation))
+    {
+        path = DrawFindFontFile(ECSValue_GetString(ECSValue_GetTableField(explanation, "default"), ""));
+    }
+
+    ECSValue_Destroy(&explanation);
+    return path;
 }
 
 /// @brief Frees a map of kept lines of text.
@@ -894,7 +935,7 @@ static bool DrawReadStyle(const char *text, TTF_FontStyleFlags *retStyle)
 }
 
 /// @brief Finds the font of a name in a style, and adds it the first time it is asked for.
-/// @return The font, or nullptr if out of memory.
+/// @return The font, or nullptr if its file cannot be opened, or if out of memory; SDL_GetError says why.
 static DrawFont *DrawFindOrAddStyledFont(const char *name, TTF_FontStyleFlags style)
 {
     for (usz i = 0; i < arrlenu(DRAW.fonts); i++)
@@ -935,7 +976,7 @@ static void *DrawFindOrAddFont(const char *name, const char **retError)
 
     if (font == nullptr)
     {
-        ECS_Fail(DRAW.plugin, retError, "out of memory");
+        ECS_Fail(DRAW.plugin, retError, "Cannot open the font '%s': %s", name, SDL_GetError());
     }
 
     return font;
@@ -955,14 +996,14 @@ static void *DrawStyledFont(const char *name, const char *style, const char **re
 
     if (font == nullptr)
     {
-        ECS_Fail(DRAW.plugin, retError, "out of memory");
+        ECS_Fail(DRAW.plugin, retError, "Cannot open the font '%s': %s", name, SDL_GetError());
     }
 
     return font;
 }
 
 /// @brief Finds a font at a size in pixels, and opens it the first time.
-/// @return The font, or nullptr if it cannot be opened; the reason is logged.
+/// @return The font, or nullptr if it cannot be opened, as when its file is gone since; the reason is logged once.
 static TTF_Font *DrawFindOrOpenSize(DrawFont *font, f32 pixels)
 {
     i32 size = (i32)SDL_max(1.0f, SDL_roundf(pixels));
@@ -980,10 +1021,12 @@ static TTF_Font *DrawFindOrOpenSize(DrawFont *font, f32 pixels)
     if (opened == nullptr)
     {
         ECS_LogError(DRAW.plugin, "Cannot open the font '%s' at %d pixels: %s", font->path, size, SDL_GetError());
-        return nullptr;
+    }
+    else
+    {
+        TTF_SetFontStyle(opened, font->style);
     }
 
-    TTF_SetFontStyle(opened, font->style);
     arrput(font->sizes, ((DrawFontSize){.pixels = size, .font = opened}));
     return opened;
 }
@@ -992,6 +1035,7 @@ static TTF_Font *DrawFindOrOpenSize(DrawFont *font, f32 pixels)
 static void DrawFontsChanged(void *data)
 {
     (void)data;
+    DRAW.monoReported = false;
 
     for (usz i = 0; i < arrlenu(DRAW.fonts); i++)
     {
@@ -1545,14 +1589,14 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"font", (ECSFunction)DrawFindOrAddFont, "handle<draw.font>(string name, out string error)",
          "Give a font: \"ui\", the interface's; \"mono\", a monospace one; or the path of a TrueType file\n"
          "@param name \"ui\", \"mono\" or a path; a relative path starts at the executable's folder\n"
-         "@param error Why there is no font, as memory ran out; nothing if there is one\n"
-         "@return The font, the same handle for the same name; a file that cannot be opened is reported when text is drawn"},
+         "@param error Why there is no font, such as a file that is gone or holds none; nothing if there is one\n"
+         "@return The font, the same handle for the same name, or nothing if the file cannot be opened; \"ui\" and \"mono\" are their setting's default then"},
         {"styledFont", (ECSFunction)DrawStyledFont, "handle<draw.font>(string name, string style, out string error)",
          "Give a font in a style, which SDL_ttf makes from the font's file, so it follows any font\n"
          "@param name \"ui\", \"mono\" or a path, as font takes\n"
          "@param style Words separated by spaces: bold, italic, underline and strike, such as \"bold italic\"; empty for the font itself\n"
-         "@param error Why there is no font, as memory ran out; nothing if there is one\n"
-         "@return The font, the same handle for the same name and style"},
+         "@param error Why there is no font, such as a file that is gone or holds none; nothing if there is one\n"
+         "@return The font, the same handle for the same name and style, or nothing if the file cannot be opened"},
         {"fontStyle", (ECSFunction)DrawFontStyle, "string(handle<draw.font> font)",
          "Give the style of a font, as styledFont takes it, for plugins that draw text in other ways, such as gpu\n"
          "@param font The font\n"

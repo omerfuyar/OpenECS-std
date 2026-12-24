@@ -143,13 +143,8 @@ local function fontOf(node)
   local font = vars.fonts[name]
 
   if font == nil then
-    font = draw.font(name)
-
-    -- a name that no font has yet is asked again, since a plugin may add the font later
-    if font == nil then
-      return fontOf({ font = name ~= "ui" and "ui" or nil })
-    end
-
+    -- draw says why a font cannot be opened, and the interface's font takes its place until a setting changes
+    font = draw.font(name) or draw.font("ui")
     vars.fonts[name] = font
   end
 
