@@ -1,4 +1,5 @@
--- The settings window: lists every setting with its value, and changes it in the user's settings file (DESIGN 12).
+-- The settings window: lists every setting with its value, and changes it for every tool or for this one alone, in the user's settings
+-- files (DESIGN 12).
 -- It is built with the ui standard plugin.
 
 local ecs = require("ecs")
@@ -7,8 +8,16 @@ local ui = require("ui")
 -- ui's own styles, which the first-party views share so they look alike
 local STYLES = ui.styles()
 
--- version of a window's saved state: the setting that was chosen; ui keeps the closed sections beside it
+-- version of a window's saved state: the setting that was chosen, and whether changes are for this tool alone; ui keeps the closed sections
+-- beside it
 local STATE_VERSION = 2
+
+-- what a change is for, as the bar shows it: each is a settings file of the user's (OpenECS DESIGN 12.3)
+local SCOPES = { "Every tool", "This tool" }
+local SCOPE_TOOLTIPS = { "Your changes are for every tool", "Your changes are for this tool alone" }
+
+-- the layers that give a setting its value, the highest first, but for a value set for the run (OpenECS DESIGN 12)
+local LAYERS = { "tool", "user", "preset", "theme", "default" }
 
 local windows = {} -- every open window's state, by its panel handle
 
@@ -114,9 +123,10 @@ end
 local Settings = {}
 Settings.__index = Settings
 
--- whether a setting matches the window's search, by its name, description, owner or value
+-- whether a setting matches the window's search, by its name, description, owner or value, or by "this tool" when the value is its own
 function Settings:matches(setting)
-  return ui.matches(self.query, table.concat({ setting.name, setting.description or "", setting.owner or "", show(setting.value) }, "\n"))
+  local own = setting.layer == "tool" and "this tool" or ""
+  return ui.matches(self.query, table.concat({ setting.name, setting.description or "", setting.owner or "", show(setting.value), own }, "\n"))
 end
 
 -- reads the settings again: those that match the search; the chosen one stays chosen while it shows, or the first is chosen
@@ -147,15 +157,37 @@ function Settings:chosenSetting()
   end
 end
 
-function Settings:set(setting, value)
-  local ok, message = ecs.setting.set(setting.name, value)
-
+-- shows the settings again after a change, and says why there is none
+function Settings:changed(setting, ok, message)
   if not ok then
     ecs.log.warn(message or ("'%s' is not changed."):format(setting.name))
   end
 
   self.invalid[setting.name] = nil
   self:refresh()
+end
+
+-- gives a setting a value where the bar says: for this tool alone, or for every tool, this one among them, so its own value goes first
+function Settings:set(setting, value)
+  local ok, message
+
+  if self.forTool then
+    ok, message = ecs.setting.setForTool(setting.name, value)
+  else
+    ok, message = ecs.setting.setForTool(setting.name, nil)
+
+    if ok then
+      ok, message = ecs.setting.set(setting.name, value)
+    end
+  end
+
+  self:changed(setting, ok, message)
+end
+
+-- takes the user's value in effect away: this tool's own, or the one for every tool
+function Settings:reset(setting)
+  local set = setting.layer == "tool" and ecs.setting.setForTool or ecs.setting.set
+  self:changed(setting, set(setting.name, nil))
 end
 
 -- the next value of a setting one step forward or back, or nil if the window does not step its type
@@ -253,37 +285,40 @@ function Settings:control(setting)
   return fieldElement
 end
 
--- the value a setting has without the user's: the preset's, the theme's or the default
-local function valueBelowUser(setting)
-  local layers = setting.layers or {}
+-- the value that a setting has once the one in effect is taken away: that of the next layer below it
+local function valueBelow(setting)
+  local layers, below = setting.layers or {}, false
 
-  if layers.preset ~= nil then
-    return layers.preset
-  elseif layers.theme ~= nil then
-    return layers.theme
+  for _, layer in ipairs(LAYERS) do
+    if below and layers[layer] ~= nil then
+      return layers[layer]
+    end
+
+    below = below or layer == setting.layer
   end
-
-  return layers.default
 end
 
 function Settings:settingRow(setting)
-  -- a setting that the user changed shows its name in the accent, and a button after its control that takes the change away
-  local changed = setting.layer == "user"
-  local reset = changed and ui.button({ ui.icon("reset") }, {
+  -- a setting that the user changed shows its name in the accent, with "this tool" beside it when the value is this tool's own, and a button
+  -- after its control that takes the value away; while changes are for this tool alone, a value for every tool has none
+  local own = setting.layer == "tool"
+  local changed = own or setting.layer == "user"
+  local reset = (own or changed and not self.forTool) and ui.button({ ui.icon("reset") }, {
     id = "reset:" .. setting.name,
     slot = "end",
-    tooltip = "Reset to " .. show(valueBelowUser(setting)),
+    tooltip = "Reset to " .. show(valueBelow(setting)),
     onClick = function()
-      self:set(setting, nil)
+      self:reset(setting)
     end,
   }) or false
 
+  local name = { { text = setting.name, color = changed and "accent" or nil }, own and { text = "  this tool", color = "textDim" } or nil }
+
   -- a property row, as every panel's, with the setting's description under it: the names of a section line up, and so do the controls
-  return ui.property({ { text = setting.name, color = changed and "accent" or nil } }, { id = "row:" .. setting.name, padding = 6, note = setting.description },
-    { self:control(setting), reset })
+  return ui.property(name, { id = "row:" .. setting.name, padding = 6, note = setting.description }, { self:control(setting), reset })
 end
 
--- changes the chosen setting one step, in the user's settings file
+-- changes the chosen setting one step
 function Settings:change(direction)
   local setting = self:chosenSetting()
   local value = setting and step(setting, direction)
@@ -306,8 +341,8 @@ function Settings:edit()
   end
 end
 
--- the window's elements: the search, then each owner's settings in a section of its name, with a list of its own; ui keeps which sections
--- are closed, and a search shows them all open (DESIGN 5)
+-- the window's elements: the search and what a change is for, then each owner's settings in a section of its name, with a list of its own; ui
+-- keeps which sections are closed, and a search shows them all open (DESIGN 5)
 function Settings:view()
   local sections, group = {}, {}
   local searching = self.query ~= "" or nil
@@ -371,13 +406,24 @@ function Settings:view()
   end
 
   return ui.column({ style = STYLES.view }, {
-    ui.search(self.query, {
-      placeholder = "Search settings",
-      results = self.settings[1] and "list:" .. self.settings[1].owner or nil,
-      onChange = function(query)
-        self.query = query
-        self:refresh()
-      end,
+    ui.row({ gap = 6, align = "center", wrap = true }, {
+      ui.search(self.query, {
+        grow = 1,
+        placeholder = "Search settings",
+        results = self.settings[1] and "list:" .. self.settings[1].owner or nil,
+        onChange = function(query)
+          self.query = query
+          self:refresh()
+        end,
+      }),
+      ui.selector(self.forTool and 2 or 1, SCOPES, {
+        id = "scope",
+        tooltips = SCOPE_TOOLTIPS,
+        onChange = function(scope)
+          self.forTool = scope == 2
+          self.panel:redraw()
+        end,
+      }),
     }),
     ui.scroll({ id = "list", grow = 1, gap = 8 }, sections),
   })
@@ -397,7 +443,7 @@ function Settings.create(panel, saved, version)
   windows[panel] = window
 
   if version == STATE_VERSION and saved then
-    window.chosen = saved.selected
+    window.chosen, window.forTool = saved.selected, saved.forTool
   end
 
   window:refresh()
@@ -411,17 +457,24 @@ end
 
 -- what the panel reads back when it opens again
 function Settings:saveState()
-  return { selected = self.chosen }
+  return { selected = self.chosen, forTool = self.forTool or nil }
 end
 
 -- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
 function Settings:testState()
   local chosen = self:chosenSetting()
 
-  -- whether the chosen setting's row shows whole in the window, which a test reads, and where its control is
+  -- whether the chosen setting's row shows whole in the window, which a test reads, and where its control, its Reset and the bar's choice of
+  -- what a change is for are
   local row, list = chosen and ui.rect(self.panel, "row:" .. chosen.name), ui.rect(self.panel, "list")
   local inView = row ~= nil and list ~= nil and row.y >= list.y and row.y + row.height <= list.y + list.height
-  return { selected = self.chosen, inView = inView, control = chosen and ui.rect(self.panel, "value:" .. chosen.name) }
+  return {
+    selected = self.chosen,
+    inView = inView,
+    control = chosen and ui.rect(self.panel, "value:" .. chosen.name),
+    reset = chosen and ui.rect(self.panel, "reset:" .. chosen.name),
+    scope = ui.rect(self.panel, "scope"),
+  }
 end
 
 function Settings:event(event)
