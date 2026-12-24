@@ -90,8 +90,8 @@ function inside.openOnSecondClick(state, node, clicks)
 end
 
 -- the text and the keys of an element's tooltip, or of its choice's: a selector's or tabs' tooltips and keys may be lists, one for each
--- choice, and a choice's missing or empty text is the element's tooltip
-function inside.tooltipOf(node, choice)
+-- choice, and a choice's missing or empty text is the element's tooltip; a number that its field has no room for comes first, whole
+function inside.tooltipOf(node, choice, state)
   local text = choice and node.tooltips and node.tooltips[choice]
   local keys = node.keys
 
@@ -101,6 +101,12 @@ function inside.tooltipOf(node, choice)
 
   text = (text ~= nil and text ~= "") and text or node.tooltip
   keys = keys ~= "" and keys or nil
+  local number = inside.hiddenNumber(node, state)
+
+  if number then
+    text = text and text ~= "" and number .. "\n" .. tostring(text) or number
+  end
+
   return text, keys
 end
 
@@ -140,7 +146,7 @@ local function showTooltip(host, state)
   end
 
   -- the keys that do the same come last, dimmed
-  local text, keys = inside.tooltipOf(node, state.tooltipChoice)
+  local text, keys = inside.tooltipOf(node, state.tooltipChoice, state)
   text, keys = text and tostring(text), keys and tostring(keys)
   local scale, pointerX, pointerY = state.scale, state.pointerX or 0, state.pointerY or 0
 
@@ -153,7 +159,7 @@ end
 -- the pointer rests before a tooltip shows, so each move starts the wait again
 local function followTooltip(panel, state, x, y)
   local node = find(state.root, x, y, function(candidate)
-    return candidate.tooltip ~= nil or candidate.keys ~= nil or candidate.tooltips ~= nil
+    return candidate.tooltip ~= nil or candidate.keys ~= nil or candidate.tooltips ~= nil or inside.hiddenNumber(candidate, state) ~= nil
   end)
   local choice = node and inside.tooltipChoice(node, x)
 
@@ -167,7 +173,7 @@ local function followTooltip(panel, state, x, y)
   local text, keys
 
   if node then
-    text, keys = inside.tooltipOf(node, choice)
+    text, keys = inside.tooltipOf(node, choice, state)
   end
 
   if not (text or keys) then

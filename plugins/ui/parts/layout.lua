@@ -6,11 +6,18 @@ local clearTable, draw, size, GRAPH_HEIGHT = shared.clearTable, shared.draw, sha
 local TAKES_TYPING, fontSize, fontOf, measureText = shared.TAKES_TYPING, shared.fontSize, shared.fontOf, shared.measureText
 local board, inside, lineHeight, clamp, ellipsize = shared.board, shared.inside, shared.lineHeight, shared.clamp, shared.ellipsize
 local wrapKept, layoutSpans, loadImageCached, spare = shared.wrapKept, shared.layoutSpans, shared.loadImageCached, shared.spare
+local widestOf = shared.widestOf
 
 -- Layout keeps its results in each node's layout table: its natural size, its rectangle in the surface, and what was measured to draw it.
 -- The node's own fields stay the props it was described with.
 
 local CONTAINERS = { column = true, row = true, scroll = true, block = true, frame = true }
+
+-- the controls that show nothing once a row squeezes them, so a row with one goes on to a second line instead (measureNarrow)
+local CONTROLS = { field = true, key = true, dropdown = true, slider = true, selector = true, color = true }
+
+-- a colour's digits, whose widest gives the width of its code
+local HEX_DIGITS = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F" }
 
 -- elements that take the whole width of a column when nothing says otherwise
 local WIDE = { field = true, key = true, dropdown = true, selector = true, slider = true, separator = true, graph = true, curve = true, gradient = true }
@@ -25,6 +32,16 @@ end
 
 local function paddingOf(node)
   return node.padding or 0
+end
+
+-- an element's part of the room that its parent has left; 0 for one that does not grow
+local function growOf(node)
+  return node.grow == true and 1 or node.grow or 0
+end
+
+-- whether an element can be narrower than it needs, as it is then taller: a text that wraps, and a column, unless they have a width
+local function bends(node)
+  return not node.width and ((node.type == "text" and node.wrap) or (CONTAINERS[node.type] and not horizontal(node))) or false
 end
 
 -- whether an element takes the whole cross size of its parent when nothing says otherwise:
@@ -56,7 +73,7 @@ local function choiceWidths(node, font, textSize)
   return widths
 end
 
-local measure, measureRowWidths
+local measure, measureRowWidths, measureNarrow
 
 -- what ui keeps of a list between shows: the height of each item when it was last shown, by its number, with their sum and count, and the
 -- height and gap of the list's view
@@ -93,12 +110,24 @@ local function itemSpan(kept, index, padding)
   return top, itemHeight(kept, index)
 end
 
+-- the place of a row's lines, below each other, and the row's size: as wide as its widest line
+local function stackLines(node, lines)
+  local widest, height = 0, 0
+
+  for i, line in ipairs(lines) do
+    line.y = height + (i > 1 and node.gap or 0)
+    widest, height = math.max(widest, line.width), line.y + line.height
+  end
+
+  node.layout.lines = lines
+  return widest, height
+end
+
 -- the lines of a row with wrap = true: each line takes the children that fit its width after the ones before, and a child wider than the width
--- has a line of its own; each line is { first, last, height }, and the row is as wide as its widest line
+-- has a line of its own; each line is { first, last, width, height, y }
 local function measureWrapped(node, state, rowRoom)
   local gap = node.gap or 0
-  local lines, widest, height = {}, 0, 0
-  local line = nil
+  local lines, line = {}, nil
 
   for i, child in ipairs(node.children) do
     local childWidth, childHeight = measure(child, state, nil)
@@ -115,19 +144,71 @@ local function measureWrapped(node, state, rowRoom)
     line.last, line.width, line.height = i, line.width + gap + childWidth, math.max(line.height, childHeight)
   end
 
-  for i, each in ipairs(lines) do
-    widest, height = math.max(widest, each.width), height + each.height + (i > 1 and gap or 0)
-  end
-
-  node.layout.lines = lines
-  return widest, height
+  return stackLines(node, lines)
 end
 
 -- the width that an element's children, or its wrapped text, take: its own; but an element of width 0 that grows starts from no width, and its
 -- share of a row is the room it is measured in again (measureRowWidths)
 local function innerWidthOf(node, room)
-  local grows = node.grow == true or (node.grow or 0) > 0
-  return (node.width == 0 and grows and room) or node.width or room
+  return (node.width == 0 and growOf(node) > 0 and room) or node.width or room
+end
+
+-- whether a row holds a control, or a row in it does, such as a path's
+local function holdsControl(node)
+  for _, child in ipairs(node.children) do
+    if CONTROLS[child.type] or horizontal(child) and holdsControl(child) then
+      return true
+    end
+  end
+
+  return false
+end
+
+-- whether a row goes on to further lines when its children have too little room beside each other: with wrap, or when it holds a control,
+-- unless its height is fixed
+local function breaks(node)
+  return node.wrap or not node.height and holdsControl(node)
+end
+
+-- the least width that a row gives a child when it has too little for all of them, the child measured before: a control's is as wide as four
+-- digits, a selector's and a button's choices are not cut, and what a text loses shows as its ellipsis, so it has none. A row's is that of
+-- its children beside each other, or, with broken, below each other where it may go on to further lines
+local function leastOf(node, broken)
+  -- a control of width 0 that grows starts from no width, and needs its room as another does
+  local own = node.width == 0 and CONTROLS[node.type] and growOf(node) > 0 and math.huge or node.layout.naturalWidth
+
+  if growOf(node) == 0 and not bends(node) and not (broken and horizontal(node)) then
+    return own
+  elseif horizontal(node) then
+    local below, least = node.wrap or broken and breaks(node), 0
+
+    for i, child in ipairs(node.children) do
+      local each = node.wrap and child.layout.naturalWidth or leastOf(child, broken)
+      least = below and math.max(least, each) or least + each + (i > 1 and node.gap or 0)
+    end
+
+    return math.min(own, least + 2 * paddingOf(node))
+  elseif node.type == "color" then
+    return math.min(own, lineHeight(fontOf(node), node.size or fontSize()))
+  elseif node.type == "dropdown" then
+    -- its arrow and the padding beside it are not the text's
+    return math.min(own, inside.digitsWidth(node) + size.paddingX + lineHeight(fontOf(node), node.size or fontSize()) / 2)
+  elseif node.type == "selector" or node.type == "button" or node.type == "toggle" then
+    return own
+  end
+
+  return (CONTROLS[node.type] or bends(node)) and math.min(own, inside.digitsWidth(node)) or 0
+end
+
+-- the least widths of a row's children, together
+local function leastsOf(node)
+  local sum = 0
+
+  for _, child in ipairs(node.children) do
+    sum += leastOf(child)
+  end
+
+  return sum
 end
 
 -- the size of a container's children, along and across its direction
@@ -148,11 +229,15 @@ local function measureChildren(node, state, room)
     inner = width - 2 * paddingOf(node) - (besideBar[node] and size.scrollbarWidth + 4 or 0)
   end
 
+  -- whether a control of a row starts from no width, so the row may be too narrow for its controls though the widths have room
+  local shares = false
+
   for _, child in ipairs(node.children) do
     local childWidth, childHeight = measure(child, state, inner)
 
     if horizontal(node) then
       along, across = along + childWidth, math.max(across, childHeight)
+      shares = shares or child.width == 0 and CONTROLS[child.type] ~= nil
     else
       along, across = along + childHeight, math.max(across, childWidth)
     end
@@ -198,11 +283,161 @@ local function measureChildren(node, state, room)
   local gaps = math.max(0, #node.children - 1) * (node.gap or 0)
   local rowRoom = horizontal(node) and width and width - 2 * paddingOf(node) - gaps
 
-  if rowRoom then
+  if rowRoom and (along > rowRoom or shares and leastsOf(node) > rowRoom) and breaks(node) then
+    return measureNarrow(node, state, rowRoom + gaps)
+  elseif rowRoom then
     along, across = measureRowWidths(node, state, rowRoom, along)
   end
 
   return along + gaps, across
+end
+
+-- how tall the first line of a row is that goes on to further lines, the tallest among a row's children from first to last; nil if none does.
+-- The row passes it on as its own, so what stands beside it is aligned with that line
+local function firstLineOf(node, first, last)
+  local tallest = nil
+
+  for i = first, last do
+    local its = node.children[i].layout.firstLine
+    tallest = its and math.max(tallest or 0, its) or tallest
+  end
+
+  return tallest
+end
+
+-- takes a width from the children of a line, each by its part, which partOf gives, and none below its least; gives what they could not give
+local function takeWidth(node, line, partOf, lack)
+  local widths, leasts, children = line.widths, line.leasts, node.children
+  local parts = 1
+
+  -- a child at its least gives no more, and what it could not give is asked of the others again
+  while lack > 0.001 and parts > 0 do
+    parts = 0
+
+    for i = line.first, line.last do
+      parts += (widths[i] - leasts[i] > 0.001 and partOf(children[i]) or 0)
+    end
+
+    local share = parts > 0 and lack / parts or 0
+
+    for i = line.first, line.last do
+      local taken = math.min(widths[i] - leasts[i], share * partOf(children[i]))
+      widths[i], lack = widths[i] - taken, lack - taken
+    end
+  end
+
+  return lack
+end
+
+-- the part of what a line lacks that a child which bends gives: the same for each
+local function bendOf(node)
+  return bends(node) and 1 or 0
+end
+
+-- the lines of a row whose children have too little room, each { first, last, leasts, less }: a child goes on to the next line when the least
+-- widths of the line's (leastOf) have no room beside each other, so a row in it goes there whole, and breaks only when it is wider than a
+-- line. The children at the row's end, slot = "end", such as a property's reset button, stand beside the first line, in one of their own,
+-- unless they leave too little for the others; less is the room they take of each line
+local function breakLines(node, rowRoom)
+  local children, gap = node.children, node.gap or 0
+  local last, less, widest = #children, 0, 0
+
+  while last > 1 and children[last].slot == "end" do
+    less += children[last].layout.naturalWidth + gap
+    last -= 1
+  end
+
+  for i = 1, last do
+    widest = math.max(widest, leastOf(children[i], true))
+  end
+
+  if rowRoom - less < widest then
+    last, less = #children, 0
+  end
+
+  local lines, line, room, leasts = {}, nil, rowRoom - less, {}
+
+  for i = 1, last do
+    leasts[i] = math.min(leastOf(children[i]), math.max(room, 1))
+
+    if line and line.width + gap + leasts[i] > room then
+      line = nil
+    end
+
+    if not line then
+      line = { first = i, width = -gap, leasts = leasts, less = less }
+      lines[#lines + 1] = line
+    end
+
+    line.last, line.width = i, line.width + gap + leasts[i]
+  end
+
+  return lines, last, less
+end
+
+-- gives the children of a narrow row's line their widths, in a room, and measures again those that a width makes taller: what bends, and a
+-- row, which may go on to further lines too
+local function fitLine(node, state, line, room)
+  local children, gap = node.children, node.gap or 0
+  local widths, used, grows = {}, -gap, 0
+  line.widths, line.height = widths, 0
+
+  for i = line.first, line.last do
+    widths[i] = math.max(children[i].layout.naturalWidth, line.leasts[i])
+    used, grows = used + gap + widths[i], grows + growOf(children[i])
+  end
+
+  if used > room then
+    -- what bends gives way first, as in every row, and then the growing children
+    used = room + takeWidth(node, line, growOf, takeWidth(node, line, bendOf, used - room))
+  elseif grows > 0 then
+    for i = line.first, line.last do
+      widths[i] += (room - used) * growOf(children[i]) / grows
+    end
+
+    used = room
+  end
+
+  line.width = used
+
+  for i = line.first, line.last do
+    local child = children[i]
+
+    if widths[i] ~= child.layout.naturalWidth and (bends(child) or horizontal(child) or child.width == 0) then
+      measure(child, state, widths[i])
+    end
+
+    line.height = math.max(line.height, child.layout.naturalHeight)
+  end
+end
+
+-- a row whose children need more than its room, and whose controls would show nothing if they only gave way (DESIGN 5): each gives what the
+-- others lack, down to its least, and what has no room then goes on to the next line. The lines keep their children's widths for arrange
+function measureNarrow(node, state, rowRoom)
+  local children, layout = node.children, node.layout
+  local lines, last, less = breakLines(node, rowRoom)
+
+  for _, line in ipairs(lines) do
+    fitLine(node, state, line, rowRoom - less)
+  end
+
+  local along, across = stackLines(node, lines)
+  local first = firstLineOf(node, lines[1].first, lines[1].last) or (#lines > 1 and lines[1].height) or nil
+  layout.firstLine = first and first + 2 * paddingOf(node)
+
+  -- what stands at the row's end is as tall as the first line, or taller
+  if less > 0 then
+    local ending = { first = last + 1, last = #children, width = less - (node.gap or 0), height = first or lines[1].height, y = 0, atEnd = true }
+
+    for i = ending.first, ending.last do
+      ending.height = math.max(ending.height, children[i].layout.naturalHeight)
+    end
+
+    lines[#lines + 1] = ending
+    along, across = along + less, math.max(across, ending.height)
+  end
+
+  return along, across
 end
 
 -- the children of a row whose width is known get the widths that arrange gives them, and their wrapped text breaks at those widths:
@@ -212,10 +447,10 @@ function measureRowWidths(node, state, rowRoom, along)
   local fixed, open, widths = 0, {}, {}
 
   for _, child in ipairs(node.children) do
-    if child.width == 0 and (child.grow == true or (child.grow or 0) > 0) then
+    if child.width == 0 and growOf(child) > 0 then
       -- it starts from no width, and is measured again at its share
       widths[child] = 0
-    elseif not child.width and ((child.type == "text" and child.wrap) or (CONTAINERS[child.type] and not horizontal(child))) then
+    elseif bends(child) then
       open[#open + 1] = child
       widths[child] = child.layout.naturalWidth
     else
@@ -249,7 +484,7 @@ function measureRowWidths(node, state, rowRoom, along)
 
   for _, child in ipairs(node.children) do
     used += (widths[child] or child.layout.naturalWidth)
-    grows += (child.grow == true and 1 or child.grow or 0)
+    grows += growOf(child)
   end
 
   local across = 0
@@ -257,7 +492,7 @@ function measureRowWidths(node, state, rowRoom, along)
 
   for _, child in ipairs(node.children) do
     local width = widths[child]
-    local grow = child.grow == true and 1 or child.grow or 0
+    local grow = growOf(child)
 
     if width and grows > 0 and grow > 0 and rowRoom > used then
       width += (rowRoom - used) * grow / grows
@@ -268,6 +503,12 @@ function measureRowWidths(node, state, rowRoom, along)
     end
 
     along, across = along + child.layout.naturalWidth, math.max(across, child.layout.naturalHeight)
+  end
+
+  node.layout.firstLine = firstLineOf(node, 1, #node.children)
+
+  if node.layout.firstLine then
+    node.layout.firstLine += 2 * paddingOf(node)
   end
 
   return along, across
@@ -401,17 +642,11 @@ function measure(node, state, room)
   elseif node.type == "gradient" then
     width, height = size.fieldWidth, inside.GRADIENT.bar + inside.GRADIENT.marker + 2
   elseif TAKES_TYPING[node.type] then
-    width, height = node.isNumber and size.numberWidth or size.fieldWidth, boxed
+    width, height = node.isNumber and math.max(size.numberWidth, inside.digitsWidth(node) + inside.unitWidth(node)) or size.fieldWidth, boxed
 
     -- a colour's code: "#" and its digits at the widest hex digit, with the field's padding and the cursor (elements.color)
     if node.codeDigits then
-      local widest = 0
-
-      for digit in ("0123456789ABCDEF"):gmatch(".") do
-        widest = math.max(widest, measureText(font, digit, textSize))
-      end
-
-      width = measureText(font, "#", textSize) + node.codeDigits * widest + 2 * size.paddingX + 2
+      width = measureText(font, "#", textSize) + node.codeDigits * widestOf(font, HEX_DIGITS, textSize) + 2 * size.paddingX + 2
     end
   elseif node.type == "image" then
     -- an image of draw, or the image of a file's path
@@ -493,11 +728,57 @@ function measure(node, state, room)
   return layout.naturalWidth, layout.naturalHeight
 end
 
-local arrangeLine
+local arrange
+
+-- places the children of a row from first to last beside each other, from x: the growing ones share the room that the children leave of the
+-- width, or give what they need beyond it, and each is aligned in the height by the row's align. used is what the children take, with the
+-- gaps between them, and widths their widths where the row gave them others than their own (measureNarrow)
+local function arrangeLine(node, state, first, last, widths, used, x, y, width, height)
+  local children, gap, align = node.children, node.gap or 0, node.align or "center"
+  local firstLine = align == "center" and firstLineOf(node, first, last) or nil
+  local room, along, grows = width - used, x, 0
+
+  for i = first, last do
+    grows += growOf(children[i])
+  end
+
+  for i = first, last do
+    local child = children[i]
+    local layout, grow = child.layout, growOf(child)
+    local childWidth = widths and widths[i] or layout.naturalWidth
+
+    if grow > 0 then
+      childWidth = math.max(0, childWidth + room * grow / grows)
+    end
+
+    -- the whole height, or the natural one aligned in it; an element without a fixed height is no taller than the row. Beside a row that goes
+    -- on to further lines, the others are centred on its first, so a label stands beside the first of its property's controls
+    local across, cross, top = height, layout.naturalHeight, y
+
+    if firstLine and not layout.firstLine and (horizontal(child) or not stretches(child, true)) then
+      across = math.min(height, math.max(firstLine, cross))
+    end
+
+    if stretches(child, true) and not child.height then
+      cross = across
+    else
+      if not child.height then
+        cross = math.min(cross, math.max(0, across))
+      end
+
+      top += (align == "center" and (across - cross) / 2 or align == "end" and across - cross or 0)
+    end
+
+    -- a separator stands up in a row, and lies across a column, unless its vertical prop says otherwise
+    layout.vertical = child.vertical == nil or child.vertical
+    arrange(child, along, top, childWidth, cross, state)
+    along += childWidth + gap
+  end
+end
 
 -- places an element and its children in a rectangle; measure ran first
 -- a scroll element's content moves up by its offset, which is kept from 0 to as far as the content goes
-local function arrange(node, x, y, width, height, state)
+function arrange(node, x, y, width, height, state)
   local layout = node.layout
   layout.x, layout.y, layout.width, layout.height = x, y, width, height
 
@@ -513,7 +794,32 @@ local function arrange(node, x, y, width, height, state)
   local innerX, innerY = x + padding, y + padding
   local innerWidth, innerHeight = width - 2 * padding, height - 2 * padding
   local gap = node.gap or 0
-  local row = horizontal(node)
+
+  -- a row's lines are below each other, and what stands at its end is beside the first (measureNarrow); a line alone has the whole height
+  if horizontal(node) and layout.lines then
+    local lines = layout.lines
+    local alone = not layout.firstLine and (#lines == 1 or lines[2].atEnd)
+
+    for _, line in ipairs(lines) do
+      local lineX, lineWidth = innerX, innerWidth - (line.less or 0)
+
+      if line.atEnd then
+        lineX, lineWidth = innerX + innerWidth - line.width, line.width
+      end
+
+      arrangeLine(node, state, line.first, line.last, line.widths, line.width, lineX, innerY + line.y, lineWidth, alone and innerHeight or line.height)
+    end
+
+    return
+  elseif horizontal(node) then
+    local used = -gap
+
+    for _, child in ipairs(node.children) do
+      used += child.layout.naturalWidth + gap
+    end
+
+    return arrangeLine(node, state, 1, #node.children, nil, used, innerX, innerY, innerWidth, innerHeight)
+  end
 
   -- the content of a scroll element is as tall as it needs, and moves up by the offset; content that does not fit is measured again beside
   -- the scroll bar, which takes its room only then, so content that fits keeps the whole width
@@ -536,102 +842,42 @@ local function arrange(node, x, y, width, height, state)
     innerHeight = math.max(layout.contentHeight - 2 * padding, innerHeight)
   end
 
-  -- a wrapped row places each of its lines as a row of its own, below the line before
-  if node.layout.lines then
-    local lineY = innerY
-
-    for _, line in ipairs(node.layout.lines) do
-      arrangeLine(node, line, innerX, lineY, innerWidth, state)
-      lineY = lineY + line.height + gap
-    end
-
-    return
-  end
-
-  -- the main axis: the natural sizes, then the room that is left, shared by the growing children
+  -- down the column: the natural heights, then the room that is left, shared by the growing children
   local used, grows = 0, 0
 
   for i, child in ipairs(node.children) do
-    used = used + (row and child.layout.naturalWidth or child.layout.naturalHeight) + (i > 1 and gap or 0)
-    grows += (child.grow == true and 1 or child.grow or 0)
+    used = used + child.layout.naturalHeight + (i > 1 and gap or 0)
+    grows += growOf(child)
   end
 
-  local room = (row and innerWidth or innerHeight) - used
-  local along = row and innerX or innerY
+  local room, along = innerHeight - used, innerY
 
   for _, child in ipairs(node.children) do
-    local grow = child.grow == true and 1 or child.grow or 0
-    local childSize = row and child.layout.naturalWidth or child.layout.naturalHeight
+    local grow, childHeight = growOf(child), child.layout.naturalHeight
 
     -- a scroll's growing children share the room that its view has beyond its content, as a column's do, so a bar in a scroll fills it;
     -- a list's items keep their heights
-    if grows > 0 and grow > 0 and not (node.type == "scroll" and (node.items or room < 0)) then
-      childSize = math.max(0, childSize + room * grow / grows)
+    if grow > 0 and not (node.type == "scroll" and (node.items or room < 0)) then
+      childHeight = math.max(0, childHeight + room * grow / grows)
     end
 
-    -- the cross axis: the whole room, or the natural size aligned in it; an element without a fixed size across is no larger than the room,
-    -- so a text that does not fit is cut with an ellipsis rather than drawn over its neighbours
-    local crossRoom = row and innerHeight or innerWidth
-    local cross = row and child.layout.naturalHeight or child.layout.naturalWidth
-    local crossAt = row and innerY or innerX
-    local fixed = row and child.height or not row and child.width
+    -- across it: the whole width, or the natural one aligned in it; an element without a fixed width is no wider than the column, so a text
+    -- that does not fit is cut with an ellipsis rather than drawn over its neighbours
+    local childWidth, childX = child.layout.naturalWidth, innerX
 
-    if stretches(child, row) and not fixed then
-      cross = crossRoom
+    if stretches(child, false) and not child.width then
+      childWidth = innerWidth
     else
-      if not fixed then
-        cross = math.min(cross, math.max(0, crossRoom))
+      if not child.width then
+        childWidth = math.min(childWidth, math.max(0, innerWidth))
       end
 
-      local align = node.align or (row and "center" or "start")
-      crossAt += (align == "center" and (crossRoom - cross) / 2 or align == "end" and crossRoom - cross or 0)
+      childX += (node.align == "center" and (innerWidth - childWidth) / 2 or node.align == "end" and innerWidth - childWidth or 0)
     end
 
-    -- a separator stands up in a row, and lies across a column, unless its vertical prop says otherwise
-    if child.vertical == nil then
-      child.layout.vertical = row
-    else
-      child.layout.vertical = child.vertical
-    end
-
-    if row then
-      arrange(child, along, crossAt, childSize, cross, state)
-    else
-      arrange(child, crossAt, along, cross, childSize, state)
-    end
-
-    along = along + childSize + gap
-  end
-end
-
--- places the children of one line of a wrapped row, from its left: the room the line leaves is shared by its growing children, and each child
--- is aligned in the line's height by the row's align
-function arrangeLine(node, line, x, y, width, state)
-  local gap, grows = node.gap or 0, 0
-
-  for i = line.first, line.last do
-    local grow = node.children[i].grow
-    grows += (grow == true and 1 or grow or 0)
-  end
-
-  local room, along = width - line.width, x
-
-  for i = line.first, line.last do
-    local child = node.children[i]
-    local grow = child.grow == true and 1 or child.grow or 0
-    local childWidth = child.layout.naturalWidth + (grows > 0 and room > 0 and room * grow / grows or 0)
-    local cross, crossAt = child.layout.naturalHeight, y
-
-    if stretches(child, true) and not child.height then
-      cross = line.height
-    else
-      local align = node.align or "center"
-      crossAt = y + (align == "center" and (line.height - cross) / 2 or align == "end" and line.height - cross or 0)
-    end
-
-    child.layout.vertical = child.vertical == nil or child.vertical
-    arrange(child, along, crossAt, childWidth, cross, state)
-    along = along + childWidth + gap
+    child.layout.vertical = child.vertical ~= nil and child.vertical
+    arrange(child, childX, along, childWidth, childHeight, state)
+    along = along + childHeight + gap
   end
 end
 

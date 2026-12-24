@@ -336,7 +336,7 @@ ecs.service.register({
   },
   row = {
     sig = "value<ui.Element>(value<ui.ContainerProps?> props, value<ui.Child[]?> children)",
-    doc = "Elements beside each other\n"
+    doc = "Elements beside each other; where a control has no room beside the others, the row goes on to a next line\n"
         .. "@param props The row's properties (ui.ContainerProps); with onClick, it is clicked like a button\n"
         .. "@param children The elements, from the left; one that is false is left out; none if nil\n"
         .. "@return The row",
@@ -370,7 +370,7 @@ ecs.service.register({
   },
   property = {
     sig = "value<ui.Element>(value<ui.Text> label, value<ui.Props?> props, value<ui.Child[]?> children)",
-    doc = "A label and its control on one row, the control at the row's right edge; the labels of a column's properties share the widest one's width\n"
+    doc = "A label and its controls on one row, split at a fixed share, so the controls of every property start at one place; where they have no room beside each other, they go on to a next line\n"
         .. "@param label The label: a text, or spans, as a text takes\n"
         .. "@param props The row's properties (ui.Props); its tooltip is the label's\n"
         .. "@param children The control and what goes with it; slot = \"start\" stands before the label, and slot = \"end\" after the others\n"
@@ -567,7 +567,7 @@ ecs.service.register({
   number = {
     sig = "value<ui.Element>(double value, value<ui.NumberProps?> props)",
     doc = "A number that the user types, from min to max, rounded to step; onChange gets it at each edit, with true second while a drag sideways gives it, and onSubmit at Return; Up and Down give it to both\n"
-        .. "@param value The number it shows, kept from min to max and rounded to step; 0 if it is not a number\n"
+        .. "@param value The number it shows, as it is given; 0 if it is not a number. Where the field has no room for all of it, its digits after the point go first, and its tooltip gives it whole\n"
         .. "@param props The field's properties (ui.NumberProps), which must have an id\n"
         .. "@return The number field",
     fn = elements.number,

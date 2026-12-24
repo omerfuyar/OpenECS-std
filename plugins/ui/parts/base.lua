@@ -154,9 +154,8 @@ end
 -- the scale of the surface that the panel being shown or handled draws into: text is measured at the size it is drawn at
 vars.textScale = 1
 
--- the width of a text alone; draw.measure gives the line height too, which a call such as math.max(...) would take as well
--- a text's width and line height at a font, size and scale, kept, since each show measures the same texts again
-local function measureKept(font, text, textSize)
+-- what ui keeps of the texts measured at a font and a size, at the scale: each one's width and line height, by the text
+local function keptAt(font, textSize)
   local bySize = vars.measured[font]
 
   if bySize == nil then
@@ -172,6 +171,12 @@ local function measureKept(font, text, textSize)
     bySize[key] = byText
   end
 
+  return byText
+end
+
+-- a text's width and line height at a font, size and scale, kept, since each show measures the same texts again
+local function measureKept(font, text, textSize)
+  local byText = keptAt(font, textSize)
   local kept = byText[text]
 
   if kept == nil then
@@ -189,9 +194,29 @@ local function measureKept(font, text, textSize)
   return kept[1], kept[2]
 end
 
+-- the width of a text alone; measureKept gives the line height too, which a call such as math.max(...) would take as well
 local function measureText(font, text, textSize)
   local width = measureKept(font, text, textSize)
   return width
+end
+
+-- the width of the widest of a list of characters, such as a number's digits; it is kept beside the texts' widths, by the list itself
+local function widestOf(font, characters, textSize)
+  local byText = keptAt(font, textSize)
+  local widest = byText[characters]
+
+  if widest == nil then
+    widest = 0
+
+    for _, character in ipairs(characters) do
+      widest = math.max(widest, measureText(font, character, textSize))
+    end
+
+    -- the texts kept may have been cleared to measure these
+    keptAt(font, textSize)[characters] = widest
+  end
+
+  return widest
 end
 
 -- whether a text matches a search: each word of the query, whatever its case, is somewhere in it; an empty query matches every text.
@@ -213,4 +238,4 @@ shared.image, shared.triangle, shared.size, shared.NUMBER_DRAG_START = image, tr
 shared.GRAPH_HEIGHT, shared.readSizes, shared.PROPS, shared.styles = GRAPH_HEIGHT, readSizes, PROPS, styles
 shared.TOOLTIP_DELAY, shared.INTERACTIVE, shared.TAKES_TYPING, shared.panels = TOOLTIP_DELAY, INTERACTIVE, TAKES_TYPING, panels
 shared.panelState, shared.MEASURED_MOST, shared.fontSize, shared.fontOf = panelState, MEASURED_MOST, fontSize, fontOf
-shared.measureKept, shared.measureText, shared.matchesQuery = measureKept, measureText, matchesQuery
+shared.measureKept, shared.measureText, shared.widestOf, shared.matchesQuery = measureKept, measureText, widestOf, matchesQuery
