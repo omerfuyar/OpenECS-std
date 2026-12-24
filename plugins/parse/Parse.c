@@ -15,7 +15,7 @@
 static struct
 {
     ECSPlugin plugin;
-    char *text; // what the last write gave
+    char *text; // stb_ds array: what the last write gave, with a zero at its end
 } PARSE = {0};
 
 /// @brief Compares two field names, for SDL_qsort.
@@ -28,7 +28,7 @@ static int SDLCALL ParseCompareNames(const void *first, const void *second)
 static void ParseFree(void *data)
 {
     (void)data;
-    SDL_free(PARSE.text);
+    arrfree(PARSE.text);
     SDL_zero(PARSE);
 }
 
@@ -71,35 +71,6 @@ static SHUResult ParseRegisterKind(ECSPlugin plugin, const char *const (*fields)
     return result;
 }
 
-/// @brief Adds a text, a number or a boolean as a plain text, as INI, .env, CSV and XML write them.
-/// @return false if the value is none of them.
-static bool ParseAddPlain(char **text, const ECSValue *value)
-{
-    usz length = 0;
-
-    switch (ECSValue_GetType(value))
-    {
-    case ECSValueType_Bool:
-        ParseAddString(text, ECSValue_GetBool(value, false) ? "true" : "false");
-        return true;
-    case ECSValueType_Integer:
-        ParseAddFormat(text, "%" SDL_PRIs64, ECSValue_GetInteger(value, 0));
-        return true;
-    case ECSValueType_Number:
-        ParseAddNumber(text, ECSValue_GetNumber(value, 0.0));
-        return true;
-    case ECSValueType_String:
-    case ECSValueType_Buffer:
-    {
-        const char *string = ParseGetText(value, &length);
-        ParseAddText(text, string, length);
-        return true;
-    }
-    default:
-        return false;
-    }
-}
-
 #pragma endregion Source Only
 
 const char *ParseFail(const char *format, ...)
@@ -124,16 +95,10 @@ ECSPlugin ParseGetPlugin(void)
 
 const char *ParseKeepText(char **text)
 {
-    SDL_free(PARSE.text);
-    PARSE.text = SDL_malloc(arrlenu(*text) + 1);
-
-    if (PARSE.text != nullptr)
-    {
-        SDL_memcpy(PARSE.text, *text, arrlenu(*text));
-        PARSE.text[arrlenu(*text)] = '\0';
-    }
-
-    arrfree(*text);
+    arrput(*text, '\0');
+    arrfree(PARSE.text);
+    PARSE.text = *text;
+    *text = nullptr;
     return PARSE.text;
 }
 
@@ -166,27 +131,25 @@ void ParseAddFormat(char **text, const char *format, ...)
     SDL_free(formatted);
 }
 
-void ParseAddNumber(char **text, f64 number)
+const char *ParseWriteNumber(char text[PARSE_NUMBER_SIZE], f64 number)
 {
-    char digits[32] = {0};
-
     // the fewest digits that read back as the same number
     for (int precision = 1; precision <= 17; precision++)
     {
-        SDL_snprintf(digits, sizeof(digits), "%.*g", precision, number);
+        SDL_snprintf(text, PARSE_NUMBER_SIZE, "%.*g", precision, number);
 
-        if (SDL_strtod(digits, nullptr) == number)
+        if (SDL_strtod(text, nullptr) == number)
         {
             break;
         }
     }
 
-    ParseAddString(text, digits);
-
-    if (SDL_strpbrk(digits, ".eEn") == nullptr)
+    if (SDL_strpbrk(text, ".eEn") == nullptr)
     {
-        ParseAddString(text, ".0");
+        SDL_strlcat(text, ".0", PARSE_NUMBER_SIZE);
     }
+
+    return text;
 }
 
 const char **ParseSortFields(const ECSValue *table)
@@ -233,15 +196,24 @@ SHUResult ParseSetText(ECSValue *value, const char *text, usz length)
         return ECSValue_SetBuffer(value, (SHUSliceView){text, length});
     }
 
-    char *copy = SDL_strndup(text, length);
+    // a string ends with a zero; most texts are short enough for one on the stack
+    char small[256];
+    char *copy = length < sizeof(small) ? small : SDL_malloc(length + 1);
 
     if (copy == nullptr)
     {
         return SHUResult_ErrAllocation;
     }
 
+    SDL_memcpy(copy, text, length);
+    copy[length] = '\0';
     SHUResult result = ECSValue_SetString(value, copy);
-    SDL_free(copy);
+
+    if (copy != small)
+    {
+        SDL_free(copy);
+    }
+
     return result;
 }
 
@@ -267,10 +239,27 @@ const char *ParseGetText(const ECSValue *value, usz *retLength)
     }
 }
 
-char *ParseMakePlain(const ECSValue *value, bool *retPlain)
+const char *ParseGetPlain(const ECSValue *value, char number[PARSE_NUMBER_SIZE], usz *retLength)
 {
-    char *text = nullptr;
-    *retPlain = ParseAddPlain(&text, value);
+    const char *text = nullptr;
+
+    switch (ECSValue_GetType(value))
+    {
+    case ECSValueType_Bool:
+        text = ECSValue_GetBool(value, false) ? "true" : "false";
+        break;
+    case ECSValueType_Integer:
+        SDL_snprintf(number, PARSE_NUMBER_SIZE, "%" SDL_PRIs64, ECSValue_GetInteger(value, 0));
+        text = number;
+        break;
+    case ECSValueType_Number:
+        text = ParseWriteNumber(number, ECSValue_GetNumber(value, 0.0));
+        break;
+    default:
+        return ParseGetText(value, retLength);
+    }
+
+    *retLength = SDL_strlen(text);
     return text;
 }
 

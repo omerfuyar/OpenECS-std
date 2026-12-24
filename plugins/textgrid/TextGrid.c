@@ -36,8 +36,9 @@ typedef struct TextGrid
 {
     i32 columns;
     i32 rows;
-    TextGridCell *cells; // rows one after another
-    bool *wrapped;       // one for each row: its line goes on in the next row, because print reached the edge; a resize joins them again
+    TextGridCell *cells; // rows one after another, in a ring that starts at top, so a scroll moves none
+    i32 top;             // where the first row is in cells
+    bool *wrapped;       // one for each row, from the first: its line goes on in the next row, because print reached the edge; a resize joins them again
     i32 cursorColumn;
     i32 cursorRow;
     ECSColor foreground;
@@ -60,9 +61,11 @@ static struct
     TextGridMeasureFunction Measure;
 } TEXTGRID = {0};
 
-static TextGridCell *TextGridCellAt(TextGrid *grid, i32 column, i32 row)
+static TextGridCell *TextGridCellAt(const TextGrid *grid, i32 column, i32 row)
 {
-    return &grid->cells[(usz)row * (usz)grid->columns + (usz)column];
+    i32 stored = grid->top + row;
+    stored -= stored >= grid->rows ? grid->rows : 0;
+    return &grid->cells[(usz)stored * (usz)grid->columns + (usz)column];
 }
 
 /// @brief Adds a character in UTF-8 at the end of a text, whose length it moves on.
@@ -163,7 +166,8 @@ static void TextGridWriteCharacter(TextGrid *grid, i32 column, i32 row, u32 char
 /// @brief Moves every row up by one, and empties the last.
 static void TextGridScroll(TextGrid *grid)
 {
-    SDL_memmove(grid->cells, grid->cells + grid->columns, (usz)(grid->rows - 1) * (usz)grid->columns * sizeof(TextGridCell));
+    // the cells of the first row become the last row's
+    grid->top = (grid->top + 1) % grid->rows;
     SDL_memmove(grid->wrapped, grid->wrapped + 1, (usz)(grid->rows - 1) * sizeof(bool));
     TextGridClearRow(grid, grid->rows - 1);
 }
@@ -236,7 +240,7 @@ static i32 TextGridFindLastRow(const TextGrid *grid)
     {
         for (i32 column = 0; column < grid->columns; column++)
         {
-            if (!TextGridIsBlank(grid, &grid->cells[(usz)row * (usz)grid->columns + (usz)column]))
+            if (!TextGridIsBlank(grid, TextGridCellAt(grid, column, row)))
             {
                 return row;
             }
@@ -246,15 +250,20 @@ static i32 TextGridFindLastRow(const TextGrid *grid)
     return grid->cursorRow;
 }
 
+/// @brief Gives a cell of a line, counted from the start of its first row on over the rows after it.
+static const TextGridCell *TextGridCellOfLine(const TextGrid *grid, i32 first, usz index)
+{
+    return TextGridCellAt(grid, (i32)(index % (usz)grid->columns), first + (i32)(index / (usz)grid->columns));
+}
+
 /// @brief Lays out a line of the grid, from its first row to its last, cut into rows at the layout's width.
 /// Its cells are those rows, without the blanks at the end, but with those before the cursor.
 static void TextGridReflowLine(const TextGrid *grid, TextGridLayout *layout, i32 first, i32 end)
 {
     usz size = (usz)(end - first + 1) * (usz)grid->columns;
     usz length = size;
-    const TextGridCell *cells = &grid->cells[(usz)first * (usz)grid->columns];
 
-    while (length > 0 && TextGridIsBlank(grid, &cells[length - 1]))
+    while (length > 0 && TextGridIsBlank(grid, TextGridCellOfLine(grid, first, length - 1)))
     {
         length--;
     }
@@ -267,8 +276,9 @@ static void TextGridReflowLine(const TextGrid *grid, TextGridLayout *layout, i32
     for (usz i = 0; i < length;)
     {
         // a wide character moves whole, and is left out where it never fits; a right half without its left is a blank
-        i32 width = i + 1 < length && cells[i].character != 0 && cells[i + 1].character == 0 ? 2 : 1;
-        const TextGridCell *cell = cells[i].character == 0 ? &layout->blank : &cells[i];
+        const TextGridCell *cell = TextGridCellOfLine(grid, first, i);
+        i32 width = i + 1 < length && cell->character != 0 && TextGridCellOfLine(grid, first, i + 1)->character == 0 ? 2 : 1;
+        cell = cell->character == 0 ? &layout->blank : cell;
 
         if (layout->column + width > layout->columns && width <= layout->columns)
         {
@@ -366,6 +376,7 @@ static bool TextGridResizeCells(TextGrid *grid, i32 columns, i32 rows)
     SDL_free(grid->cells);
     SDL_free(grid->wrapped);
     grid->cells = cells;
+    grid->top = 0;
     grid->wrapped = wrapped;
     grid->columns = columns;
     grid->rows = rows;
@@ -807,7 +818,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"cursor", (ECSFunction)TextGridGetCursor, "void(handle<textgrid.grid> grid, out int column, out int row)",
          "Give where the cursor is\n"
          "@param grid The grid\n"
-         "@param column Gets the cursor's column, from 0 at the left; it is the number of columns after print fills a row\n"
+         "@param column Gets the cursor's column, from 0 at the left; it stays the last column after print fills a row\n"
          "@param row Gets the cursor's row, from 0 at the top"},
         {"cell", (ECSFunction)TextGridCellSize, "void(float size, float scale, out float width, out float height)",
          "Give the size of a cell at a font size, as the grid draws it\n"

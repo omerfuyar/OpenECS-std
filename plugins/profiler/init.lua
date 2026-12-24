@@ -9,7 +9,6 @@ local STYLES = ui.styles()
 
 local REFRESH = 0.5 -- seconds between the panel's readings of the profile
 local STATE_VERSION = 1 -- version of a panel's saved state: the chosen tab, and whether it is paused
-local TABS = { "Plugins", "Panels", "Functions", "Steps" }
 local STEPS = { "wait", "input", "timers", "events", "layout", "panels", "upload", "interface", "present" }
 
 local PLUGIN_COLUMNS = {
@@ -89,13 +88,9 @@ local function summarize(profile)
   return frames, frames > 0 and total / frames or 0, longest
 end
 
--- each pass's time without the wait, in milliseconds, in the graph's groups, and the groups' colours
+-- each pass's time without the wait, in milliseconds, in the graph's groups
 local function graphValues(profile)
-  local values, colors = {}, {}
-
-  for i, group in ipairs(GROUPS) do
-    colors[i] = group.color
-  end
+  local values = {}
 
   for i, pass in ipairs(profile.passes) do
     local parts = {}
@@ -111,16 +106,16 @@ local function graphValues(profile)
     values[i] = parts
   end
 
-  return values, colors
+  return values
 end
 
 -- the graph, and a line that names its groups in their colours
-local function graph(profile)
-  local values, colors = graphValues(profile)
-  local legend = {}
+local function graph(values)
+  local colors, legend = {}, {}
 
-  for _, group in ipairs(GROUPS) do
-    legend[#legend + 1] = { text = group.name .. "   ", color = group.color }
+  for i, group in ipairs(GROUPS) do
+    colors[i] = group.color
+    legend[i] = { text = group.name .. "   ", color = group.color }
   end
 
   legend[#legend + 1] = { text = ("line: %.1f ms, a frame at 60 Hz"):format(FRAME_BUDGET), color = "textDim" }
@@ -194,6 +189,20 @@ local function panelRows(profile)
   return rows
 end
 
+-- the panel's tables, a tab for each: its columns, what makes its rows of a profile, and how a report names it
+local TABLES = {
+  { tab = "Plugins", columns = PLUGIN_COLUMNS, rows = pluginRows, report = "Plugins, each one's own time in the last second:" },
+  { tab = "Panels", columns = PANEL_COLUMNS, rows = panelRows, report = "Panels, each one's draw in the last second:" },
+  { tab = "Functions", columns = FUNCTION_COLUMNS, rows = functionRows, report = "Lua functions, from LuaJIT's samples in the last second:" },
+  { tab = "Steps", columns = STEP_COLUMNS, rows = stepRows, report = "Steps of the main loop:" },
+}
+
+local TABS = {}
+
+for i, shown in ipairs(TABLES) do
+  TABS[i] = shown.tab
+end
+
 local function summaryText(profile)
   local frames, average, longest = summarize(profile)
   return ("%d frames in the last %d passes: %s ms on average, %s ms the longest, without waiting."):format(frames, #profile.passes, milliseconds(average),
@@ -202,30 +211,23 @@ end
 
 -- a plain text of the whole profile, for a report
 local function report(profile)
-  local lines = { "OpenECS profile", summaryText(profile), "", "Plugins, each one's own time in the last second:" }
+  local lines = { "OpenECS profile", summaryText(profile) }
 
-  local function addRows(rows, columns)
-    for _, row in ipairs(rows) do
+  for _, shown in ipairs(TABLES) do
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = shown.report
+
+    for _, row in ipairs(shown.rows(profile)) do
       local cells = {}
 
-      for _, column in ipairs(columns) do
-        cells[#cells + 1] = ("%s %s"):format(column.title, tostring(row[column.id]))
+      for i, column in ipairs(shown.columns) do
+        cells[i] = ("%s %s"):format(column.title, tostring(row[column.id]))
       end
 
       lines[#lines + 1] = "  " .. table.concat(cells, ", ")
     end
   end
 
-  addRows(pluginRows(profile), PLUGIN_COLUMNS)
-  lines[#lines + 1] = ""
-  lines[#lines + 1] = "Panels, each one's draw in the last second:"
-  addRows(panelRows(profile), PANEL_COLUMNS)
-  lines[#lines + 1] = ""
-  lines[#lines + 1] = "Lua functions, from LuaJIT's samples in the last second:"
-  addRows(functionRows(profile), FUNCTION_COLUMNS)
-  lines[#lines + 1] = ""
-  lines[#lines + 1] = "Steps of the main loop:"
-  addRows(stepRows(profile), STEP_COLUMNS)
   return table.concat(lines, "\n")
 end
 
@@ -233,21 +235,10 @@ end
 local Profiler = {}
 Profiler.__index = Profiler
 
-function Profiler:chosenTable()
-  local tab = TABS[self.tab]
-  local columns, rows
-
-  if tab == "Plugins" then
-    columns, rows = PLUGIN_COLUMNS, pluginRows(self.profile)
-  elseif tab == "Panels" then
-    columns, rows = PANEL_COLUMNS, panelRows(self.profile)
-  elseif tab == "Functions" then
-    columns, rows = FUNCTION_COLUMNS, functionRows(self.profile)
-  else
-    columns, rows = STEP_COLUMNS, stepRows(self.profile)
-  end
-
-  return ui.table(columns, rows, { id = "table:" .. tab, grow = 1, stretch = true })
+-- what a function makes of the profile, made once for each reading, as every draw until the next one shows the same
+function Profiler:make(fn)
+  self.made[fn] = self.made[fn] or fn(self.profile)
+  return self.made[fn]
 end
 
 function Profiler:view()
@@ -291,15 +282,16 @@ function Profiler:view()
     local hint = measuring and "Measuring; the first numbers show within a second." or "Turn Measure on to see where the time goes."
     children[#children + 1] = ui.text(hint, { color = "textDim", wrap = true, selectable = false })
   else
-    children[#children + 1] = ui.text(summaryText(self.profile), { style = STYLES.note, wrap = true })
-    children[#children + 1] = graph(self.profile)
+    local chosen = TABLES[self.tab]
+    children[#children + 1] = ui.text(self:make(summaryText), { style = STYLES.note, wrap = true })
+    children[#children + 1] = graph(self:make(graphValues))
     children[#children + 1] = ui.tabs(self.tab, TABS, {
       id = "tab",
       onChange = function(selected)
         self.tab = selected
       end,
     })
-    children[#children + 1] = self:chosenTable()
+    children[#children + 1] = ui.table(chosen.columns, self:make(chosen.rows), { id = "table:" .. chosen.tab, grow = 1, stretch = true })
   end
 
   return ui.column({}, { bar, ui.column({ style = STYLES.view, grow = 1 }, children) })
@@ -312,7 +304,7 @@ function Profiler:read()
   end
 
   local shown = self.profile
-  self.profile = ecs.profile.get()
+  self.profile, self.made = ecs.profile.get(), {}
 
   if self.profile or shown then
     self.panel:redraw()

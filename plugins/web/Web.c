@@ -29,7 +29,6 @@
 
 struct WebRequest;
 
-/// @brief A WebSocket message.
 /// @brief Bytes that arrive, which grow with SDL's allocator, as stb_ds would stop the program when memory runs out (std DESIGN 1.3).
 typedef struct WebBytes
 {
@@ -38,11 +37,20 @@ typedef struct WebBytes
     usz capacity;
 } WebBytes;
 
+/// @brief A WebSocket message.
 typedef struct WebMessage
 {
     WebBytes bytes;
     bool text;
+    struct WebMessage *next; // the message after it in its queue, or nullptr
 } WebMessage;
+
+/// @brief Messages that wait, in the order they came.
+typedef struct WebMessageQueue
+{
+    WebMessage *first; // or nullptr, as last then
+    WebMessage *last;
+} WebMessageQueue;
 
 /// @brief The function that gets a request once it is done: void(handle<web.request>). It is a kept callback (OpenECS DESIGN 10.4).
 typedef void (*WebDoneFunction)(struct WebRequest *request);
@@ -61,17 +69,17 @@ typedef struct WebRequest
     bool running;         // given to the multi handle, on the plugin's thread
     WebDoneFunction Done; // main thread: the function to call once it is done, or nullptr once called
 
-    // a WebSocket connection's; the lock guards open and the lists, and the rest belongs to the thread that the note names
+    // a WebSocket connection's; the lock guards open and the queues, and the rest belongs to the thread that the note names
     bool socket;
-    bool open;           // the server took the connection
-    WebMessage **inbox;  // stb_ds array of the messages that arrived, oldest first
-    WebMessage **outbox; // stb_ds array of the messages to send, oldest first
-    bool waking;         // in the list of connections with messages to send
-    bool paused;         // plugin's thread: nothing was left to send, so curl waits until it is woken
-    WebMessage *partial; // plugin's thread: the message that is arriving
-    WebMessage *sending; // plugin's thread: the message that is going out
-    usz sent;            // plugin's thread: how much of it went
-    WebMessage *taken;   // main thread: the message that the last receive gave, kept until the next one
+    bool open;              // the server took the connection
+    WebMessageQueue inbox;  // the messages that arrived
+    WebMessageQueue outbox; // the messages to send
+    bool waking;            // in the list of connections with messages to send
+    bool paused;            // plugin's thread: nothing was left to send, so curl waits until it is woken
+    WebMessage *partial;    // plugin's thread: the message that is arriving
+    WebMessage *sending;    // plugin's thread: the message that is going out
+    usz sent;               // plugin's thread: how much of it went
+    WebMessage *taken;      // main thread: the message that the last receive gave, kept until the next one
 } WebRequest;
 
 static struct
@@ -140,14 +148,43 @@ static void WebFreeMessage(WebMessage *message)
     }
 }
 
-static void WebFreeMessages(WebMessage **messages)
+/// @brief Adds a message to a queue, which owns it then.
+static void WebAddMessage(WebMessageQueue *queue, WebMessage *message)
 {
-    for (usz i = 0; i < arrlenu(messages); i++)
+    if (queue->last == nullptr)
     {
-        WebFreeMessage(messages[i]);
+        queue->first = message;
+    }
+    else
+    {
+        queue->last->next = message;
     }
 
-    arrfree(messages);
+    queue->last = message;
+}
+
+/// @brief Takes the oldest message out of a queue. The caller frees it.
+/// @return The message, or nullptr if none waits.
+static WebMessage *WebNextMessage(WebMessageQueue *queue)
+{
+    WebMessage *message = queue->first;
+
+    if (message != nullptr)
+    {
+        queue->first = message->next;
+        queue->last = queue->first != nullptr ? queue->last : nullptr;
+    }
+
+    return message;
+}
+
+/// @brief Frees the messages of a queue.
+static void WebFreeMessages(WebMessageQueue *queue)
+{
+    for (WebMessage *message = WebNextMessage(queue); message != nullptr; message = WebNextMessage(queue))
+    {
+        WebFreeMessage(message);
+    }
 }
 
 /// @brief Keeps what arrives, on the plugin's thread.
@@ -192,7 +229,7 @@ static size_t WebSocketWrite(char *data, size_t size, size_t count, void *user)
     if (frame->bytesleft == 0 && ((unsigned)frame->flags & (unsigned)CURLWS_CONT) == 0)
     {
         SDL_LockMutex(WEB.lock);
-        arrput(request->inbox, request->partial);
+        WebAddMessage(&request->inbox, request->partial);
         SDL_UnlockMutex(WEB.lock);
         request->partial = nullptr;
     }
@@ -210,10 +247,9 @@ static size_t WebSocketRead(char *buffer, size_t size, size_t count, void *user)
     SDL_LockMutex(WEB.lock);
     request->open = true;
 
-    if (request->sending == nullptr && arrlenu(request->outbox) > 0)
+    if (request->sending == nullptr)
     {
-        request->sending = request->outbox[0];
-        arrdel(request->outbox, 0);
+        request->sending = WebNextMessage(&request->outbox);
         request->sent = 0;
     }
 
@@ -250,8 +286,8 @@ static size_t WebSocketRead(char *buffer, size_t size, size_t count, void *user)
 /// @brief Frees a request's memory, which no thread uses any longer.
 static void WebFreeMemory(WebRequest *request)
 {
-    WebFreeMessages(request->inbox);
-    WebFreeMessages(request->outbox);
+    WebFreeMessages(&request->inbox);
+    WebFreeMessages(&request->outbox);
     WebFreeMessage(request->partial);
     WebFreeMessage(request->sending);
     WebFreeMessage(request->taken);
@@ -814,7 +850,7 @@ static bool WebSocketSend(void *socketHandle, SHUSlice data, bool text, const ch
 
     // the plugin's thread wakes the connection, since curl wants it woken from the thread that runs it
     SDL_LockMutex(WEB.lock);
-    arrput(socket->outbox, message);
+    WebAddMessage(&socket->outbox, message);
 
     if (!socket->waking)
     {
@@ -837,13 +873,7 @@ static SHUSlice WebSocketReceive(void *socketHandle, const char **retType)
     *retType = nullptr;
 
     SDL_LockMutex(WEB.lock);
-
-    if (arrlenu(socket->inbox) > 0)
-    {
-        socket->taken = socket->inbox[0];
-        arrdel(socket->inbox, 0);
-    }
-
+    socket->taken = WebNextMessage(&socket->inbox);
     SDL_UnlockMutex(WEB.lock);
 
     if (socket->taken == nullptr)
