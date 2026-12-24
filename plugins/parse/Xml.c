@@ -543,11 +543,10 @@ static bool ParseXmlAddEscaped(char **text, const char *add, usz length, bool va
 /// @return false if the value is none of them, or holds a zero byte.
 static bool ParseXmlAddPlain(char **text, const ECSValue *value, bool attribute)
 {
-    bool plain = false;
-    char *written = ParseMakePlain(value, &plain);
-    plain = plain && ParseXmlAddEscaped(text, written, arrlenu(written), attribute);
-    arrfree(written);
-    return plain;
+    char number[PARSE_NUMBER_SIZE];
+    usz length = 0;
+    const char *plain = ParseGetPlain(value, number, &length);
+    return plain != nullptr && ParseXmlAddEscaped(text, plain, length, attribute);
 }
 
 static void ParseXmlAddIndent(char **text, usz depth)

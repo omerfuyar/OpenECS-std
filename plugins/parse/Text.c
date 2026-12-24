@@ -194,6 +194,12 @@ void ParseReadIni(SHUSlice text, ECSValue *retData, const char **retError)
     }
 }
 
+/// @brief Whether a value's plain text can stand in INI: on one line, and without a zero byte.
+static bool ParseIsIniText(const char *text, usz length)
+{
+    return text != nullptr && !ParseHasZero(text, length) && ParseFind(text, length, '\n') == nullptr && ParseFind(text, length, '\r') == nullptr;
+}
+
 /// @brief Adds key = value lines for the fields of a table that are not tables.
 static bool ParseAddIniKeys(char **text, const ECSValue *table, const char *section, const char **retError)
 {
@@ -216,12 +222,11 @@ static bool ParseAddIniKeys(char **text, const ECSValue *table, const char *sect
             break;
         }
 
-        bool plain = false;
-        char *line = ParseMakePlain(value, &plain);
-        usz trimmed = arrlenu(line);
-        ParseTrim(line, &trimmed);
+        char number[PARSE_NUMBER_SIZE];
+        usz length = 0;
+        const char *line = ParseGetPlain(value, number, &length);
 
-        if (!plain || ParseHasZero(line, arrlenu(line)) || ParseFind(line, arrlenu(line), '\n') != nullptr || ParseFind(line, arrlenu(line), '\r') != nullptr)
+        if (!ParseIsIniText(line, length))
         {
             *retError = ParseFail("INI cannot hold the value of '%s%s%s': a section holds texts, numbers and booleans on one line", section != nullptr ? section : "",
                                   section != nullptr ? "." : "", names[i]);
@@ -230,13 +235,13 @@ static bool ParseAddIniKeys(char **text, const ECSValue *table, const char *sect
         else
         {
             // quotes keep the blanks at a value's ends, and a value that starts and ends with a quote
-            bool quote = arrlenu(line) > 0 && (trimmed != arrlenu(line) || line[0] == '"' || line[0] == '\'');
+            usz trimmed = length;
+            ParseTrim(line, &trimmed);
+            bool quote = length > 0 && (trimmed != length || line[0] == '"' || line[0] == '\'');
             ParseAddFormat(text, "%s = %s", names[i], quote ? "\"" : "");
-            ParseAddText(text, line, arrlenu(line));
+            ParseAddText(text, line, length);
             ParseAddString(text, quote ? "\"\n" : "\n");
         }
-
-        arrfree(line);
     }
 
     arrfree(names);
@@ -536,10 +541,11 @@ const char *ParseWriteEnv(const ECSValue *data, const char **retError)
             name = ParseIsEnvName(*character, false);
         }
 
-        bool plain = false;
-        char *value = ParseMakePlain(ECSValue_GetTableField(data, names[i]), &plain);
+        char number[PARSE_NUMBER_SIZE];
+        usz length = 0;
+        const char *value = ParseGetPlain(ECSValue_GetTableField(data, names[i]), number, &length);
 
-        if (!name || !plain || ParseHasZero(value, arrlenu(value)))
+        if (!name || value == nullptr || ParseHasZero(value, length))
         {
             *retError = ParseFail(name ? ".env cannot hold the value of '%s': a key's value is a text, a number or a boolean" : ".env cannot hold the key '%s': a key is a name", names[i]);
             written = false;
@@ -547,11 +553,9 @@ const char *ParseWriteEnv(const ECSValue *data, const char **retError)
         else
         {
             ParseAddFormat(&text, "%s=", names[i]);
-            ParseAddEnvValue(&text, value, arrlenu(value));
+            ParseAddEnvValue(&text, value, length);
             ParseAddString(&text, "\n");
         }
-
-        arrfree(value);
     }
 
     arrfree(names);
@@ -626,30 +630,36 @@ static bool ParseReadCsvRow(ParseReader *reader, char separator, ECSValue *row, 
 
     while (true)
     {
-        char *field = nullptr;
+        // a field without quotes is a part of the text as it is
+        const char *field = reader->text + reader->position;
+        usz length = 0;
+        char *quoted = nullptr;
         bool read = true;
 
         if (ParsePeek(reader) == '"')
         {
-            read = ParseReadCsvQuoted(reader, separator, &field, retError);
+            read = ParseReadCsvQuoted(reader, separator, &quoted, retError);
+            field = quoted;
+            length = arrlenu(quoted);
         }
         else
         {
             while (!ParseAtEnd(reader) && ParsePeek(reader) != separator && ParsePeek(reader) != '\n' && ParsePeek(reader) != '\r')
             {
-                arrput(field, ParseTake(reader));
+                reader->position++;
+                length++;
             }
         }
 
         ECSValue *item = nullptr;
 
-        if (read && (ECSValue_AddListItem(row, &item) != SHUResult_Ok || ParseSetText(item, field, arrlenu(field)) != SHUResult_Ok))
+        if (read && (ECSValue_AddListItem(row, &item) != SHUResult_Ok || ParseSetText(item, field, length) != SHUResult_Ok))
         {
             *retError = ParseFail("out of memory");
             read = false;
         }
 
-        arrfree(field);
+        arrfree(quoted);
 
         if (!read)
         {
@@ -711,9 +721,14 @@ static void ParseAddCsvField(char **text, const char *field, usz length, char se
 
     ParseAddString(text, quote ? "\"" : "");
 
-    for (usz i = 0; i < length; i++)
+    for (usz start = 0; start < length;)
     {
-        ParseAddText(text, field[i] == '"' ? "\"\"" : &field[i], field[i] == '"' ? 2 : 1);
+        // up to the next quote, which is there twice, or to the end
+        const char *found = ParseFind(field + start, length - start, '"');
+        usz end = found == nullptr ? length : (usz)(found - field) + 1;
+        ParseAddText(text, field + start, end - start);
+        ParseAddString(text, found == nullptr ? "" : "\"");
+        start = end;
     }
 
     ParseAddString(text, quote ? "\"" : "");
@@ -740,11 +755,12 @@ const char *ParseWriteCsv(const ECSValue *rows, const char *separator, const cha
         for (usz j = 0; j < ECSValue_GetListCount(row) && written; j++)
         {
             const ECSValue *value = ECSValue_GetListItem(row, j);
-            char *field = ParseMakePlain(value, &written);
-            written = written || ECSValue_GetType(value) == ECSValueType_Nil;
+            char number[PARSE_NUMBER_SIZE];
+            usz length = 0;
+            const char *field = ParseGetPlain(value, number, &length);
+            written = field != nullptr || ECSValue_GetType(value) == ECSValueType_Nil;
             ParseAddString(&text, j == 0 ? "" : (char[]){character, '\0'});
-            ParseAddCsvField(&text, field, arrlenu(field), character);
-            arrfree(field);
+            ParseAddCsvField(&text, field, length, character);
         }
 
         ParseAddString(&text, "\n");

@@ -284,7 +284,7 @@ static bool ParseAddTomlValue(char **text, const ECSValue *value, usz depth, con
         }
         else
         {
-            ParseAddNumber(text, number);
+            ParseAddString(text, ParseWriteNumber((char[PARSE_NUMBER_SIZE]){0}, number));
         }
         return true;
     case ECSValueType_String:
