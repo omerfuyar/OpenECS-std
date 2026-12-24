@@ -58,6 +58,7 @@
 ---@field align? "start"|"center"|"end" Where a container puts children that do not stretch; on a field or a number, "end" puts its text at its right while it is not typed in, as a number does if missing.
 ---@field background? ecs.Color A colour, such as "#202226" or a theme colour, such as "tabRow".
 ---@field hoverBackground? ecs.Color The background while the pointer is over it.
+---@field cursor? ecs.Cursor The pointer's shape over it, when it takes the pointer, such as "resizeX" over a divider that a drag moves; ui chooses it if missing.
 ---@field border? ecs.Color The colour of a line around it.
 ---@field color? ecs.Color The colour of its text.
 ---@field size? number The font size of its text, in layout units.

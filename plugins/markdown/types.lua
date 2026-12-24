@@ -18,7 +18,7 @@
 ---@field url? string A link's or an image's address.
 ---@field title? string A link's or an image's title.
 
----A description of ui's elements, which ui.showDescription shows (OpenECS-std DESIGN 5).
+---A description of ui's elements, which ui.build makes an element of (OpenECS-std DESIGN 5).
 ---@class markdown.Description
 ---@field type string
 ---@field props table

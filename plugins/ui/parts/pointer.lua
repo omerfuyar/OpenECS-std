@@ -288,12 +288,12 @@ local function paintInspector(surface, state, width, height)
   end
 end
 
--- a move of the pointer: a drag of a scroll bar, of a field's selection or of a slider goes on; otherwise the element under it is hovered
--- the pointer's shape: two arrows across over a number that a drag changes and over a slider, and while either drags, as a divider's between
--- side-by-side panels (DESIGN 5, OpenECS DESIGN 4); gives back what the event's handler gave
+-- the pointer's shape: what the element under it says, or two arrows across over a number that a drag changes and over a slider, and while
+-- either drags, as a divider's between side-by-side panels (DESIGN 5, OpenECS DESIGN 4); gives back what the event's handler gave
 function inside.cursor(panel, state, ...)
   local over = state.numberDrag and findById(state.root, state.numberDrag.id) or state.sliding and findById(state.root, state.sliding) or state.hover
-  local wanted = over and ((over.isNumber and state.editing ~= over.id) or over.type == "slider") and "resizeX" or "default"
+  local drags = over and ((over.isNumber and state.editing ~= over.id) or over.type == "slider")
+  local wanted = over and over.cursor or drags and "resizeX" or "default"
 
   -- a popup of ui's has no shape of its own: the core keeps its panel's
   if state.cursor ~= wanted and not state.popup then
@@ -304,6 +304,7 @@ function inside.cursor(panel, state, ...)
   return ...
 end
 
+-- a move of the pointer: a drag of a scroll bar, of a field's selection or of a slider goes on; otherwise the element under it is hovered
 local function handlePointerMove(panel, state, x, y, shift)
   local root = state.root
   state.pointerX, state.pointerY = x, y
