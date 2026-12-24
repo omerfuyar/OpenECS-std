@@ -62,7 +62,7 @@ typedef struct GpuFont
     char *file;
     i32 pixels;
     TTF_FontStyleFlags style;
-    TTF_Font *font;
+    TTF_Font *font; // or nullptr if it cannot be opened, which is tried and said once
 } GpuFont;
 
 /// @brief A text that gpu.text laid out, kept for its next draws: by its font and its words, as "font pointer, then the words" in the key.
@@ -976,7 +976,7 @@ static TTF_FontStyleFlags GpuReadStyle(const char *style)
 }
 
 /// @brief Finds a font file at a size in pixels and in a style, and opens it the first time.
-/// @return The font, or nullptr if it cannot be opened; the reason is logged.
+/// @return The font, or nullptr if it cannot be opened; the reason is logged once.
 static TTF_Font *GpuFindOrOpenFont(const char *file, f32 pixels, TTF_FontStyleFlags style)
 {
     i32 size = (i32)SDL_max(1.0f, SDL_roundf(pixels));
@@ -990,16 +990,23 @@ static TTF_Font *GpuFindOrOpenFont(const char *file, f32 pixels, TTF_FontStyleFl
     }
 
     TTF_Font *opened = TTF_OpenFont(file, (float)size);
-    char *copy = opened == nullptr ? nullptr : SDL_strdup(file);
+    char *copy = SDL_strdup(file);
+
+    if (opened == nullptr || copy == nullptr)
+    {
+        ECS_LogError(GPU.plugin, "Cannot open the font '%s' at %d pixels: %s", file, size, SDL_GetError());
+    }
+    else
+    {
+        TTF_SetFontStyle(opened, style);
+    }
 
     if (copy == nullptr)
     {
-        ECS_LogError(GPU.plugin, "Cannot open the font '%s' at %d pixels: %s", file, size, SDL_GetError());
         TTF_CloseFont(opened);
         return nullptr;
     }
 
-    TTF_SetFontStyle(opened, style);
     arrput(GPU.fonts, ((GpuFont){.file = copy, .pixels = size, .style = style, .font = opened}));
     return opened;
 }
