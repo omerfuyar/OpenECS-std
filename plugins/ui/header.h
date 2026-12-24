@@ -357,11 +357,12 @@ static inline void Ui_SetString(ECSValue *table, const char *name, const char *t
     }
 }
 
-static inline void Ui_SetHandle(ECSValue *table, const char *name, const char *type, void *object)
+/// @brief Sets a field of a table to an object that the plugin keeps, which ui only borrows.
+static inline void Ui_LendHandle(ECSValue *table, const char *name, const char *type, void *object)
 {
     ECSValue *field = object == nullptr ? nullptr : Ui_NewField(table, name);
 
-    if (field != nullptr && ECSValue_SetHandle(field, type, object))
+    if (field != nullptr && ECSValue_LendHandle(field, type, object))
     {
         Ui_current->failed = true;
     }
@@ -988,12 +989,13 @@ static inline void Ui_Text(const char *text, const UiProps *props)
 }
 
 /// @brief A part of a text in its own style, or a picture a line high, as ui.Span is. A false field is off, and a colour left nullptr is the text's.
-/// A list of spans that has no count, as UI_LABEL makes, ends with an empty span, whose text, icon and image are nullptr.
+/// A list of spans that has no count, as UI_LABEL makes, ends with an empty span, whose text, icon, image and picture are nullptr.
 struct UiSpan
 {
     const char *text;
     const char *icon;  // an icon in place of the text, as UI_ICON names it: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings
     const char *image; // the path of an image in place of the text, which fits a square a line high
+    void *picture;     // an image of draw in place of the text, as UI_PICTURE takes, which fits a square a line high
     bool bold;
     bool italic;
     bool mono; // in the mono font, for code
@@ -1006,7 +1008,7 @@ struct UiSpan
 /// @brief Adds spans to a list, of a count, or until the empty span when the count is SIZE_MAX.
 static inline void Ui_AddSpans(ECSValue *list, const UiSpan *spans, usz count)
 {
-    for (usz i = 0; list != nullptr && i < count && (count != SIZE_MAX || spans[i].text != nullptr || spans[i].icon != nullptr || spans[i].image != nullptr); i++)
+    for (usz i = 0; list != nullptr && i < count && (count != SIZE_MAX || spans[i].text != nullptr || spans[i].icon != nullptr || spans[i].image != nullptr || spans[i].picture != nullptr); i++)
     {
         ECSValue *span = nullptr;
 
@@ -1020,6 +1022,7 @@ static inline void Ui_AddSpans(ECSValue *list, const UiSpan *spans, usz count)
         Ui_SetString(span, "text", spans[i].text != nullptr ? spans[i].text : "");
         Ui_SetString(span, "icon", spans[i].icon);
         Ui_SetString(span, "image", spans[i].image);
+        Ui_LendHandle(span, "image", "draw.image", spans[i].picture);
         Ui_SetString(span, "color", spans[i].color);
         Ui_SetString(span, "link", spans[i].link);
         const struct
@@ -1935,8 +1938,9 @@ static inline const char *Ui_OpenedBlock(const char *id)
 #define UI_SEPARATOR(...) ((void)Ui_Add("separator", &(UiProps){__VA_ARGS__}))
 #define UI_SPACE(...) ((void)Ui_Add("space", &(UiProps){__VA_ARGS__}))
 #define UI_IMAGE(path, ...) Ui_SetString(Ui_Add("image", &(UiProps){__VA_ARGS__}), "value", (path))
-// an image element of an image of draw, such as draw.newImage makes, in place of a file's path, as ui.image takes either
-#define UI_PICTURE(image, ...) Ui_SetHandle(Ui_Add("image", &(UiProps){__VA_ARGS__}), "value", "draw.image", (image))
+// an image element of an image of draw, such as draw.newImage makes, in place of a file's path, as ui.image takes either; ui only borrows the
+// image, so the plugin keeps it, and frees it with draw.freeImage once it shows it no more
+#define UI_PICTURE(image, ...) Ui_LendHandle(Ui_Add("image", &(UiProps){__VA_ARGS__}), "value", "draw.image", (image))
 #define UI_LABEL(...) ((const UiSpan[]){__VA_ARGS__, {0}})
 #define UI_PIN(id, ...) Ui_Pin((id), &(UiProps){__VA_ARGS__})
 #define UI_FRAME(x, y, width, height, chosen, ...) Ui_Frame((x), (y), (width), (height), (chosen), &(UiProps){__VA_ARGS__})
