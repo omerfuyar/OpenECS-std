@@ -461,6 +461,28 @@ static bool FsListNames(const char *fullPath, char ***retNames)
     return true;
 }
 
+/// @brief Removes a file, a link or an empty folder. Windows removes nothing that is marked read-only, such as git's objects, which other systems
+/// remove, so there the mark goes first, and comes back if the entry cannot be removed.
+static bool FsRemoveEntry(const char *fullPath)
+{
+#ifdef _WIN32
+    WCHAR *wide = FsWide(fullPath);
+    DWORD attributes = wide == nullptr ? INVALID_FILE_ATTRIBUTES : GetFileAttributesW(wide);
+    bool marked = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY) != 0 && SetFileAttributesW(wide, attributes & ~(DWORD)FILE_ATTRIBUTE_READONLY);
+    bool removed = SDL_RemovePath(fullPath);
+
+    if (marked && !removed)
+    {
+        (void)SetFileAttributesW(wide, attributes);
+    }
+
+    SDL_free(wide);
+    return removed;
+#else
+    return SDL_RemovePath(fullPath);
+#endif
+}
+
 /// @brief Removes a file, a link, or a folder with all in it; a link is removed itself, and never followed. Stops at the first failure.
 static bool FsRemoveAll(const char *fullPath)
 {
@@ -490,7 +512,7 @@ static bool FsRemoveAll(const char *fullPath)
         }
     }
 
-    return SDL_RemovePath(fullPath) || FsBlame(fullPath);
+    return FsRemoveEntry(fullPath) || FsBlame(fullPath);
 }
 
 #ifndef _WIN32

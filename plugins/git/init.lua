@@ -928,7 +928,7 @@ local function removeSubmodule(sub)
     end
     if ok then
       -- the submodule's repository, which git keeps in its own folder so that a deinit loses no commits, goes to the system's trash, where
-      -- the user gets it back; deleting it would fail on Windows, where git's objects are read-only
+      -- the user gets it back
       local _, kept = git({ "rev-parse", "--git-path", "modules/" .. sub.name })
       kept = wholePath(kept)
       if fs.info(kept) then
