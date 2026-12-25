@@ -136,6 +136,23 @@ local function read(setting, typed)
   return typed
 end
 
+-- whether a list, or a table, holds nothing but texts; an empty one does
+local function holdsTexts(value, named)
+  for key, item in pairs(value) do
+    if type(item) ~= "string" or (type(key) == "string") ~= named then
+      return false
+    end
+  end
+
+  return true
+end
+
+-- whether each entry of a setting has a row of its own: the setting is a list or a table, and its value and its default hold nothing but texts
+local function hasEntries(setting)
+  local named = setting.type == "table"
+  return (named or setting.type == "list") and holdsTexts(setting.value, named) and holdsTexts((setting.layers or {}).default or {}, named)
+end
+
 -- each panel's state is an object of Settings, whose functions are methods
 local Settings = {}
 Settings.__index = Settings
@@ -175,9 +192,21 @@ function Settings:chosenSetting()
   end
 end
 
--- shows the settings again after a change; one that was refused says why under its control until it is typed or set again
+-- says why a setting did not take what was typed, under its control, until it is typed or set again; the list scrolls so that the reason shows
+function Settings:refuse(setting, why)
+  self.problems[setting.name] = why
+  ui.reveal(self.panel, "list", "row:" .. setting.name)
+  self.panel:redraw()
+end
+
+-- shows the settings again after a change, or why it was refused
 function Settings:changed(setting, ok, message)
-  self.problems[setting.name] = not ok and (message or "it is not changed") or nil
+  if not ok then
+    self:refuse(setting, message or "it is not changed")
+    return
+  end
+
+  self.problems[setting.name] = nil
   self:refresh()
 end
 
@@ -225,6 +254,149 @@ local function step(setting, direction)
   end
 end
 
+-- puts an empty row at the end of a setting's entries, and gives it the keys; it is an entry once its value, and in a table its name, is typed
+function Settings:add(setting)
+  if not self.adding or self.adding.setting ~= setting.name then
+    self.adding = { setting = setting.name, name = "", value = "" }
+  end
+
+  ui.edit(self.panel, ("value:%s:new%s"):format(setting.name, setting.type == "table" and ":name" or ""))
+  self.panel:redraw()
+end
+
+-- the entries of a list or a table of texts: a row for each, whose fields change it and whose × takes it away, then Add
+function Settings:entries(setting)
+  local id, named = "value:" .. setting.name, setting.type == "table"
+  local names, rows = {}, {}
+
+  for name in pairs(setting.value) do
+    names[#names + 1] = name
+  end
+
+  table.sort(names)
+
+  -- sets the setting with the entry of one name taken away, and a text put at another; each may be nil
+  local function change(from, to, text)
+    local value = {}
+
+    for name, each in pairs(setting.value) do
+      value[name] = each
+    end
+
+    if from and not named then
+      table.remove(value, from)
+    elseif from then
+      value[from] = nil
+    end
+
+    if text and named then
+      value[to] = text
+    elseif text then
+      table.insert(value, to, text)
+    end
+
+    return self:set(setting, value)
+  end
+
+  -- a row of an entry, or of the one that Add asks for, which has no name in the value yet
+  local function row(name, text)
+    local rowId = id .. ":" .. (name or "new")
+    local adding = self.adding
+
+    -- sets the row's entry, once it has a name and a value that can be taken
+    local function put(to, typed)
+      if to == "" or typed == "" then
+        self:refuse(setting, to == "" and "it needs a name" or "it needs a value")
+        return false
+      elseif named and to ~= name and setting.value[to] then
+        self:refuse(setting, ("'%s' is there already"):format(to))
+        return false
+      end
+
+      local set = change(name, to, typed)
+
+      -- the new row goes, and Return on Add adds the next
+      if set and not name then
+        self.adding = nil
+        ui.edit(self.panel, id)
+      end
+
+      return set
+    end
+
+    return ui.row({ gap = 4, align = "center" }, {
+      named and ui.field(name or adding.name, {
+        id = rowId .. ":name",
+        grow = 1,
+        placeholder = "Name",
+        onChange = not name and function(typed)
+          adding.name = typed
+        end or nil,
+        onSubmit = function(typed)
+          if name then
+            return put(typed, text)
+          end
+
+          -- Return in the new row's name goes on to its value; false, as the field that types is that one now
+          if adding.value == "" and typed ~= "" then
+            ui.edit(self.panel, rowId)
+            return false
+          end
+
+          return put(typed, adding.value)
+        end,
+      }) or false,
+      ui.field(text, {
+        id = rowId,
+        grow = named and 2 or 1,
+        placeholder = "Value",
+        onSubmit = function(typed)
+          -- a value that was typed before its name waits for it
+          if not name and named and adding.name == "" then
+            adding.value = typed
+            self.panel:redraw()
+            return
+          end
+
+          return put(name or named and adding.name or #setting.value + 1, typed)
+        end,
+      }),
+      ui.button("×", {
+        id = rowId .. ":remove",
+        tooltip = "Remove",
+        onClick = function()
+          self.problems[setting.name] = nil
+
+          if name then
+            change(name)
+          else
+            self.adding = nil
+            self.panel:redraw()
+          end
+        end,
+      }),
+    })
+  end
+
+  for index, name in ipairs(names) do
+    rows[index] = row(name, setting.value[name])
+  end
+
+  if self.adding and self.adding.setting == setting.name then
+    rows[#rows + 1] = row(nil, self.adding.value)
+  end
+
+  rows[#rows + 1] = ui.row({}, {
+    ui.button("Add", {
+      id = id,
+      onClick = function()
+        self:add(setting)
+      end,
+    }),
+  })
+  return ui.column({ grow = 1, gap = 4 }, rows)
+end
+
 -- the control that shows and changes a setting's value
 function Settings:control(setting)
   local id = "value:" .. setting.name
@@ -244,6 +416,8 @@ function Settings:control(setting)
   elseif setting.type == "color" then
     -- a colour is a swatch, as in every panel; its picker takes a typed colour too
     return ui.color(setting.value, { id = id, grow = 1, alpha = #setting.value == 9, onChange = function(color) self:set(setting, color) end })
+  elseif hasEntries(setting) then
+    return self:entries(setting)
   elseif setting.type == "path" or setting.type == "folder" then
     -- a path is typed, or chosen with the file or folder dialog, which gives it as if it were typed
     return ui.path(setting.value, {
@@ -291,8 +465,7 @@ function Settings:control(setting)
 
       -- a text that cannot be read, or that the setting refuses, can be typed on
       if value == nil then
-        self.problems[setting.name] = ("it needs %s"):format(expected)
-        self.panel:redraw()
+        self:refuse(setting, ("it needs %s"):format(expected))
         return false
       end
 
@@ -351,7 +524,7 @@ function Settings:change(direction)
   end
 end
 
--- toggles or cycles the chosen setting, or starts typing its value
+-- toggles or cycles the chosen setting, adds an entry to it, or starts typing its value
 function Settings:edit()
   local setting = self:chosenSetting()
 
@@ -359,6 +532,8 @@ function Settings:edit()
     return
   elseif setting.type == "bool" or setting.type == "choice" then
     self:change(1)
+  elseif hasEntries(setting) then
+    self:add(setting)
   else
     ui.edit(self.panel, "value:" .. setting.name)
   end
@@ -483,6 +658,27 @@ function Settings:saveState()
   return { selected = self.chosen, forTool = self.forTool or nil }
 end
 
+-- for a test: where the parts of each entry's row are, by its name in a table or its place in a list, and of the row that Add puts there, "new"; nil for
+-- a setting without entries
+function Settings:entryRects(setting)
+  if type(setting.value) ~= "table" then
+    return nil
+  end
+
+  local rects, names = {}, { "new" }
+
+  for name in pairs(setting.value) do
+    names[#names + 1] = name
+  end
+
+  for _, name in ipairs(names) do
+    local id = ("value:%s:%s"):format(setting.name, name)
+    rects[name] = { name = ui.rect(self.panel, id .. ":name"), value = ui.rect(self.panel, id), remove = ui.rect(self.panel, id .. ":remove") }
+  end
+
+  return rects
+end
+
 -- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
 function Settings:testState()
   local chosen = self:chosenSetting()
@@ -498,6 +694,7 @@ function Settings:testState()
     inView = inView,
     row = row,
     control = chosen and ui.rect(self.panel, "value:" .. chosen.name),
+    entries = chosen and self:entryRects(chosen),
     reset = chosen and ui.rect(self.panel, "reset:" .. chosen.name),
     scope = ui.rect(self.panel, "scope"),
   }

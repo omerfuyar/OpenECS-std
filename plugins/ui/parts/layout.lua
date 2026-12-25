@@ -845,6 +845,11 @@ function measure(node, state, room)
 
   layout.naturalWidth = node.width or width
   layout.naturalHeight = node.height or height
+
+  -- a column of controls in a property: its first child is what the property's label stands beside
+  if node.leads and node.children[1] then
+    layout.firstLine = math.min(node.children[1].layout.naturalHeight + 2 * paddingOf(node), layout.naturalHeight)
+  end
   layout.measured, layout.room = true, room
   return layout.naturalWidth, layout.naturalHeight
 end

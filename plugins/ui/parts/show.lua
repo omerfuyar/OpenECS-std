@@ -924,6 +924,7 @@ function services.edit(panel, id)
     vars.surfaceScale = state.scale
     state.keyTarget, state.showRing, state.keyColumn = node.id, false, 0
     startEditing(panel, state, node)
+    inside.showAround(state, node)
     panel:redraw()
   elseif node and isList(node) then
     stopEditing(panel, state)
@@ -938,6 +939,12 @@ function services.edit(panel, id)
     else
       openColorPicker(panel, state, node)
     end
+  elseif node and interactive(node) then
+    -- any other element that Tab reaches, such as a button, with its ring, as nothing else shows that the keys are there
+    stopEditing(panel, state)
+    state.keyTarget, state.showRing, state.keyColumn = node.id, true, 0
+    inside.showAround(state, node)
+    panel:redraw()
   end
 end
 

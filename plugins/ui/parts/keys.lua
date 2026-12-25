@@ -287,6 +287,17 @@ function revealItem(state, list, index)
   state.revealed[list.id] = index
 end
 
+-- scrolls what holds an element so that it shows, such as one that got the keys; a list in a section shows all its items, so what is around it scrolls
+function inside.showAround(state, node)
+  local scroll = findAround(state.root, node.id, function(candidate)
+    return candidate.type == "scroll" and (scrollable(candidate) or scrollableAcross(candidate))
+  end, nil)
+
+  if scroll then
+    scrollIntoView(state, scroll, node)
+  end
+end
+
 -- gives the keys to the next interactive element, or to the one before; a field or key element takes typing then
 local function moveKeyTarget(panel, state, back)
   local list = tabOrder(state.root, {}, state.keyTarget)
@@ -326,14 +337,7 @@ local function moveKeyTarget(panel, state, back)
     startEditing(panel, state, node)
   end
 
-  local scroll = findAround(state.root, node.id, function(candidate)
-    return candidate.type == "scroll"
-  end, nil)
-
-  if scroll then
-    scrollIntoView(state, scroll, node)
-  end
-
+  inside.showAround(state, node)
   panel:redraw()
   return true
 end
