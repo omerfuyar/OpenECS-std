@@ -26,7 +26,7 @@ The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS):
 - **syntax:** syntax highlighting of C, Lua, JSON and GLSL with tree-sitter, as ranges or as ui's spans.
 - **video:** MPEG-1 video files with their MP2 sound, drawn with draw and played with mixer.
 - **settings:** the settings window.
-- **launcher:** lists your tools when OpenECS starts without a preset, the ones used last first, or says how to get a first one, and the folders that OpenECS keeps.
+- **launcher:** lists your tools when OpenECS starts without a preset, also those you opened from other folders, the ones used last first, or says how to get a first one, and the folders that OpenECS keeps.
 - **panels:** the panel list: every panel type of the tool, by plugin, to open one; and the spacer, `panels.spacer`, a plain panel that fills a place in the layout, such as a split's other side.
 - **plugins:** the plugin list: every plugin in the plugin folders, to enable or disable one while the tool runs.
 - **keys:** the key list: every key of the tool, by plugin, to change, remove or add one; and the keys that can follow the prefix, shown while the core waits for one.
