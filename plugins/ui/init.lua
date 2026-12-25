@@ -261,8 +261,15 @@ ecs.service.register({
   styles = {
     sig = "value<ui.Styles>()",
     doc = "Give ui's own styles, which its views and the first-party views use so they look alike\n"
-        .. "@return Copies of the styles view, item, title, heading, note and bar, which an element's style prop takes",
+        .. "@return Copies of the styles view, item, title, heading, note, bar and section, which an element's style prop takes",
     fn = services.styles,
+  },
+  textSize = {
+    sig = "double(double textScale)",
+    doc = "Give how large ui draws a text with a textScale, for a panel that draws text itself, so its text is as large as ui's\n"
+        .. "@param textScale How large it is beside the interface's text: 1 for the same, or a style's, such as the note's of ui.styles\n"
+        .. "@return The font size, in layout units, which changes with the setting ecs.fontSize",
+    fn = services.textSize,
   },
   inspect = {
     sig = "void()",

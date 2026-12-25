@@ -2,7 +2,7 @@
 
 local shared = require("parts.shared")
 
-local size, fontSize, fontOf, measureText, inside = shared.size, shared.fontSize, shared.fontOf, shared.measureText, shared.inside
+local size, fontSizeOf, fontOf, measureText, inside = shared.size, shared.fontSizeOf, shared.fontOf, shared.measureText, shared.inside
 local lineHeight, clamp, isSpace, typedLines = shared.lineHeight, shared.clamp, shared.isSpace, shared.typedLines
 local nextCharacter, previousCharacter = shared.nextCharacter, shared.previousCharacter
 local wordStartBefore, wordEndAfter = shared.wordStartBefore, shared.wordEndAfter
@@ -14,7 +14,7 @@ end
 
 -- the width of what a field shows of a text, from one byte to another
 local function widthOf(node, text, first, last)
-  return last < first and 0 or measureText(fontOf(node), inside.shown(node, text:sub(first, last)), node.size or fontSize())
+  return last < first and 0 or measureText(fontOf(node), inside.shown(node, text:sub(first, last)), fontSizeOf(node))
 end
 
 -- the width that the text of a field as wide as given may take: the field's less its padding, or less the scroll bar where it wraps, when
@@ -26,14 +26,14 @@ end
 -- the lines that a field with wrap = true, as wide as given, shows its text in: what is typed while it is edited, else the text it was given
 function inside.fieldLines(node, state, width)
   local text = state.editing == node.id and state.typed or node.text
-  return typedLines(fontOf(node), text, node.size or fontSize(), roomOf(node, width))
+  return typedLines(fontOf(node), text, fontSizeOf(node), roomOf(node, width))
 end
 
 -- how a field shows its text: the text, its lines, one unless it wraps, where the first one starts, x and y, and the height of each. A line
 -- that is edited moves left when the cursor would leave the field, and several lines move up as the field scrolls
 local function fieldView(node, state)
   local box, editing = node.layout, state.editing == node.id
-  local text, height = editing and state.typed or node.text, lineHeight(fontOf(node), node.size or fontSize())
+  local text, height = editing and state.typed or node.text, lineHeight(fontOf(node), fontSizeOf(node))
   local view = { text = text, height = height, x = box.x + size.paddingX }
 
   if node.wrap then

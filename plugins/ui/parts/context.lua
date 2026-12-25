@@ -1,24 +1,25 @@
 -- ui's context of a build, for custom components (DESIGN 5): the host whose elements are built or whose events are handled, which ui.panel
 -- gives and ui.redraw draws again; the scope of ids, which ui.scope adds to; and the state of components, which ui.state keeps on the host
--- under the scope and a key, and drops once a show no longer asks for it.
+-- under the scope and a key, and drops once a show no longer asks for it, unless a closed section hides its component.
 
 local shared = require("parts.shared")
 local vars = shared.vars
 
 local ecs, ffi, panelState = shared.ecs, shared.ffi, shared.panelState
 
--- the panel or popup whose elements are built or whose events are handled now, or nil; and the scope's prefix of ids, "" outside any scope
-vars.host, vars.prefix = nil, ""
+-- the panel or popup whose elements are built or whose events are handled now, or nil; the scope's prefix of ids, "" outside any scope; and the
+-- section whose body is built now, as context.section gives it, or nil
+vars.host, vars.prefix, vars.section = nil, "", nil
 
 local context = {}
 
 -- runs fn(a, b) while host's elements are built or its events handled, with no scope, and puts back what was before. An error leaves the
 -- host until the next build, as nothing reads it then; it keeps fn's own traceback, which a protected call would lose
 function context.within(host, fn, a, b)
-  local host0, prefix0 = vars.host, vars.prefix
-  vars.host, vars.prefix = host, ""
+  local host0, prefix0, section0 = vars.host, vars.prefix, vars.section
+  vars.host, vars.prefix, vars.section = host, "", nil
   local result = fn(a, b)
-  vars.host, vars.prefix = host0, prefix0
+  vars.host, vars.prefix, vars.section = host0, prefix0, section0
   return result
 end
 
@@ -37,21 +38,49 @@ local function hostOf(what)
   return vars.host
 end
 
--- each host's components' states, by their scoped key: { value, used }, and for C { bytes, size }; and generation, which each show adds to
+-- each host's components' states, by their scoped key: { value, used, section }, the section being the last whose body asked for it, and for C
+-- { bytes, size, used }
 local function statesOf(state)
   local states = state.states
 
   if not states then
     states = {}
-    state.states, state.generation, state.restored = states, 0, state.restored or {}
+    state.states, state.restored = states, state.restored or {}
   end
 
   return states
 end
 
+-- a section that the show lays out now: whether it is open, and the section around it, as this gave it, or nil. The host keeps each by its id, for
+-- the states of the components inside
+function context.section(state, id, around, open)
+  local section = state.sections[id]
+
+  if not section then
+    section = {}
+    state.sections[id] = section
+  end
+
+  section.around, section.open, section.shown = around, open, state.generation
+  return section
+end
+
+-- whether a closed section hides what is in a section, which is closed itself or in one that is; not when it, or one around it, is gone
+local function isHidden(section, generation)
+  while section do
+    if section.shown == generation then
+      return not section.open
+    end
+
+    section = section.around
+  end
+
+  return false
+end
+
 -- the state of a component under the scope and key: made from init the first time, a table, or a function that gives one; with persist, a
 -- panel of ui.panelType saves it with its state, and gives it back when it opens. A show that no longer asks for it drops it, after
--- onUnmount(state)
+-- onUnmount(state), but folding only hides a component: a closed section, whose body is not built, keeps the states inside
 local function componentState(key, init, options)
   ecs.check(key ~= nil, "ui.state needs a key.")
   local state = panelState(hostOf("ui.state"))
@@ -80,7 +109,7 @@ local function componentState(key, init, options)
     ecs.check(false, "The state '" .. name .. "' is a C plugin's bytes, not a table.")
   end
 
-  entry.used = state.generation
+  entry.used, entry.section = state.generation, vars.section or entry.section
   entry.persist = options ~= nil and options.persist == true
   entry.onUnmount = options and options.onUnmount
   return entry.value
@@ -118,23 +147,24 @@ function context.bytes(host, key, size, init, persist)
   return ffi.cast("int64_t", ffi.cast("intptr_t", entry.bytes))
 end
 
--- after a show: the states that its build did not ask for go, and the next build starts a new generation
+-- after a show: the states that its build did not ask for go, but for those that a closed section hides, and the next build starts a new
+-- generation
 function context.sweep(state)
-  local states = state.states
-
-  if not states then
-    return
-  end
-
-  local generation = state.generation
+  local states, sections, generation = state.states or {}, state.sections, state.generation
 
   for name, entry in pairs(states) do
-    if entry.used ~= generation then
+    if entry.used ~= generation and not isHidden(entry.section, generation) then
       states[name] = nil
 
       if entry.onUnmount then
         entry.onUnmount(entry.value)
       end
+    end
+  end
+
+  for id, section in pairs(sections) do
+    if section.shown ~= generation and not isHidden(section, generation) then
+      sections[id] = nil
     end
   end
 

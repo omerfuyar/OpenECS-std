@@ -4,7 +4,7 @@ local shared = require("parts.shared")
 local vars = shared.vars
 
 local ecs, newTable, clearTable, size, PROPS = shared.ecs, shared.newTable, shared.clearTable, shared.size, shared.PROPS
-local styles, fontSize, fontOf, measureText, inside = shared.styles, shared.fontSize, shared.fontOf, shared.measureText, shared.inside
+local styles, fontSizeOf, fontOf, measureText, inside = shared.styles, shared.fontSizeOf, shared.fontOf, shared.measureText, shared.inside
 local clamp, snap, shallowCopy, ellipsize, widestOf = shared.clamp, shared.snap, shared.shallowCopy, shared.ellipsize, shared.widestOf
 local panelState, isOpen, context = shared.panelState, shared.isOpen, shared.context
 
@@ -41,18 +41,18 @@ local DIGITS = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" }
 
 -- the room that a number field's unit takes beside the number, 0 without one
 function inside.unitWidth(node)
-  return node.unit and measureText(fontOf(node), node.unit, node.size or fontSize()) + size.paddingX / 2 or 0
+  return node.unit and measureText(fontOf(node), node.unit, fontSizeOf(node)) + size.paddingX / 2 or 0
 end
 
 -- the width that four digits and a sign take in a control, with its padding: a number field that shares a row is never narrower (DESIGN 5)
 function inside.digitsWidth(node)
-  local font, textSize = fontOf(node), node.size or fontSize()
+  local font, textSize = fontOf(node), fontSizeOf(node)
   return 4 * widestOf(font, DIGITS, textSize) + measureText(font, "-", textSize) + 2 * size.paddingX
 end
 
 -- a number with as many of its field's digits after the point as fit in a width; nil when not even its whole part does
 local function fittedText(node, number, room)
-  local font, textSize = fontOf(node), node.size or fontSize()
+  local font, textSize = fontOf(node), fontSizeOf(node)
 
   for digits = node.digits, 0, -1 do
     local text = roundedText(number, digits)
@@ -76,7 +76,7 @@ function inside.shownNumber(node, number)
     return text, node.unit
   end
 
-  return fittedText(node, number, room) or ellipsize(fontOf(node), roundedText(number, 0), node.size or fontSize(), room), nil
+  return fittedText(node, number, room) or ellipsize(fontOf(node), roundedText(number, 0), fontSizeOf(node), room), nil
 end
 
 -- the whole number of a field that shows less of it, with its unit, for its tooltip (DESIGN 5); nil for another element, and while the
@@ -100,7 +100,7 @@ end
 
 -- the tables of elements that a panel's next show left behind, cleared, which new elements are made from, as an arena is reused each
 -- frame: so each draw makes little garbage. An element lives until its panel's next show, which recycles it
--- spare.trees holds the trees made since the last show, whose rows the next show builds once it knows which are in view
+-- spare.trees holds the trees whose rows are not built yet: the show builds those in view (inside.fillTrees)
 local spare = { nodes = {}, layouts = {}, lists = {}, trees = {} }
 
 -- the last of a list of cleared tables, taken from it, or nil
@@ -161,6 +161,8 @@ local function element(elementType, props, children)
 
   while style ~= nil do
     ecs.check(type(style) == "table" and depth < 16, "A style is a table of look props, and styles build on fewer than 16 others.")
+    -- size and textScale both say how large the text is, so a textScale that is nearer wins over a style's size
+    local scaled = node.textScale ~= nil
 
     for name, value in pairs(style) do
       if name ~= "style" then
@@ -168,7 +170,7 @@ local function element(elementType, props, children)
           ecs.check(false, ("A style gives only an element's look, not '%s'."):format(tostring(name)))
         end
 
-        if node[name] == nil then
+        if node[name] == nil and not (scaled and name == "size") then
           node[name] = value
         end
       end
@@ -492,12 +494,12 @@ function elements.tree(nodes, props)
     return props.onDragOver(index and ids[index], where, dataType, value)
   end
 
-  -- the rows are built when the panel shows, for the shown nodes that ui.range names then: the list stands in for them until then
+  -- the rows are built when the panel shows, for the shown nodes that ui.range names then: the list, whose id has its scope, stands in for them
+  -- until then
   local node = elements.list(listProps, {})
   node.tree, node.dropInto = treeInfo, true
   spare.trees[#spare.trees + 1] = {
-    node = node,
-    id = props.id,
+    id = node.id,
     count = #ids,
     prefix = vars.prefix,
     fill = function(first, last)
@@ -535,7 +537,7 @@ function elements.table(columns, rows, props)
   props = props or {}
   ecs.check(props.id, "A table needs an id, which keeps its offset.")
   columns, rows = columns or {}, rows or {}
-  local font, textSize = fontOf(props), props.size or fontSize()
+  local font, textSize = fontOf(props), fontSizeOf(props)
   local widths = {}
 
   local function title(column)
@@ -559,7 +561,7 @@ function elements.table(columns, rows, props)
     for i, column in ipairs(columns) do
       local children = {
         elements.space({ width = size.paddingX, grow = 0 }),
-        elements.text(values and tostring(values[column.id] or "") or title(column), { grow = 1, size = props.size, font = props.font, color = not values and "textDim" or nil }),
+        elements.text(values and tostring(values[column.id] or "") or title(column), { grow = 1, size = props.size, textScale = props.textScale, font = props.font, color = not values and "textDim" or nil }),
       }
 
       if not values and props.sort == column.id then
@@ -653,8 +655,8 @@ end
 -- section shows only its heading, and gives what it does not show back to be made again. A section of ui's look inside another is framed,
 -- not filled, as the one around it has the same colour. It marks a scroll element inside another, such as a list in a section of a
 -- scrolled window, which shows its whole content, as the outer one scrolls it; an element between them with a height of its own ends that,
--- as the inner one scrolls in it
-function inside.prepare(node, state, panel, inSection, inScroll, disabled)
+-- as the inner one scrolls in it. around is the section around the element, as context.section gives it, or nil
+function inside.prepare(node, state, panel, around, inScroll, disabled)
   local section = node.section
 
   if disabled then
@@ -665,7 +667,7 @@ function inside.prepare(node, state, panel, inSection, inScroll, disabled)
     node.nested = inScroll
   end
 
-  if section and inSection and section.boxed then
+  if section and around and section.boxed then
     node.background, node.border = nil, "frame"
   end
 
@@ -675,6 +677,7 @@ function inside.prepare(node, state, panel, inSection, inScroll, disabled)
     local heading = node.children[1]
     heading.children[1] = heading.children[1] and heading.children[1].type == "disclosure" and element("disclosure", { open = open }) or heading.children[1]
     section.shownOpen = open
+    around = context.section(state, node.id, around, open)
 
     if section.fold then
       heading.hoverBackground = heading.hoverBackground or "hover"
@@ -687,11 +690,12 @@ function inside.prepare(node, state, panel, inSection, inScroll, disabled)
         node.children[i] = nil
       end
     elseif section.body then
-      local prefix = vars.prefix
-      vars.prefix = section.prefix
+      local prefix, section0 = vars.prefix, vars.section
+      vars.prefix, vars.section = section.prefix, around
       local body = section.body()
-      vars.prefix = prefix
+      vars.prefix, vars.section = prefix, section0
       ecs.check(type(body) == "table", "A section's body function gives a list of its elements.")
+      inside.fillTrees(panel)
 
       for place = 1, #body do
         local child = body[place]
@@ -710,7 +714,7 @@ function inside.prepare(node, state, panel, inSection, inScroll, disabled)
 
   if children then
     for i = 1, #children do
-      inside.prepare(children[i], state, panel, inSection or section ~= nil, node.type == "scroll" or (inScroll and not node.height), node.disabled)
+      inside.prepare(children[i], state, panel, around, node.type == "scroll" or (inScroll and not node.height), node.disabled)
     end
   end
 end
@@ -977,7 +981,7 @@ local function choiceElement(elementType, selected, choices, props)
     if type(choice) == "table" then
       ecs.check(elementType == "selector", "A dropdown's choices are texts.")
       node.labels = node.labels or {}
-      node.labels[i] = { spans = readLabel(choice), font = node.font, size = node.size, layout = {} }
+      node.labels[i] = { spans = readLabel(choice), font = node.font, size = node.size, textScale = node.textScale, layout = {} }
     end
   end
 

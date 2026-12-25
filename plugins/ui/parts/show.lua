@@ -20,6 +20,16 @@ local paintInspector, handlePointerMove, handlePointerDown = shared.paintInspect
 local handlePointerUp, handleMenuDown, handleMenuUp = shared.handlePointerUp, shared.handleMenuDown, shared.handleMenuUp
 local handleDrop, context, isOpen = shared.handleDrop, shared.context, shared.isOpen
 
+-- reads the sizes and the fonts again once a setting changed
+local function readSettings()
+  if vars.settingsChanged then
+    vars.settingsChanged = false
+    vars.fonts, vars.measured, vars.measuredCount, vars.wrapped, vars.wrappedCount = {}, {}, 0, {}, 0
+    vars.textSizeSetting = nil
+    readSizes()
+  end
+end
+
 -- handles a panel's event: calls the callbacks of the elements it reaches
 local function handleEventIn(panel, event)
   local state = panelState(panel)
@@ -28,7 +38,7 @@ local function handleEventIn(panel, event)
     return false
   end
 
-  vars.textScale = state.scale
+  vars.surfaceScale = state.scale
 
   -- a tooltip goes when anything but a move happens, such as the pointer leaving the panel, and follows the pointer onto other elements
   if event.type == "pointerMove" then
@@ -315,6 +325,20 @@ function inside.show(root, surface, state, width, height)
   end
 end
 
+-- builds the rows in view, which ui.range gives for the panel, of each tree that waits for them, in the scope that it was made in: the trees of a
+-- panel's view before its show, and those of a section's body once the show built it (inside.prepare)
+function inside.fillTrees(panel)
+  for _, tree in ipairs(spare.trees) do
+    local first, last = services.range(panel, tree.id, tree.count)
+    local prefix = vars.prefix
+    vars.prefix = tree.prefix
+    tree.fill(first, last)
+    vars.prefix = prefix
+  end
+
+  clearTable(spare.trees)
+end
+
 -- lays out the elements in the panel's surface and draws them; call it from the panel's draw
 function services.show(panel, surface, root)
   local state = panelState(panel)
@@ -342,25 +366,11 @@ function services.show(panel, surface, root)
 
   local width, height = surface.width / surface.scale, surface.height / surface.scale
   state.scale, state.height = surface.scale, height
-  vars.textScale = surface.scale
+  vars.surfaceScale = surface.scale
 
-  if vars.settingsChanged then
-    vars.settingsChanged = false
-    vars.fonts, vars.measured, vars.measuredCount, vars.wrapped, vars.wrappedCount = {}, {}, 0, {}, 0
-    vars.textSizeSetting = nil
-    readSizes()
-  end
+  readSettings()
 
-  -- each tree made for this show builds its rows in view, which ui.range gives for its panel, in the scope it was made in
-  for _, tree in ipairs(spare.trees) do
-    local first, last = services.range(panel, tree.id, tree.count)
-    local prefix = vars.prefix
-    vars.prefix = tree.prefix
-    tree.fill(first, last)
-    vars.prefix = prefix
-  end
-
-  clearTable(spare.trees)
+  inside.fillTrees(panel)
   vars.showCount += 1
   state.ids = state.ids or {}
   clearTable(state.ids)
@@ -556,6 +566,13 @@ function services.styles()
   end
 
   return copies
+end
+
+-- how large a text with a textScale is, for a panel that draws its text itself
+function services.textSize(textScale)
+  ecs.check(textScale > 0, "A textScale is more than 0.")
+  readSettings()
+  return shared.scaledSize(textScale)
 end
 
 -- turns the inspector on or off, for every panel that ui shows
@@ -828,7 +845,7 @@ function services.edit(panel, id)
 
   -- the keyboard's target follows, without its ring, as after a click
   if node and TAKES_TYPING[node.type] then
-    vars.textScale = state.scale
+    vars.surfaceScale = state.scale
     state.keyTarget, state.showRing, state.keyColumn = node.id, false, 0
     startEditing(panel, state, node)
     panel:redraw()

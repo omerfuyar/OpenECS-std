@@ -661,7 +661,7 @@ local noticeTimer
 -- opens the popup of lines at the bottom right of the panel's OS window: a heading, a key with what it does, or a text in its colour
 local function openPrefixPopup(panel, lines)
   local font = draw.font("ui")
-  local size = ecs.setting.get("ecs.fontSize") or 13
+  local size = ui.textSize(1)
   local margin, padding, gap = 12, 12, 16
   local keyWidth, textWidth, lineHeight = 0, 0, 0
 

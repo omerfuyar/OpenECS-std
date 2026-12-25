@@ -33,15 +33,16 @@
 ---@field border? ecs.Color
 ---@field color? ecs.Color
 ---@field size? number
+---@field textScale? number
 ---@field font? string
 
 ---ui's own styles, which ui.styles gives.
 ---@class ui.Styles
 ---@field view ui.Style A view's root: room around it and between its parts, on the panel's colour.
 ---@field item ui.Style A row of a list: room around it and between its parts.
----@field title ui.Style A view's title.
+---@field title ui.Style A view's title, larger than the text.
 ---@field heading ui.Style A heading among items, in the accent.
----@field note ui.Style A note, dimmed and small.
+---@field note ui.Style A note, dimmed and a little smaller than the text.
 ---@field bar ui.Style A row of tools along a panel's top, a header of the panel's own controls, on the tab row's colour.
 ---@field section ui.Style A section's box: room inside it and between its parts, on the card's colour.
 
@@ -61,7 +62,8 @@
 ---@field cursor? ecs.Cursor The pointer's shape over it, when it takes the pointer, such as "resizeX" over a divider that a drag moves; ui chooses it if missing.
 ---@field border? ecs.Color The colour of a line around it.
 ---@field color? ecs.Color The colour of its text.
----@field size? number The font size of its text, in layout units.
+---@field size? number The font size of its text, in layout units, whatever ecs.fontSize is.
+---@field textScale? number How large its text is beside the interface's, ecs.fontSize, which the user changes: 0.9 for a little smaller, 1.4 for a title. size wins over it.
 ---@field font? string A font name of draw, such as "ui" or "mono".
 ---@field tooltip? string A text that shows when the pointer rests on it.
 ---@field disabled? boolean Dimmed, and takes neither the pointer nor the keys, with every element inside it, such as a field whose check box is off; its tooltip still shows.

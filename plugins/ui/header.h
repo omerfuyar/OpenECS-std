@@ -140,7 +140,8 @@ struct UiProps
     const char *cursor;            // the pointer's shape over it, when it takes the pointer: a name of Lua's ecs.Cursor, such as "resizeX" over a divider; ui's own if nullptr
     const char *border;            // the colour of a line around it
     const char *color;             // the colour of its text
-    f64 size;                      // the font size of its text
+    f64 size;                      // the font size of its text, in layout units, whatever ecs.fontSize is
+    f64 textScale;                 // how large its text is beside the interface's, ecs.fontSize, which the user changes: 0.9 for a little smaller, 1.4 for a title; size wins over it
     const char *font;              // a font name of draw, such as "ui" or "mono"
     const char *tooltip;           // a text that shows when the pointer rests on it
     const char *keys;              // the key combination that does what it does, such as "Ctrl+S", which its tooltip names
@@ -210,9 +211,9 @@ typedef struct UiStyles
 {
     UiProps view;    // a view's root: room around it and between its parts, on the panel's colour
     UiProps item;    // a row of a list: room around it and between its parts
-    UiProps title;   // a view's title
+    UiProps title;   // a view's title, larger than the text
     UiProps heading; // a heading among items, in the accent
-    UiProps note;    // a note, dimmed and small
+    UiProps note;    // a note, dimmed and a little smaller than the text
     UiProps bar;     // a row of tools along a panel's top, a header of its own controls
     UiProps section; // a section's box: room inside it and between its parts, on the card's colour
 } UiStyles;
@@ -523,7 +524,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         f64 number;
-    } numbers[] = {{"width", props->width}, {"height", props->height}, {"maxHeight", props->maxHeight}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"columns", props->columns}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
+    } numbers[] = {{"width", props->width}, {"height", props->height}, {"maxHeight", props->maxHeight}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"textScale", props->textScale}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"columns", props->columns}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
 
     for (usz i = 0; i < UI__COUNT(numbers); i++)
     {
@@ -746,6 +747,7 @@ static inline SHUWUR SHUResult Ui_Init(Ui *retUi, ECSPlugin plugin)
         props->padding = ECSValue_GetNumber(ECSValue_GetTableField(style, "padding"), 0.0);
         props->gap = ECSValue_GetNumber(ECSValue_GetTableField(style, "gap"), 0.0);
         props->size = ECSValue_GetNumber(ECSValue_GetTableField(style, "size"), 0.0);
+        props->textScale = ECSValue_GetNumber(ECSValue_GetTableField(style, "textScale"), 0.0);
         props->stretch = ECSValue_GetBool(ECSValue_GetTableField(style, "stretch"), false) ? UI_TRUE : UI_UNSET;
     }
 

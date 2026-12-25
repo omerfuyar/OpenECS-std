@@ -89,8 +89,17 @@ function inside.openOnSecondClick(state, node, clicks)
   state.lastClick = { list = list.id, index = node.itemIndex }
 end
 
+-- what the tooltip of a field of several lines says last, as Return keeps the text there as in every field (DESIGN 5)
+local NEW_LINE = "Shift+Enter starts a new line"
+
+-- whether an element is a field of several lines that takes typing
+local function takesLines(node)
+  return node.type == "field" and node.wrap == true and not node.disabled
+end
+
 -- the text and the keys of an element's tooltip, or of its choice's: a selector's or tabs' tooltips and keys may be lists, one for each
--- choice, and a choice's missing or empty text is the element's tooltip; a number that its field has no room for comes first, whole
+-- choice, and a choice's missing or empty text is the element's tooltip; a number that its field has no room for comes first, whole, and how a
+-- field of several lines takes a new one last
 function inside.tooltipOf(node, choice, state)
   local text = choice and node.tooltips and node.tooltips[choice]
   local keys = node.keys
@@ -105,6 +114,8 @@ function inside.tooltipOf(node, choice, state)
 
   if number then
     text = text and text ~= "" and number .. "\n" .. tostring(text) or number
+  elseif takesLines(node) then
+    text = text and text ~= "" and tostring(text) .. "\n" .. NEW_LINE or NEW_LINE
   end
 
   return text, keys
@@ -159,7 +170,8 @@ end
 -- the pointer rests before a tooltip shows, so each move starts the wait again
 local function followTooltip(panel, state, x, y)
   local node = find(state.root, x, y, function(candidate)
-    return candidate.tooltip ~= nil or candidate.keys ~= nil or candidate.tooltips ~= nil or inside.hiddenNumber(candidate, state) ~= nil
+    return candidate.tooltip ~= nil or candidate.keys ~= nil or candidate.tooltips ~= nil or takesLines(candidate)
+      or inside.hiddenNumber(candidate, state) ~= nil
   end)
   local choice = node and inside.tooltipChoice(node, x)
 
@@ -263,7 +275,7 @@ local function paintInspector(surface, state, width, height)
     lines[#lines + 1] = table.concat(set, ", ")
   end
 
-  local font, textSize = draw.font("ui"), styles.note.size
+  local font, textSize = draw.font("ui"), shared.fontSizeOf(styles.note)
   local line = lineHeight(font, textSize)
   local boxWidth, boxHeight = 0, #lines * line + 2 * size.paddingY
 

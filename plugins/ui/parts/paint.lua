@@ -5,7 +5,7 @@ local vars = shared.vars
 
 local ecs, ffi, clearTable, drawn, draw, image = shared.ecs, shared.ffi, shared.clearTable, shared.drawn, shared.draw, shared.image
 local triangle, size, INTERACTIVE, TAKES_TYPING = shared.triangle, shared.size, shared.INTERACTIVE, shared.TAKES_TYPING
-local fontSize, fontOf, measureText, board, inside = shared.fontSize, shared.fontOf, shared.measureText, shared.board, shared.inside
+local fontSizeOf, fontOf, measureText, board, inside = shared.fontSizeOf, shared.fontOf, shared.measureText, shared.board, shared.inside
 local lineHeight, clamp, ellipsize, spanFont = shared.lineHeight, shared.clamp, shared.ellipsize, shared.spanFont
 local loadImageCached, snapNumber, readNumber, CONTAINERS = shared.loadImageCached, shared.snapNumber, shared.readNumber, shared.CONTAINERS
 local choiceWidths, fieldView, shownLines = shared.choiceWidths, shared.fieldView, shared.shownLines
@@ -45,7 +45,7 @@ end
 
 -- the left edges and widths of a selector's choices, shared out over its width
 local function choiceRects(node)
-  local widths = choiceWidths(node, fontOf(node), node.size or fontSize())
+  local widths = choiceWidths(node, fontOf(node), fontSizeOf(node))
   local total = 0
 
   for _, width in ipairs(widths) do
@@ -88,7 +88,7 @@ end
 
 local function paintSelector(node, surface, state, hover)
   local box = node.layout
-  local font, textSize = fontOf(node), node.size or fontSize()
+  local font, textSize = fontOf(node), fontSizeOf(node)
   local textY = box.y + (box.height - lineHeight(font, textSize)) / 2
 
   draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, "button")
@@ -117,7 +117,7 @@ end
 function inside.tabs()
   local node, surface, state = inside.arguments()
   local box = node.layout
-  local font, textSize = fontOf(node), node.size or fontSize()
+  local font, textSize = fontOf(node), fontSizeOf(node)
   local textY = box.y + (box.height - lineHeight(font, textSize)) / 2
   local hover = state.hover == node
   draw.fill(surface, box.x, box.y + box.height - 1, box.width, 1, "frame")
@@ -154,7 +154,7 @@ end
 
 local function paintToggle(node, surface, hover, pressed)
   local box = node.layout
-  local font, textSize = fontOf(node), node.size or fontSize()
+  local font, textSize = fontOf(node), fontSizeOf(node)
   local check = size.checkSize
   local checkY = box.y + (box.height - check) / 2
   local labelX = box.x + check
@@ -208,7 +208,7 @@ end
 -- edited ends with an ellipsis, as a text's with maxLines does
 local function paintLines(node, surface, state)
   local box, view = node.layout, fieldView(node, state)
-  local font, textSize = fontOf(node), node.size or fontSize()
+  local font, textSize = fontOf(node), fontSizeOf(node)
   local editing = state.editing == node.id
   local first, last = selection(state)
   local top = math.max(math.floor((box.y - view.y) / view.height) + 1, 1)
@@ -244,7 +244,7 @@ end
 function inside.typed()
   local node, surface, state = inside.arguments()
   local box = node.layout
-  local font, textSize = fontOf(node), node.size or fontSize()
+  local font, textSize = fontOf(node), fontSizeOf(node)
   -- the placeholder of a field that wraps stands where its first line does
   local textY = node.wrap and box.y + size.paddingY or box.y + (box.height - lineHeight(font, textSize)) / 2
   local editing = state.editing == node.id
@@ -623,14 +623,14 @@ end
 function inside.label()
   local node, surface = inside.arguments()
   local box = node.layout
-  local line = lineHeight(fontOf(node), node.size or fontSize())
+  local line = lineHeight(fontOf(node), fontSizeOf(node))
   local x = box.x + math.max(size.paddingX, (box.width - box.spanLines[1].width) / 2)
   inside.runs(node, surface, x, box.y + (box.height - line) / 2)
 end
 
 -- the runs of a text of spans, or of a button's label, from x, y: words, and icons and images a line high
 function inside.runs(node, surface, x, y)
-  local textSize = node.size or fontSize()
+  local textSize = fontSizeOf(node)
   local line = lineHeight(fontOf(node), textSize)
 
   for i, spanLine in ipairs(node.layout.spanLines) do
@@ -669,7 +669,7 @@ function inside.runs(node, surface, x, y)
         local picture = span.image
 
         if type(picture) == "string" then
-          picture = loadImageCached(picture, vars.textScale)
+          picture = loadImageCached(picture, vars.surfaceScale)
         end
 
         if picture then
@@ -712,7 +712,7 @@ function paint(node, surface, state)
   end
 
   local box = node.layout
-  local font, textSize = fontOf(node), node.size or fontSize()
+  local font, textSize = fontOf(node), fontSizeOf(node)
   local line = lineHeight(font, textSize)
   local textY = box.y + (box.height - line) / 2
   local hover = state.hover == node

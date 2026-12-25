@@ -2,7 +2,7 @@
 
 local shared = require("parts.shared")
 
-local ecs, ffi, draw, size, panelState, fontSize = shared.ecs, shared.ffi, shared.draw, shared.size, shared.panelState, shared.fontSize
+local ecs, ffi, draw, size, panelState, fontSizeOf = shared.ecs, shared.ffi, shared.draw, shared.size, shared.panelState, shared.fontSizeOf
 local fontOf, matchesQuery, board, inside, lineHeight = shared.fontOf, shared.matchesQuery, shared.board, shared.inside, shared.lineHeight
 local clamp, shallowCopy, isEnter, element, elements = shared.clamp, shared.shallowCopy, shared.isEnter, shared.element, shared.elements
 local contains, readColor, findById = shared.contains, shared.readColor, shared.findById
@@ -84,7 +84,7 @@ local function openDropdown(panel, state, node)
   local box = node.layout
   -- a dropdown on a board shows its choices at the board's zoom, as wide as it shows and in its text's size there
   local zoom = box.board and box.board.layout.view.zoom or 1
-  local textSize = (node.size or fontSize()) * zoom
+  local textSize = fontSizeOf(node) * zoom
   node.size = textSize
   local font = fontOf(node)
   -- a row is a line of text with paddingY above and below it, as the row element that shows it measures
@@ -524,7 +524,7 @@ local function openColorPicker(panel, state, node)
   local hue, saturation, value = rgbToHsv(red / 255, green / 255, blue / 255)
   alpha = node.alpha and alpha or 255
   local width = PICKER.square + PICKER.gap + PICKER.bar + 2 * PICKER.gap
-  local textSize = node.size or fontSize()
+  local textSize = fontSizeOf(node)
   local line = lineHeight(fontOf(node), textSize)
   local height = PICKER.square + 3 * PICKER.gap + line + 2 * size.paddingY + (node.alpha and PICKER.bar + PICKER.gap or 0)
   local box, scale = node.layout, state.scale
@@ -619,7 +619,7 @@ local function openColorPicker(panel, state, node)
         elements.row({ gap = PICKER.gap }, { square, hues }),
         alphas,
         -- the colour's text, as onChange will get it, which takes a typed colour too: #RRGGBB, #RRGGBBAA or #RGB, with or without #
-        elements.field(text(), { id = "hex", stretch = true, size = node.size, font = node.font, valid = typedValid,
+        elements.field(text(), { id = "hex", stretch = true, size = textSize, font = node.font, valid = typedValid,
           tooltip = "Hex colour (#RRGGBB" .. (node.alpha and " or #RRGGBBAA" or "") .. "); press Enter to apply",
           onChange = function(typed)
             typedValid = inside.typedColor(typed, node.alpha) ~= nil
