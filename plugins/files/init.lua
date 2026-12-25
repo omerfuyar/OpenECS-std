@@ -241,7 +241,7 @@ end
 -- Ctrl+Z takes it back. A delete keeps a copy of what it sends to the trash, and an undone New keeps what it made, in the tool's data folder
 -- while the tool runs, so an undo or a redo brings it back.
 
--- the history that a change goes into: the tool's own for the files, or the tool's default one; nil when there is neither
+-- the history that a change goes into: the tool's own for the files, or the tool's default one, which every tool has
 local function historyOf()
   return given or history.getDefault()
 end
@@ -292,18 +292,15 @@ local function changedByHistory()
   ecs.event.emit("files.changed")
 end
 
--- Records a change in the history, with the functions that take it back and make it again; nothing when there is no history.
+-- Records a change in the history, with the functions that take it back and make it again.
 local function record(label, undo, redo)
-  local into = historyOf()
-  if into then
-    history.push(into, label, "", {}, function()
-      undo()
-      changedByHistory()
-    end, function()
-      redo()
-      changedByHistory()
-    end, nil)
-  end
+  history.push(historyOf(), label, "", {}, function()
+    undo()
+    changedByHistory()
+  end, function()
+    redo()
+    changedByHistory()
+  end, nil)
 end
 
 -- Renames or moves a file of the folder, with the tool's rename when it gives one.
@@ -686,7 +683,7 @@ function Files:delete(target)
   local deleted, notKept, anyOk = {}, nil, false
   for _, path in ipairs(list) do
     local full = folder .. path
-    local copy = historyOf() and keepPath(path:match("[^/]*$")) or nil
+    local copy = keepPath(path:match("[^/]*$"))
     local copied, copyErr = false, nil
     if copy then
       copied, copyErr = fs.copy(full, copy)
