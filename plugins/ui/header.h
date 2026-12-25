@@ -918,7 +918,7 @@ static inline bool Ui__CopyChanged(char *buffer, usz capacity, const char *text)
 /// @return Whether an element took the event.
 static inline bool Ui__Event(Ui *ui, ECSPanel panel, ECSPopup popup, const ECSPanelEvent *event)
 {
-    static const char *const TYPES[] = {"pointerDown", "pointerUp", "pointerMove", "wheel", "keyDown", "keyUp", "focused", "unfocused", "shown", "hidden", "resized", "drop", "text", "dragOver", "dragLeave"};
+    static const char *const TYPES[] = {"pointerDown", "pointerUp", "pointerMove", "wheel", "keyDown", "keyUp", "focused", "unfocused", "shown", "hidden", "resized", "drop", "text", "dragOver", "dragLeave", "pointerLeave", "pointerUnlocked"};
     ECSValue *table = nullptr;
 
     if (ECSValue_Create(&table))
@@ -943,6 +943,8 @@ static inline bool Ui__Event(Ui *ui, ECSPanel panel, ECSPopup popup, const ECSPa
     case ECSPanelEventType_PointerMove:
         Ui_SetNumber(table, "x", event->pointer.x);
         Ui_SetNumber(table, "y", event->pointer.y);
+        Ui_SetNumber(table, "moveX", event->pointer.moveX);
+        Ui_SetNumber(table, "moveY", event->pointer.moveY);
         break;
     case ECSPanelEventType_Wheel:
         Ui_SetNumber(table, "x", event->wheel.x);

@@ -65,7 +65,7 @@ local function handleEventIn(panel, event)
   local x, y = (event.x or 0) / state.scale, (event.y or 0) / state.scale
 
   if event.type == "pointerMove" then
-    return inside.cursor(panel, state, handlePointerMove(panel, state, x, y, event.shift))
+    return inside.cursor(panel, state, handlePointerMove(panel, state, x, y, (event.moveX or 0) / state.scale, event.shift))
   elseif event.type == "pointerDown" and event.button == 1 then
     return inside.cursor(panel, state, handlePointerDown(panel, state, event, x, y))
   elseif event.type == "pointerUp" and event.button == 1 then
@@ -118,6 +118,15 @@ local function handleEventIn(panel, event)
       panel:redraw()
       return true
     end
+  elseif event.type == "pointerUnlocked" and state.holding then
+    -- the pointer that a number's drag held is free again; when the core took it, such as for a key after the prefix, the drag goes on with it
+    state.holding = nil
+
+    if state.numberDrag then
+      state.numberDrag.held = nil
+    end
+
+    return true
   elseif event.type == "pointerLeave" then
     -- the pointer left the panel: no element is under it, and its tooltip went above
     state.pointerX, state.pointerY = nil, nil
