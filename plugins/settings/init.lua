@@ -175,31 +175,25 @@ function Settings:chosenSetting()
   end
 end
 
--- shows the settings again after a change, and says why there is none
+-- shows the settings again after a change; one that was refused says why under its control until it is typed or set again
 function Settings:changed(setting, ok, message)
-  if not ok then
-    ecs.log.warn(message or ("'%s' is not changed."):format(setting.name))
-  end
-
-  self.invalid[setting.name] = nil
+  self.problems[setting.name] = not ok and (message or "it is not changed") or nil
   self:refresh()
 end
 
 -- gives a setting a value where the bar says: for this tool alone, or for every tool, this one among them, so its own value goes first
 function Settings:set(setting, value)
-  local ok, message
+  local own = (setting.layers or {}).tool ~= nil
+  -- the tool's own value goes only once the setting took the new one
+  local ok, message = (self.forTool and ecs.setting.setForTool or ecs.setting.set)(setting.name, value)
 
-  if self.forTool then
-    ok, message = ecs.setting.setForTool(setting.name, value)
-  else
-    ok, message = ecs.setting.setForTool(setting.name, nil)
-
-    if ok then
-      ok, message = ecs.setting.set(setting.name, value)
-    end
+  if ok and own and not self.forTool then
+    ecs.setting.setForTool(setting.name, nil)
+    ok, message = ecs.setting.set(setting.name, value)
   end
 
   self:changed(setting, ok, message)
+  return ok ~= nil
 end
 
 -- takes the user's value in effect away: this tool's own, or the one for every tool
@@ -256,8 +250,13 @@ function Settings:control(setting)
       id = id,
       grow = 1,
       dialog = setting.type == "folder" and "openFolder" or "openFile",
+      valid = not self.problems[setting.name],
+      onChange = function()
+        self.problems[setting.name] = nil
+      end,
+      -- a path that the setting refuses can be typed on
       onSubmit = function(path)
-        self:set(setting, path)
+        return self:set(setting, path)
       end,
     })
   elseif setting.type == "integer" or setting.type == "number" then
@@ -282,21 +281,22 @@ function Settings:control(setting)
   local fieldElement = ui.field(show(setting.value), {
     id = id,
     grow = 1,
-    valid = not self.invalid[setting.name],
+    valid = not self.problems[setting.name],
     onChange = function(typed)
-      self.invalid[setting.name] = read(setting, typed) == nil
+      local value, expected = read(setting, typed)
+      self.problems[setting.name] = value == nil and ("it needs %s"):format(expected) or nil
     end,
     onSubmit = function(typed)
       local value, expected = read(setting, typed)
 
-      -- a text that cannot be read is reported, and typing goes on
+      -- a text that cannot be read, or that the setting refuses, can be typed on
       if value == nil then
-        ecs.log.warn(("'%s' needs %s."):format(setting.name, expected))
-        self.invalid[setting.name] = true
+        self.problems[setting.name] = ("it needs %s"):format(expected)
+        self.panel:redraw()
         return false
       end
 
-      self:set(setting, value)
+      return self:set(setting, value)
     end,
   })
 
@@ -332,9 +332,13 @@ function Settings:settingRow(setting)
 
   local name = { { text = inWords(setting.name), color = changed and "accent" or nil }, own and { text = "  this tool", color = "textDim" } or nil }
 
-  -- a property row, as every panel's, with the setting's description under it: the names of a section line up, and so do the controls; the
+  -- why the setting did not take the value that was typed last, or the one that a settings file gives it
+  local problem = self.problems[setting.name] or setting.refused
+  local note = problem and { { text = ("Not used: %s."):format(problem), color = "error" } } or setting.description
+
+  -- a property row, as every panel's, with the setting's description under it, or what is wrong with its value: the names of a section line up, and so do the controls; the
   -- name's tooltip is the name that a preset or a settings file gives the setting
-  return ui.property(name, { id = "row:" .. setting.name, padding = 6, note = setting.description, tooltip = setting.name }, { self:control(setting), reset })
+  return ui.property(name, { id = "row:" .. setting.name, padding = 6, note = note, tooltip = setting.name }, { self:control(setting), reset })
 end
 
 -- changes the chosen setting one step
@@ -458,7 +462,7 @@ function Settings:giveKeys()
 end
 
 function Settings.create(panel, saved, version)
-  local window = setmetatable({ panel = panel, settings = {}, invalid = {}, query = "" }, Settings)
+  local window = setmetatable({ panel = panel, settings = {}, problems = {}, query = "" }, Settings)
   windows[panel] = window
 
   if version == STATE_VERSION and saved then
@@ -483,13 +487,14 @@ end
 function Settings:testState()
   local chosen = self:chosenSetting()
 
-  -- the chosen setting's name as shown, whether its row shows whole in the window, which a test reads, and where the row, its control, its Reset
-  -- and the bar's choice of what a change is for are
+  -- the chosen setting's name as shown and what is wrong with its value, whether its row shows whole in the window, which a test reads, and where the row,
+  -- its control, its Reset and the bar's choice of what a change is for are
   local row, list = chosen and ui.rect(self.panel, "row:" .. chosen.name), ui.rect(self.panel, "list")
   local inView = row ~= nil and list ~= nil and row.y >= list.y and row.y + row.height <= list.y + list.height
   return {
     selected = self.chosen,
     name = chosen and inWords(chosen.name),
+    problem = chosen and (self.problems[chosen.name] or chosen.refused),
     inView = inView,
     row = row,
     control = chosen and ui.rect(self.panel, "value:" .. chosen.name),
