@@ -347,6 +347,19 @@ local function nudgeSelector(node, forward)
   end
 end
 
+-- turns the wheel over tabs by a part of a step, to the right for a positive one: a whole step chooses the next tab that way, as over the
+-- core's tab rows, where a touchpad's parts add up to a step too
+function inside.turnTabs(state, node, steps)
+  local turned = (state.tabTurn and state.tabTurn.id == node.id and state.tabTurn.steps or 0) + steps
+
+  if turned >= 1 or turned <= -1 then
+    nudgeSelector(node, turned > 0)
+    turned = 0
+  end
+
+  state.tabTurn = { id = node.id, steps = turned }
+end
+
 -- the next value of a slider, one way along it: a step, or a twentieth of its span
 local function nudgeSlider(node, forward)
   local amount = (node.step and node.step > 0) and node.step or (node.max - node.min) / 20

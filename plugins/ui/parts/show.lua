@@ -89,8 +89,20 @@ local function handleEventIn(panel, event)
     return panned
   elseif event.type == "wheel" then
     -- the wheel scrolls the innermost scroll element under the pointer, or zooms the board; across, as Shift turns it, it moves a board's
-    -- view sideways, or a scroll element that scrolls sideways, and passes the others by
+    -- view sideways, or a scroll element that scrolls sideways, and passes the others by; over tabs, both ways choose another one
     local across, down = event.scrollX or 0, event.scrollY or 0
+    local tabs = find(state.root, x, y, function(node)
+      return node.look == "tabs" and interactive(node)
+    end)
+
+    if tabs then
+      inside.turnTabs(state, tabs, across - down)
+      panel:redraw()
+      return true
+    end
+
+    state.tabTurn = nil
+
     local scroll = down ~= 0 and find(state.root, x, y, function(node)
       return scrollable(node) or node.type == "board"
     end)
