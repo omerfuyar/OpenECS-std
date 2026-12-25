@@ -121,6 +121,13 @@ function Keys:readBindings()
     return scope == TOOL and 0 or scope == PREFIX and 1 or 2
   end
 
+  -- by their words, with numbers by their size, so "F10" and "Workspace 10" come after the second ones
+  for _, entry in ipairs(bindings) do
+    entry.sortBy = entry.label:gsub("%d+", function(digits)
+      return ("%09d"):format(digits)
+    end)
+  end
+
   table.sort(bindings, function(a, b)
     if a.owner ~= b.owner then
       return ownerOrder(a.owner) < ownerOrder(b.owner)
@@ -130,7 +137,7 @@ function Keys:readBindings()
       return byScope(a.scope, b.scope)
     end
 
-    return a.label < b.label
+    return a.sortBy < b.sortBy
   end)
 
   self.functions, self.titles, self.all = functions, titles, bindings
