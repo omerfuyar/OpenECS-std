@@ -14,6 +14,7 @@ local interactive, linkAt, scrollable, isListItem = shared.interactive, shared.l
 local scrollableAcross, scrollTo, viewHeightOf = shared.scrollableAcross, shared.scrollTo, shared.viewHeightOf
 local isList, findById, findAround, call, stopEditing = shared.isList, shared.findById, shared.findAround, shared.call, shared.stopEditing
 local leaveField, combination, MODIFIER_KEYS = shared.leaveField, shared.combination, shared.MODIFIER_KEYS
+local textChanged = shared.textChanged
 local openDropdown, openColorPicker = shared.openDropdown, shared.openColorPicker
 
 -- starts editing a field or key element, as a click on it does
@@ -21,6 +22,15 @@ local function startEditing(panel, state, node)
   if state.editing ~= node.id then
     leaveField(panel, state)
     state.editing, state.typed, state.cursorPosition, state.cursorMoved = node.id, node.text, #node.text + 1, true
+    -- what a change is told from (textChanged)
+    state.textBefore = node.text
+
+    -- a field that asks for it starts with its text selected up to a byte, such as a file's name without its ending; a press puts the cursor
+    -- elsewhere
+    if node.selectTo then
+      state.anchor, state.cursorPosition = 1, clamp(node.selectTo, 0, #node.text) + 1
+    end
+
     panel:setTextInput(node.type == "field")
   end
 end
@@ -165,6 +175,7 @@ local function editField(panel, state, node, event)
     edited = true
   elseif key == "Escape" then
     stopEditing(panel, state)
+    call(node.onCancel)
   elseif node.isNumber and (key == "Up" or key == "Down") then
     stepNumber(node, state, key == "Up")
   elseif event.type ~= "keyUp" and event.type ~= "keyDown" then
@@ -291,15 +302,23 @@ local function moveKeyTarget(panel, state, back)
   -- Tab leaves an edited field as Return does: what was typed goes to onSubmit, which gives false to keep typing; a search, whose
   -- Return goes to a result, and a text that did not change submit nothing
   local edited = state.editing and findById(state.root, state.editing)
+  local cancels = edited and edited.type == "field" and not edited.isSearch
 
-  if edited and edited.type == "field" and not edited.isSearch and edited.onSubmit and state.typed ~= edited.text then
+  if cancels and edited.onSubmit and textChanged(state, edited) then
     if edited.onSubmit(state.typed) == false then
       return true
     end
+
+    cancels = false
   end
 
   local node = list[(index - 1) % #list + 1]
   stopEditing(panel, state)
+
+  if cancels then
+    call(edited.onCancel)
+  end
+
   state.keyTarget, state.showRing = node.id, true
   state.keyLink, state.keyColumn = 1, 0
 

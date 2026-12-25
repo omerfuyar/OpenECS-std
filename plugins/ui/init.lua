@@ -414,7 +414,7 @@ ecs.service.register({
   },
   tree = {
     sig = "value<ui.Element>(value<ui.TreeNode[]?> nodes, value<ui.TreeProps?> props)",
-    doc = "A list of nodes, each below its parent and indented, which open and close; onSelect, onClick, onOpen and onToggle get a node's id\n"
+    doc = "A list of nodes, each below its parent and indented, which open and close; onSelect, onClick, onOpen and onToggle get a node's id, and onRename that of renaming with its new name\n"
         .. "@param nodes The top nodes, each with its children (ui.TreeNode); none if nil\n"
         .. "@param props The tree's properties (ui.TreeProps), which must have an id; open names the open nodes\n"
         .. "@return The tree",
@@ -566,7 +566,7 @@ ecs.service.register({
   },
   field = {
     sig = "value<ui.Element>(string text, value<ui.FieldProps?> props)",
-    doc = "A text field; onChange gets each edit and onSubmit the text when Return is pressed; with wrap or maxLines, it holds several lines, and Shift+Return starts a new one\n"
+    doc = "A text field; onChange gets each edit and onSubmit the text when Return is pressed; with wrap or maxLines, it holds several lines, and Shift+Return starts a new one; onCancel runs when it is left without a text\n"
         .. "@param text The field's text, which typing starts from; empty if nil\n"
         .. "@param props The field's properties (ui.FieldProps), which must have an id\n"
         .. "@return The field",

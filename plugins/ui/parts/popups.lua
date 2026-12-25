@@ -20,22 +20,32 @@ local function stopEditing(panel, state)
     -- a field with more lines than it shows starts at its first one again
     state.scroll[state.editing] = nil
     state.editing, state.typed, state.cursorPosition, state.anchor, state.selecting = nil, nil, nil, nil, nil
-    state.typedAcross, state.cursorMoved = nil, nil
+    state.typedAcross, state.cursorMoved, state.textBefore = nil, nil, nil
     panel:setTextInput(false)
     panel:redraw()
   end
 end
 
+-- whether an edited field's text is another than it was. A plugin that keeps each edit has the text, so the field says no then, unless it has
+-- onCancel, as each of its edits ends in onSubmit or in onCancel
+local function textChanged(state, field)
+  return state.typed ~= (field.onCancel and state.textBefore or field.text)
+end
+
 -- ends the editing of a field that the user leaves, by a press elsewhere, the focus of another panel or another field: a changed text
 -- goes to onSubmit, as Return gives it, after the editing ends, so a text that onSubmit refuses is dropped; a search's goes nowhere, as
--- its Return goes to a result. Escape and Return end it otherwise.
+-- its Return goes to a result. Escape and Return end it otherwise. onCancel runs when no text was taken.
 local function leaveField(panel, state)
   local edited = state.editing and findById(state.root, state.editing)
-  local typed = state.typed
+  local typed, changed = state.typed, edited and textChanged(state, edited)
   stopEditing(panel, state)
 
-  if edited and edited.type == "field" and not edited.isSearch and edited.onSubmit and typed ~= edited.text then
-    edited.onSubmit(typed)
+  if edited and edited.type == "field" and not edited.isSearch then
+    local submits = edited.onSubmit and changed
+
+    if not submits or edited.onSubmit(typed) == false then
+      call(edited.onCancel)
+    end
   end
 end
 
@@ -676,5 +686,6 @@ local function openColorPicker(panel, state, node)
   end
 end
 
+shared.textChanged = textChanged
 shared.call, shared.stopEditing, shared.leaveField, shared.combination = call, stopEditing, leaveField, combination
 shared.MODIFIER_KEYS, shared.openDropdown, shared.openColorPicker = MODIFIER_KEYS, openDropdown, openColorPicker

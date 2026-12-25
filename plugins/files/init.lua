@@ -540,25 +540,26 @@ function Files:moved(from, to)
   end
 end
 
--- Renames or moves a file or a folder of the folder, as Rename and a drag do, and records it (History).
+-- Renames or moves a file or a folder of the folder, as Rename and a drag do, and records it (History); false when it cannot.
 function Files:rename(from, to)
   if to == "" or to == from then
-    return
+    return true
   end
   if fs.info(folder .. to) then
-    return self:say(false, to .. " is there already.")
+    self:say(false, to .. " is there already.")
+    return false
   end
   local ok, why = moveIn(from, to)
   self:say(ok, why)
   if not ok then
-    return
+    return false
   end
   for _, state in pairs(panels) do
     state:moved(from, to)
   end
-  self.selected, self.chosen, self.anchor = to, { [to] = true }, to
   recordMoves(folder, { { from = from, to = to } })
   ecs.event.emit("files.changed")
+  return true
 end
 
 -- Files dropped on a folder of the panel's, dir, which ends with a slash or is empty: files of the folder move there, with the
@@ -727,15 +728,27 @@ function Files:delete(target)
   ecs.event.emit("files.changed")
 end
 
--- makes a file of a kind, or renames the chosen file, with the name that the field took
+-- makes a file of a kind, or renames the asked file, with the name that was typed; false when it cannot, so the field stays with what was typed,
+-- and the panel says why
 function Files:finish(asking, name)
   if name == "" then
-    return self:say(false, "Type a name first.")
+    self:say(false, "Type a name first.")
+    return false
   end
+  local ok
   if asking.kind == "rename" then
-    local to = name:find("/", 1, true) and name or ((asking.path:match("^(.*/)[^/]*$") or "") .. name)
-    return self:rename(asking.path, to)
+    ok = self:rename(asking.path, name:find("/", 1, true) and name or ((asking.path:match("^(.*/)[^/]*$") or "") .. name))
+  else
+    ok = self:make(asking, name)
   end
+  if ok ~= false and self.asking == asking then
+    self.asking = nil
+  end
+  return ok
+end
+
+-- makes a folder or a file of a kind of a name, and chooses it unless the user chose another tile meanwhile; false when it cannot
+function Files:make(asking, name)
   local path = asking.folder .. name
   -- what the folder holds after it, and not before, is what New made: a kind's make may add an ending, and a name with folders makes them
   local before = namesIn(asking.folder)
@@ -744,7 +757,8 @@ function Files:finish(asking, name)
     ok, why = fs.makeFolder(folder .. path)
   elseif asking.kind == "file" then
     if fs.info(folder .. path) then
-      return self:say(false, path .. " is there already.")
+      self:say(false, path .. " is there already.")
+      return false
     end
     ok, why = fs.write(folder .. path, "")
   else
@@ -762,31 +776,62 @@ function Files:finish(asking, name)
     if #made > 0 then
       recordMade(asking.label .. " " .. name, made)
     end
+    if made[1] and self.dir == asking.folder and not self.selected then
+      self.revealing = made[1]:sub(#folder + 1)
+      self:choose(self.revealing)
+    end
   end
   ecs.event.emit("files.changed")
+  return ok
 end
 
--- asks for a name in the field above the files, which gets the keys
+-- asks for a name where it shows: a file's new name in its tile, or a folder's in its row of the tree, and a new file's in a tile of its own after
+-- the folder's others, which the grid shows. The field gets the keys
 function Files:ask(asking)
   self.asking, self.message = asking, nil
-  ui.edit(self.panel, "name")
+  if asking.kind == "rename" then
+    self.revealing = not asking.inTree and asking.path or nil
+  else
+    if self.dir ~= asking.folder or self.search then
+      self.search = nil
+      self:showFolder(asking.folder)
+    end
+    self:choose(nil)
+    self.gridKeys, self.treeKeys, self.revealingNew = true, false, true
+  end
+  if not asking.inTree then
+    ui.edit(self.panel, "name")
+  end
   self.panel:redraw()
+end
+
+-- the field that a file's name is typed in, in its tile, as wide as the tile's text: a name starts chosen up to its ending, which most renames keep
+function Files:nameField(asking)
+  local text = asking.kind == "rename" and asking.path:match("[^/]*$") or ""
+  local ending = asking.kind == "rename" and not isFolder(asking.path) and text:match("^.+(%.[^.]*)$") or ""
+  return ui.field(text, { id = "name", stretch = true, maxLines = 4, selectTo = #text - #ending, textScale = STYLES.note.textScale,
+    tooltip = "Return takes the name, and Escape leaves it; with slashes, it names folders too",
+    onSubmit = function(typed)
+      return self:finish(asking, typed)
+    end, onCancel = function()
+      self.asking = nil
+    end })
 end
 
 -- the menu of a right click: about the file or folder under it, id, or beside the files about the folder; New's submenu makes a folder, a
 -- file of each kind of fs's that a plugin makes, or a file, in the folder into, which ends with a slash or is empty for the top
 menu = function(state, id, into)
   local made = {
-    { label = "Folder", onClick = function() state:ask({ kind = "folder", folder = into, label = "New folder", text = "" }) end },
+    { label = "Folder", onClick = function() state:ask({ kind = "folder", folder = into, label = "New folder" }) end },
   }
   for _, kind in ipairs(fs.listKinds()) do
     if kind.makes then
       made[#made + 1] = { label = kind.label, onClick = function()
-        state:ask({ kind = kind.name, folder = into, label = "New " .. kind.label:lower(), text = "" })
+        state:ask({ kind = kind.name, folder = into, label = "New " .. kind.label:lower() })
       end }
     end
   end
-  made[#made + 1] = { label = "File", onClick = function() state:ask({ kind = "file", folder = into, label = "New file", text = "" }) end }
+  made[#made + 1] = { label = "File", onClick = function() state:ask({ kind = "file", folder = into, label = "New file" }) end }
   local entries = { { label = "New", entries = made } }
   if id then
     local isDir = isFolder(id)
@@ -1026,6 +1071,14 @@ function Files:tree()
     onOpen = function(id)
       self:showFolder(dirOf(id))
     end,
+    renaming = self.asking?.inTree and self.asking.path or nil,
+    onRename = function(_, name)
+      local asking = self.asking
+      if name and asking then
+        return self:finish(asking, name)
+      end
+      self.asking = nil
+    end,
     onToggle = function(id, opened)
       self.open[id] = opened or nil
     end,
@@ -1064,9 +1117,15 @@ function Files:list()
   end
 end
 
+-- the room over a name that is typed: less by the field's own, so the name's first line stays where it was
+local function nameGap()
+  return math.max(4 - (tonumber(ecs.setting.get("ui.paddingY")) or 3), 0)
+end
+
 -- the tile of a file or a folder: its icon over its name
 function Files:tile(id)
   local isDir = self.folders[id] == true
+  local asking = self.asking and not self.asking.inTree and self.asking.path == id and self.asking or nil
   local name, label, color, pictured = iconOf(id, isDir)
   local thumbnail = pictured and thumbnailOf(folder .. id, math.ceil(ICON * self.scale))
   local picture = thumbnail and ui.image(thumbnail, { width = ICON, height = ICON }) or ui.icon(name, { width = ICON, height = ICON, label = label, color = color })
@@ -1080,7 +1139,7 @@ function Files:tile(id)
     })
   end
   return ui.column({
-    id = "tile:" .. id, width = TILE, padding = 4, gap = 4, align = "center", tooltip = id,
+    id = "tile:" .. id, width = TILE, padding = 4, gap = asking and nameGap() or 4, align = "center", tooltip = not asking and id or nil,
     background = self.chosen[id] and "selected" or nil, hoverBackground = "hover",
     onClick = function(clicks)
       self:activate(id, clicks)
@@ -1101,7 +1160,20 @@ function Files:tile(id)
     end or nil,
   }, {
     picture,
-    ui.text(id:match("[^/]*$"), { textScale = STYLES.note.textScale, maxLines = 2 }),
+    asking and self:nameField(asking) or ui.text(id:match("[^/]*$"), { textScale = STYLES.note.textScale, maxLines = 2 }),
+  })
+end
+
+-- the tile of a file or a folder that New makes once its name is typed in it
+function Files:newTile(asking)
+  local dir = asking.kind == "folder"
+  local kind = nil
+  for _, each in ipairs(fs.listKinds()) do
+    kind = each.name == asking.kind and each or kind
+  end
+  return ui.column({ id = "newTile", width = TILE, padding = 4, gap = nameGap(), align = "center", background = "selected" }, {
+    ui.icon(kind?.icon or dir and "folder" or "file", { width = ICON, height = ICON, color = kind?.color or dir and "accent" or "textDim" }),
+    self:nameField(asking),
   })
 end
 
@@ -1138,14 +1210,17 @@ function Files:grid(width)
   -- each folder, and each search in one, has a list of its own, so ui keeps its place: a new one starts at its top, and Back finds one where it was
   self.listID = "tiles:" .. dir .. (self.search and "?" .. self.search or "")
   local tiles, columns = self.tiles, math.max(1, math.floor((width + TILE_GAP) / (TILE + TILE_GAP)))
-  local count = math.ceil(#tiles / columns)
+  -- a new file's tile stands after the others, so none of them moves
+  local new = self.asking and self.asking.folder == dir and not self.search and self.asking or nil
+  local shown = #tiles + (new and 1 or 0)
+  local count = math.ceil(shown / columns)
   local first, last = ui.range(self.panel, self.listID, count)
   local rows, built = {}, {}
   for row = first, last do
     local cells = {}
-    for i = (row - 1) * columns + 1, math.min(row * columns, #tiles) do
+    for i = (row - 1) * columns + 1, math.min(row * columns, shown) do
       built[#built + 1] = tiles[i]
-      cells[#cells + 1] = self:tile(tiles[i])
+      cells[#cells + 1] = tiles[i] and self:tile(tiles[i]) or self:newTile(new)
     end
     rows[#rows + 1] = ui.row({ gap = TILE_GAP, align = "start" }, cells)
   end
@@ -1197,37 +1272,22 @@ function Files:view(surface)
     while self.dir ~= "" and not isFolder(self.dir:sub(1, -2)) do
       self.dir = self.dir:sub(1, -2):match("^(.*/)[^/]*$") or ""
     end
-    -- the name field shows while a menu's New or Rename asks for a name: Return makes the file or renames it
-    local asking = self.asking
-    if asking then
-      children[#children + 1] = ui.row({ gap = 4, align = "center" }, {
-        ui.text(asking.label),
-        ui.field(asking.text, { id = "name", grow = 1, tooltip = "Press Enter to confirm; include slashes to move into folders", onChange = function(text)
-          asking.text = text
-        end, onSubmit = function(text)
-          self.asking = nil
-          self:finish(asking, text)
-        end }),
-        ui.button("Cancel", { id = "cancel", onClick = function()
-          self.asking = nil
-        end }),
-      })
-    end
     if self.message then
       children[#children + 1] = ui.text(tostring(self.message), { color = "error", wrap = true })
     end
+    -- Back and Forward stand first, as in a file manager
     children[#children + 1] = ui.row({ gap = 6, align = "center" }, {
-      ui.toggle(self.treeShown, { id = "folders", label = "Folders", tooltip = "Show folder tree", onChange = function(on)
-        self.treeShown = on
-      end }),
-      ui.search(self.search or "", { grow = 1, placeholder = "Search files", onChange = function(text)
-        self.search = text ~= "" and text or nil
-      end }),
       ui.button("‹", { id = "back", disabled = not self:canBack(), tooltip = "Back", keys = "{files.back}", onClick = function()
         self:stepHistory(-1)
       end }),
       ui.button("›", { id = "forward", disabled = not self:canForward(), tooltip = "Forward", keys = "{files.forward}", onClick = function()
         self:stepHistory(1)
+      end }),
+      ui.toggle(self.treeShown, { id = "folders", label = "Folders", tooltip = "Show folder tree", onChange = function(on)
+        self.treeShown = on
+      end }),
+      ui.search(self.search or "", { grow = 1, placeholder = "Search files", onChange = function(text)
+        self.search = text ~= "" and text or nil
       end }),
       -- Lock is at the right end, as every lockable panel's is
       ui.toggle(self.locked, { id = "lock", label = "Lock", tooltip = "Keep current folder when other panels select a file", onChange = function(on)
@@ -1262,6 +1322,10 @@ function Files:afterShow()
   if self.revealing then
     self:revealTile(self.revealing)
     self.revealing = nil
+  end
+  if self.revealingNew then
+    ui.revealItem(self.panel, self.listID, math.ceil((#self.tiles + 1) / self.columns))
+    self.revealingNew = nil
   end
   if self.revealingFolder then
     if self.treeShown then
@@ -1371,6 +1435,9 @@ function Files:beforeEvent(event)
       self.dropTarget = nil
       self.panel:redraw()
     end
+  elseif event.type == "pointerDown" and self.asking and (self:within("name", event) or self:within("newTile", event)) then
+    -- a press where a name is typed chooses and drags nothing
+    self.pressed, self.collapseOnUp, self.marquee = nil, nil, nil
   elseif event.type == "pointerDown" then
     self.pressed, self.collapseOnUp, self.marquee, self.pressX, self.pressY = nil, nil, nil, event.x, event.y
     -- a press in the grid gives it the keys, and one in the tree gives them to the tree, for Delete and F2 (target)
@@ -1515,17 +1582,26 @@ end
 
 -- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
 function Files:testState()
-  local icons, marks = {}, {}
+  local icons, marks, tileRects, treeRects = {}, {}, {}, {}
   for _, id in ipairs(self.tiles) do
     local name, _, _, pictured = iconOf(id, self.folders[id] == true)
     local thumbnail = pictured and thumbnails[folder .. id .. "@" .. math.ceil(ICON * (self.scale or 1))]
     icons[id], marks[id] = thumbnail and thumbnail.picture and "image" or name, markOf(id)?.letter
   end
+  for _, id in ipairs(self.built) do
+    tileRects[id] = ui.rect(self.panel, "tile:" .. id)
+  end
+  for _, entry in ipairs(folder ~= "" and entriesOf("") or {}) do
+    treeRects[entry.name] = ui.rect(self.panel, "tree:" .. entry.name)
+  end
   return { open = self.open, dir = self.dir, locked = self.locked, selected = self.selected, chosen = self:selectedList(),
+    tileRects = tileRects, treeRects = treeRects,
     treeShown = self.treeShown, treeWidth = self.treeWidth, treeChosen = self.treeChosen, icons = icons, marks = marks, count = #self.tiles, built = #self.built,
+    naming = self.asking and { field = ui.rect(self.panel, self.asking.inTree and "tree:" .. self.asking.path .. ":name" or "name"),
+      tile = ui.rect(self.panel, self.asking.path and "tile:" .. self.asking.path or "newTile") } or nil,
     message = self.message, canBack = self:canBack(), canForward = self:canForward(), dropTarget = self.dropTarget,
     marquee = self.marquee and self.marquee.active or nil, cursor = self.panel.cursor,
-    bar = { search = ui.rect(self.panel, "search"), back = ui.rect(self.panel, "back"), forward = ui.rect(self.panel, "forward"),
+    bar = { folders = ui.rect(self.panel, "folders"), search = ui.rect(self.panel, "search"), back = ui.rect(self.panel, "back"), forward = ui.rect(self.panel, "forward"),
       lock = ui.rect(self.panel, "lock") } }
 end
 
@@ -1642,11 +1718,11 @@ ecs.service.register({
       end
     end,
   },
-  rename = { sig = "void(handle<ecs.panel> panel)", doc = "Rename the chosen file or folder of a files panel: a field asks for its new name\n@param panel The files panel, as its keys pass the focused panel", fn = function(panel)
+  rename = { sig = "void(handle<ecs.panel> panel)", doc = "Rename the chosen file or folder of a files panel, in its tile or in its row of the tree\n@param panel The files panel, as its keys pass the focused panel", fn = function(panel)
     local state = panels[panel]
     local path = state and state:target()
     if path then
-      state:ask({ kind = "rename", path = path, label = "Rename", text = path:match("[^/]*$") })
+      state:ask({ kind = "rename", path = path, inTree = state.treeKeys == true })
     end
   end },
   delete = { sig = "void(handle<ecs.panel> panel)", doc = "Delete the chosen files or folders of a files panel, after asking: they go to the system's trash\n@param panel The files panel, as its keys pass the focused panel", fn = function(panel)
