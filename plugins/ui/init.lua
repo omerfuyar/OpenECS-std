@@ -590,7 +590,7 @@ ecs.service.register({
   },
   search = {
     sig = "value<ui.Element>(string query, value<ui.SearchProps?> props)",
-    doc = "A field that narrows what a view shows, with a button that clears it; onChange gets the query at each edit, Ctrl+F types in it, Escape clears it\n"
+    doc = "A field that narrows what a view shows, with a button that clears it; onChange gets the query at each edit, the key of ui.find types in it, Escape clears it\n"
         .. "@param query The query it shows; empty if nil\n"
         .. "@param props The search's properties (ui.SearchProps); its id is \"search\" if it has none\n"
         .. "@return The search element",
