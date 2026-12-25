@@ -991,11 +991,14 @@ function paint(node, surface, state)
 
   vars.behind = behind
 
-  -- where dragged data would land: a line along the top or the bottom of the item it lands before or after, or a box around what it goes into
+  -- where dragged data would land: a line along the top or the bottom of the item it lands before or after, or its left or right side in a list with
+  -- columns, or a box around what it goes into
   local mark = state.dropMark
 
   if mark and mark.id == node.id then
-    if mark.where == "before" then
+    if node.list and node.list.tiled and mark.where ~= "into" then
+      draw.fill(surface, mark.where == "before" and box.x or box.x + box.width - 2, box.y, 2, box.height, "accent")
+    elseif mark.where == "before" then
       draw.fill(surface, box.x, box.y, box.width, 2, "accent")
     elseif mark.where == "after" then
       draw.fill(surface, box.x, box.y + box.height - 2, box.width, 2, "accent")

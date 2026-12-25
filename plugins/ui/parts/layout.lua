@@ -85,39 +85,50 @@ end
 
 local measure, measureRowWidths, measureNarrow
 
--- what ui keeps of a list between shows: the height of each item when it was last shown, by its number, with their sum and count, and the
--- height and gap of the list's view
+-- what ui keeps of a list between shows: the height of each of its rows when it was last shown, by its number, with their sum and count, the
+-- height and gap of the list's view, and how many items are in a row: 1, or the columns of a list that has some
 local function listKept(state, id)
   local kept = state.lists[id]
 
   if not kept then
-    kept = { heights = {}, known = 0, total = 0, view = 0, gap = 0 }
+    kept = { heights = {}, known = 0, total = 0, view = 0, gap = 0, columns = 1 }
     state.lists[id] = kept
   end
 
   return kept
 end
 
--- an item's height as it was last shown, or else the average of those shown, or else a line of text with room around it
-local function itemHeight(kept, index)
-  return kept.heights[index] or (kept.known > 0 and kept.total / kept.known) or (lineHeight(fontOf({}), fontSizeOf({})) + 2 * size.paddingY)
+-- forgets the heights of a list's rows, but for their average, once other items are in them
+local function forgetHeights(kept)
+  kept.average = kept.known > 0 and kept.total / kept.known or kept.average
+  kept.heights, kept.known, kept.total = {}, 0, 0
 end
 
-local function keepItemHeight(kept, index, height)
-  local old = kept.heights[index]
+-- a row's height as it was last shown, or else the average of those shown, or else a line of text with room around it
+local function rowHeight(kept, row)
+  return kept.heights[row] or (kept.known > 0 and kept.total / kept.known) or kept.average or (lineHeight(fontOf({}), fontSizeOf({})) + 2 * size.paddingY)
+end
+
+local function keepRowHeight(kept, row, height)
+  local old = kept.heights[row]
   kept.known, kept.total = kept.known + (old and 0 or 1), kept.total - (old or 0) + height
-  kept.heights[index] = height
+  kept.heights[row] = height
 end
 
--- the top of an item in its list's content, and its height, from the heights the list keeps
-local function itemSpan(kept, index, padding)
-  local top = padding
+-- the row that an item stands in, with a number of items in each
+local function rowOf(index, columns)
+  return math.floor((index - 1) / columns) + 1
+end
 
-  for i = 1, index - 1 do
-    top = top + itemHeight(kept, i) + kept.gap
+-- the top of an item's row in its list's content, and its height, from the heights the list keeps
+local function itemSpan(kept, index, padding)
+  local top, row = padding, rowOf(index, kept.columns)
+
+  for i = 1, row - 1 do
+    top = top + rowHeight(kept, i) + kept.gap
   end
 
-  return top, itemHeight(kept, index)
+  return top, rowHeight(kept, row)
 end
 
 -- the place of a row's lines, below each other, and the row's size: as wide as its widest line
@@ -219,6 +230,73 @@ local function leastsOf(node)
   end
 
   return sum
+end
+
+-- how many columns a list has in a width, and the width of each: as many as it says, which share the width, or as many as fit of its columnWidth.
+-- Without a width, in a row that asks how wide the list is, a columnWidth gives one column, which grows with the list
+local function columnsIn(node, width)
+  local gap = node.gap or 0
+
+  if node.columnWidth then
+    return width and math.max(1, math.floor((width + gap) / (node.columnWidth + gap))) or 1, math.min(node.columnWidth, width or math.huge)
+  end
+
+  return node.columns, width and math.max(0, (width - gap * (node.columns - 1)) / node.columns)
+end
+
+-- measures the items of a list with columns, which stand beside each other in rows, each row as tall as its tallest item, and gives the height and
+-- the width of them all; what is no item, such as a note, stands above them. The layout keeps the rows for arrange, with the top of each built
+-- one; the others are as tall as they were last shown, as in every long list
+local function measureTiles(node, state, width)
+  local columns, each = columnsIn(node, width)
+  local kept, gap = listKept(state, node.id), node.gap or 0
+  local tiles = { columns = columns, each = each, width = width, above = 0, heights = {}, tops = {} }
+  local widest = each or 0
+
+  for _, child in ipairs(node.children) do
+    local childWidth, childHeight = measure(child, state, child.itemIndex and each or width)
+
+    if child.itemIndex then
+      local row = rowOf(child.itemIndex, columns)
+      tiles.heights[row] = math.max(tiles.heights[row] or 0, childHeight)
+      widest = each or math.max(widest, childWidth)
+    else
+      tiles.above += childHeight + gap
+    end
+  end
+
+  local rows, sum = 0, 0
+
+  for _, height in pairs(tiles.heights) do
+    rows, sum = rows + 1, sum + height
+  end
+
+  local top, same = tiles.above, kept.columns == columns
+
+  for row = 1, rowOf(node.count, columns) do
+    tiles.tops[row] = tiles.heights[row] and top
+    top += (tiles.heights[row] or same and kept.heights[row] or rows > 0 and sum / rows or rowHeight(kept, row)) + gap
+  end
+
+  node.layout.tiles = tiles
+  return math.max(0, top - gap), columns * widest + (columns - 1) * gap
+end
+
+-- keeps the heights of a list's rows as they show. With another number of columns than at its last show, the list stays about where it was, and a
+-- long one, whose items were chosen for the columns of then, shows again
+local function keepTiles(node, state)
+  local kept, tiles = listKept(state, node.id), node.layout.tiles
+  kept.gap = node.gap or 0
+
+  if kept.columns ~= tiles.columns then
+    state.scroll[node.id] = (state.scroll[node.id] or 0) * kept.columns / tiles.columns
+    forgetHeights(kept)
+    kept.columns, tiles.changed = tiles.columns, true
+  end
+
+  for row, height in pairs(tiles.heights) do
+    keepRowHeight(kept, row, height)
+  end
 end
 
 -- the size of a container's children, along and across its direction
@@ -705,15 +783,15 @@ function measure(node, state, room)
     width, height = 0, 0
   else
     -- the spaces of a long list's items that are not built are as tall as those items were when they were last shown
-    local kept = node.items and listKept(state, node.id)
+    local kept = node.items and not node.tiled and listKept(state, node.id)
+
+    if node.items and node.last and (node.first > 1 or node.last < node.count) then
+      state.longLists = state.longLists or {}
+      state.longLists[#state.longLists + 1] = node
+    end
 
     if kept then
       kept.gap = node.gap or 0
-
-      if node.spaceBefore or node.spaceAfter then
-        state.longLists = state.longLists or {}
-        state.longLists[#state.longLists + 1] = node
-      end
 
       if node.spaceBefore then
         node.spaceBefore.height = itemSpan(kept, node.first, 0) - kept.gap
@@ -725,13 +803,20 @@ function measure(node, state, room)
       end
     end
 
-    local along, across = measureChildren(node, state, room)
+    local along, across
 
-    for index, item in pairs(kept and node.items or {}) do
-      keepItemHeight(kept, index, item.layout.naturalHeight)
+    if node.tiled then
+      local inner = innerWidthOf(node, room)
+      along, across = measureTiles(node, state, inner and math.max(0, inner - 2 * paddingOf(node) - (besideBar[node] and barRoom() or 0)))
+    else
+      along, across = measureChildren(node, state, room)
     end
 
-    if kept and (node.anchor == "start" or node.anchor == "end") then
+    for index, item in pairs(kept and node.items or {}) do
+      keepRowHeight(kept, index, item.layout.naturalHeight)
+    end
+
+    if node.items and (node.anchor == "start" or node.anchor == "end") then
       state.anchored[node] = true
     end
     local padding = paddingOf(node)
@@ -829,6 +914,34 @@ local function arrangeLine(node, state, first, last, widths, used, x, y, width, 
   end
 end
 
+-- places the items of a list with columns, in rows from a place, and above them what is no item. An item is as wide as its column, unless it gives a
+-- width of its own, and as tall as it needs
+local function arrangeTiles(node, state, x, y)
+  local tiles, gap = node.layout.tiles, node.gap or 0
+  local above = y
+
+  for _, child in ipairs(node.children) do
+    local childHeight = child.layout.naturalHeight
+
+    if child.itemIndex then
+      local row = rowOf(child.itemIndex, tiles.columns)
+      local left = x + (child.itemIndex - 1 - (row - 1) * tiles.columns) * (tiles.each + gap)
+      local childWidth = child.width and math.min(child.width, tiles.each) or tiles.each
+
+      if node.align == "center" then
+        left += (tiles.each - childWidth) / 2
+      elseif node.align == "end" then
+        left += tiles.each - childWidth
+      end
+
+      arrange(child, left, y + tiles.tops[row], childWidth, childHeight, state)
+    else
+      arrange(child, x, above, tiles.width, childHeight, state)
+      above += childHeight + gap
+    end
+  end
+end
+
 -- places an element and its children in a rectangle; measure ran first
 -- a scroll element's content moves up by its offset, which is kept from 0 to as far as the content goes
 function arrange(node, x, y, width, height, state)
@@ -888,6 +1001,19 @@ function arrange(node, x, y, width, height, state)
       layout.x, layout.y, layout.width, layout.height = x, y, width, height
     end
 
+    -- a list with columns has as many as fit the width that it gets, also where a row measured it without one
+    if node.tiled then
+      innerWidth = math.max(0, innerWidth - (layout.besideBar and barRoom() or 0))
+
+      if layout.tiles.width ~= innerWidth then
+        layout.contentHeight = measureTiles(node, state, innerWidth) + 2 * padding
+      end
+
+      keepTiles(node, state)
+      layout.offset = offsetOf(node, state)
+      return arrangeTiles(node, state, innerX, innerY - layout.offset)
+    end
+
     layout.offset = offsetOf(node, state)
 
     if node.horizontal then
@@ -942,4 +1068,5 @@ end
 
 shared.CONTAINERS, shared.paddingOf, shared.choiceWidths, shared.measure = CONTAINERS, paddingOf, choiceWidths, measure
 shared.viewHeightOf = viewHeightOf
-shared.listKept, shared.itemHeight, shared.itemSpan, shared.arrange = listKept, itemHeight, itemSpan, arrange
+shared.listKept, shared.rowHeight, shared.rowOf, shared.itemSpan, shared.arrange = listKept, rowHeight, rowOf, itemSpan, arrange
+shared.forgetHeights = forgetHeights

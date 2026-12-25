@@ -251,6 +251,14 @@ ecs.service.register({
         .. "@return The id of the field or key element that takes typing, or nil if none does",
     fn = services.focus,
   },
+  hasKeys = {
+    sig = "bool(handle<ecs.panel> panel, string id)",
+    doc = "Give whether an element, or one in it, has the keys, such as a list that Up and Down choose in, or one of its items' fields\n"
+        .. "@param panel The panel that showed the element\n"
+        .. "@param id The element's id\n"
+        .. "@return true if the element, or one in it, has the keys",
+    fn = services.hasKeys,
+  },
   tooltip = {
     sig = "value<string?>(handle<ecs.panel> panel)",
     doc = "Give the id of the element whose tooltip shows\n"

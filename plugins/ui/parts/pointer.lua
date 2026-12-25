@@ -10,7 +10,7 @@ local formatNumber, thumb, choiceRects, find = shared.formatNumber, shared.thumb
 local interactive, scrollable, isListItem, isList = shared.interactive, shared.scrollable, shared.isListItem, shared.isList
 local scrollableAcross, scrollSpan, scrollTo = shared.scrollableAcross, shared.scrollSpan, shared.scrollTo
 local findById, call, leaveField, startEditing = shared.findById, shared.call, shared.leaveField, shared.startEditing
-local activate, positionAt, slide = shared.activate, shared.positionAt, shared.slide
+local activate, positionAt, slide, chooses = shared.activate, shared.positionAt, shared.slide, shared.chooses
 
 -- Escape while a number or a slider is dragged ends the drag and puts the value back: onSubmit gets the value the press started from, so a
 -- panel that showed the drag's values shows the old one again; the release then gives nothing. Whether a drag was cancelled
@@ -81,13 +81,13 @@ function inside.openOnSecondClick(state, node, clicks)
 
   local last = state.lastClick
 
-  if (clicks or 1) >= 2 and last and last.list == list.id and last.index == node.itemIndex then
+  if (clicks or 1) >= 2 and last and last.list == list.id and last.item == node.id then
     state.lastClick = nil
     list.onOpen(node.itemIndex)
     return
   end
 
-  state.lastClick = { list = list.id, index = node.itemIndex }
+  state.lastClick = { list = list.id, item = node.id }
 end
 
 -- what the tooltip of a field of several lines says last, as Return keeps the text there as in every field (DESIGN 5)
@@ -538,16 +538,20 @@ local function handlePointerDown(panel, state, event, x, y)
     return node.keepsChoice == true
   end)
 
-  local how = event.shift and "range" or event.ctrl and "toggle" or nil
+  -- a press in a field, on a slider or on another element of an item that has a drag of its own is the element's: it chooses the item alone, and
+  -- does not drag it
+  local node = find(root, x, y, interactive)
+  local own = node and (TAKES_TYPING[node.type] or node.type == "slider" or node.type == "curve" or node.type == "gradient") or false
+  local how = not own and (event.shift and "range" or event.ctrl and "toggle") or nil
   -- a plain press on one of several chosen items that drag keeps them chosen, so a drag carries them all, as a board's blocks; its release
   -- without a drag chooses it alone (DESIGN 5)
   local among = item and not how and item.list.onDrag and item.chosen and (item.list.chosenCount or 1) > 1
 
-  if item and not keeps and not among and (how or item.itemIndex ~= item.list.selected or (item.list.chosenCount or 1) > 1) then
+  if item and not keeps and not among and not (own and item.chosen) and (how or item.itemIndex ~= item.list.selected or (item.list.chosenCount or 1) > 1) then
     selectItem(item.list, item.itemIndex, how)
   end
 
-  state.itemDrag = item and not keeps and item.list.onDrag and { list = item.list.id, index = item.itemIndex, x = x, y = y, alone = among or nil } or nil
+  state.itemDrag = item and not keeps and not own and item.list.onDrag and { list = item.list.id, index = item.itemIndex, x = x, y = y, alone = among or nil } or nil
 
   -- another element with onDrag, such as a board's pin, drags as an item does
   local source = not state.itemDrag and find(root, x, y, function(candidate)
@@ -558,14 +562,12 @@ local function handlePointerDown(panel, state, event, x, y)
     state.itemDrag = { element = source.id, x = x, y = y }
   end
 
-  local node = find(root, x, y, interactive)
-
   if not node or not TAKES_TYPING[node.type] then
     leaveField(panel, state)
   end
 
-  -- the pressed element gets the keys, without a ring, so Tab goes on from it; a press on an item gives the keys to its list
-  local target = (node and not isListItem(node)) and node or item and item.list or node or scroll
+  -- the pressed element gets the keys, without a ring, so Tab goes on from it; a press on an item, or beside the items, gives the keys to its list
+  local target = (node and not isListItem(node)) and node or item and item.list or node or find(root, x, y, chooses) or scroll
   state.pressed = node
   state.keyTarget, state.showRing, state.keyColumn = target and target.id, false, 0
 
@@ -675,9 +677,18 @@ local function handlePointerUp(panel, state, x, y)
   return pressed ~= nil
 end
 
--- a press of the right button on a list's item that is not chosen chooses it alone, so the menu that the release opens is about it
+-- a press of the right button on a list's item that is not chosen chooses it alone, so the menu that the release opens is about it, and gives its
+-- list the keys, as the menu may run what a key does
 local function handleMenuDown(panel, state, x, y)
   local item = find(state.root, x, y, isListItem)
+  local list = item and item.list or find(state.root, x, y, chooses)
+
+  if list and chooses(list) and state.keyTarget ~= list.id then
+    leaveField(panel, state)
+    state.keyTarget, state.showRing, state.keyColumn = list.id, false, 0
+    panel:redraw()
+  end
+
   local onBoard = not item and find(state.root, x, y, function(node)
     return node.type == "board"
   end)
@@ -748,10 +759,10 @@ local function noteDrop(panel, state, text, x, y)
 end
 
 -- data dropped on the panel goes to the innermost element under it with onDrop; a list gives its item under the place, or nil beside its
--- items, and where on the item it landed: before it in its upper half and after it in its lower half, or for a tree before it in its upper
--- quarter, after it in its lower quarter and into it between. The element's onDragOver, with what onDrop would get, refuses the landing with
--- false, or gives an item another place. While data is dragged over the panel, the same element keeps the mark of where it would land, which
--- paint draws, until the data leaves
+-- items, and where on the item it landed: before it in its upper half and after it in its lower half, or in its left and its right half in a list
+-- with columns, or for a tree before it in its upper quarter, after it in its lower quarter and into it between. The element's onDragOver, with
+-- what onDrop would get, refuses the landing with false, or gives an item another place. While data is dragged over the panel, the same element
+-- keeps the mark of where it would land, which paint draws, until the data leaves
 local function handleDrop(panel, state, x, y, event)
   local pointerX, pointerY = x, y
   local node = event.type ~= "dragLeave" and find(state.root, x, y, function(node)
@@ -775,6 +786,12 @@ local function handleDrop(panel, state, x, y, event)
   if node and node.onDrop == nil then
     local box = node.layout
     local part = box.height > 0 and (y - box.y) / box.height or 0.5
+
+    -- the items of a list with columns stand beside each other
+    if node.list.tiled then
+      part = box.width > 0 and (x - box.x) / box.width or 0.5
+    end
+
     where = part < 0.5 and "before" or "after"
 
     if node.list.dropInto then

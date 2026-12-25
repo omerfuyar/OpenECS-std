@@ -55,8 +55,8 @@ typedef enum UiFlag
 /// @brief The number of items of an array.
 #define UI__COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
-/// @brief Where dragged data lands on an item of a list, a table or a tree: before it, after it or into it; UI_BESIDE beside the items, and on any
-/// other element, where Lua's where is nil.
+/// @brief Where dragged data lands on an item of a list, a table or a tree: before it, at its top, or its left in a list with columns, after it or
+/// into it; UI_BESIDE beside the items, and on any other element, where Lua's where is nil.
 typedef enum UiWhere
 {
     UI_BESIDE,
@@ -173,7 +173,9 @@ struct UiProps
     UiFlag valid;                  // UI_FALSE marks a field's text as wrong, and keeps Return from giving it
     UiFlag alpha;                  // a colour element whose picker has an alpha bar, and gives "#RRGGBBAA"
     UiFlag smooth;                 // the way between a curve's points that have no blend: smooth with UI_TRUE, else straight
-    i32 columns;                   // how many equal parts a curve's lines divide its field into across, 4 if 0
+    i32 columns;                   // how many items a list shows beside each other, which share its width; or how many equal parts a curve's lines divide
+                                   // its field into across, 4 if 0
+    f64 columnWidth;               // how wide an item of a list is that shows as many beside each other as fit, in place of columns
     i32 rows;                      // how many equal parts a curve's lines divide its field into up, 4 if 0
     UiFlag fill;                   // an image as wide as its column's room or widest child, as tall as its shape gives
     UiFlag secret;                 // a field for a secret, such as a password, which shows a dot for each character and copies nothing
@@ -532,7 +534,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         f64 number;
-    } numbers[] = {{"width", props->width}, {"height", props->height}, {"maxHeight", props->maxHeight}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"textScale", props->textScale}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"selectTo", props->selectTo}, {"columns", props->columns}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
+    } numbers[] = {{"width", props->width}, {"height", props->height}, {"maxHeight", props->maxHeight}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"textScale", props->textScale}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"selectTo", props->selectTo}, {"columns", props->columns}, {"columnWidth", props->columnWidth}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
 
     for (usz i = 0; i < UI__COUNT(numbers); i++)
     {
@@ -1482,6 +1484,83 @@ static inline void Ui_OpenList(i32 *selected, const UiProps *props)
     Ui_Open("list", &chosen);
 }
 
+/// @brief Takes what a press chose in a list of which several items may be chosen: the item alone, with Ctrl it is added or taken out, and with Shift
+/// every item from the one chosen first to it.
+/// @return Whether a press chose since the last draw.
+static inline bool Ui__TakeChosen(i32 *selected, bool *chosen, usz count, const char *id)
+{
+    const ECSValue *chose = Ui_Take(id, "onSelect");
+    i64 item = ECSValue_GetInteger(ECSValue_GetTableField(chose, "value"), 0);
+    const char *how = ECSValue_GetString(ECSValue_GetTableField(chose, "how"), "");
+
+    if (item < 1 || (usz)item > count)
+    {
+        return false;
+    }
+
+    if (strcmp(how, "toggle") == 0)
+    {
+        chosen[item - 1] = !chosen[item - 1];
+        *selected = chosen[item - 1] ? (i32)item : *selected;
+
+        // the first of those left stands for one that was taken out
+        for (usz i = 0; i < count && (*selected < 1 || !chosen[*selected - 1]); i++)
+        {
+            *selected = chosen[i] ? (i32)(i + 1) : 0;
+        }
+
+        return true;
+    }
+
+    memset(chosen, 0, count * sizeof(*chosen));
+    chosen[item - 1] = true;
+
+    if (strcmp(how, "range") != 0)
+    {
+        *selected = (i32)item;
+        return true;
+    }
+
+    const ECSValue *between = ECSValue_GetTableField(chose, "between");
+
+    for (usz i = 0; i < ECSValue_GetListCount(between); i++)
+    {
+        i64 other = ECSValue_GetInteger(ECSValue_GetListItem(between, i), 0);
+
+        if (other >= 1 && (usz)other <= count)
+        {
+            chosen[other - 1] = true;
+            *selected = i == 0 ? (i32)other : *selected;
+        }
+    }
+
+    return true;
+}
+
+/// @brief Opens a list of which several items may be chosen, as Lua's whose selected is a list. chosen says of each of the list's count items whether it
+/// is, and selected is the one chosen first, from 1, which the arrows and Shift go on from; 0 for none. A press writes both, and UI_CHANGED says so.
+static inline void Ui_OpenListMany(i32 *selected, bool *chosen, usz count, const UiProps *props)
+{
+    Ui__Note(Ui_current->changed, props->id, Ui__TakeChosen(selected, chosen, count, props->id));
+    ECSValue *numbers = Ui_SetTable(Ui_Open("list", props), "selected");
+    ECSValue *item = *selected >= 1 && (usz)*selected <= count && chosen[*selected - 1] ? Ui_AddItem(numbers) : nullptr;
+
+    if (item != nullptr)
+    {
+        ECSValue_SetNumber(item, *selected);
+    }
+
+    for (usz i = 0; i < count; i++)
+    {
+        item = chosen[i] && (i32)i + 1 != *selected ? Ui_AddItem(numbers) : nullptr;
+
+        if (item != nullptr)
+        {
+            ECSValue_SetNumber(item, (f64)(i + 1));
+        }
+    }
+}
+
 /// @brief Opens a section: a heading of a title with an arrow, over the next descriptions, until Ui_Close. Whether it is open is in open, which a
 /// click on the heading changes; ui leaves out its children while it is closed, so the plugin may skip describing them. Its props need an id.
 /// @return Whether a click changed open, which UI_CHANGED says too.
@@ -1929,7 +2008,7 @@ static inline const char *Ui_OpenedBlock(const char *id)
 #define UI_PROPERTY(label, ...) for (int UI__LATCH = (Ui_OpenProperty((label), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 #define UI_NOTICE(kind, text, ...) for (int UI__LATCH = (Ui_OpenNotice((kind), (text), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 
-/// @brief A list whose children are its items: selected points to the chosen item's number, from 1, which a press changes. UI_ACTIVATED gives a clicked item.
+/// @brief A section: its children under a heading, whose click opens and closes it, which open says; nullptr leaves that to ui.
 #define UI_SECTION(open, title, ...) for (int UI__LATCH = (Ui_OpenSection((open), (title), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 #define UI_BOARD(wires, ...) for (int UI__LATCH = (Ui_OpenBoard((wires), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 #define UI_BLOCK(x, y, chosen, ...) for (int UI__LATCH = (Ui_OpenBlock((x), (y), (chosen), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
@@ -1946,6 +2025,9 @@ static inline const char *Ui_OpenedBlock(const char *id)
 /// @brief UI_STATE whose bytes a panel of Ui_PanelType saves with its state and gives back when it opens.
 #define UI_SAVED_STATE(type, key, ...) ((type *)Ui_State((key), sizeof(type), &(type){__VA_ARGS__}, true))
 
+/// @brief A list whose children are its items: selected points to the chosen item's number, from 1, which a press changes. UI_CLICKED_ITEM gives a clicked item.
+/// UI_LIST_MANY is one of which several items may be chosen: chosen points to a bool for each of its count items, and selected to the one chosen first.
+#define UI_LIST_MANY(selected, chosen, count, ...) for (int UI__LATCH = (Ui_OpenListMany((selected), (chosen), (count), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 #define UI_LIST(selected, ...) for (int UI__LATCH = (Ui_OpenList((selected), &(UiProps){__VA_ARGS__}), 0); UI__LATCH < 1; UI__LATCH++, Ui_Close())
 
 /// @brief Elements without children. Those that take a pointer write what the user changed into it, and give whether it changed.

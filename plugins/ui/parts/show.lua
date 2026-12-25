@@ -8,7 +8,7 @@ local readSizes, styles, TAKES_TYPING, panels = shared.readSizes, shared.styles,
 local panelState, board, onGpu, inside, changedAreas = shared.panelState, shared.board, shared.onGpu, shared.inside, shared.changedAreas
 local movedAreas, movedScroll, reportChanged, replay = shared.movedAreas, shared.movedScroll, shared.reportChanged, shared.replay
 local clamp, shallowCopy, spare, elements, measure = shared.clamp, shared.shallowCopy, shared.spare, shared.elements, shared.measure
-local listKept, itemHeight, itemSpan, arrange = shared.listKept, shared.itemHeight, shared.itemSpan, shared.arrange
+local listKept, rowHeight, rowOf, itemSpan, arrange = shared.listKept, shared.rowHeight, shared.rowOf, shared.itemSpan, shared.arrange
 local cursorRect, paint, find, interactive, scrollable = shared.cursorRect, shared.paint, shared.find, shared.interactive, shared.scrollable
 local isList, findById, findAround = shared.isList, shared.findById, shared.findAround
 local stopEditing, leaveField = shared.stopEditing, shared.leaveField
@@ -292,18 +292,16 @@ function services.anchorMoved(panel, id, index)
   local kept = listKept(state, id)
   local shift = index - was.index
   local before = itemSpan(kept, was.index, 0)
-  local heights = {}
+  local heights = kept.heights
+  shared.forgetHeights(kept)
 
-  for i, height in pairs(kept.heights) do
-    if i + shift >= 1 then
-      heights[i + shift] = height
+  -- in a list with columns, other items stand beside each other now, but for a move of whole rows
+  for row, height in pairs(shift % kept.columns == 0 and heights or {}) do
+    local to = row + shift / kept.columns
+
+    if to >= 1 then
+      kept.heights[to], kept.known, kept.total = height, kept.known + 1, kept.total + height
     end
-  end
-
-  kept.heights, kept.known, kept.total = heights, 0, 0
-
-  for _, height in pairs(heights) do
-    kept.known, kept.total = kept.known + 1, kept.total + height
   end
 
   state.scroll[id] = math.max(0, was.offset + itemSpan(kept, index, 0) - before)
@@ -440,12 +438,13 @@ function services.show(panel, surface, root)
   state.scrolls = {}
   keepScrollOffsets(root, state)
 
-  -- a long list whose built items do not reach the edges of its view, as items were shorter than the list guessed, is built again
+  -- a long list whose built items do not reach the edges of its view, as items were shorter than the list guessed, is built again, and so is one
+  -- with other columns than at its last show
   for _, list in ipairs(state.longLists or {}) do
     local top, bottom = list.items[list.first], list.items[list.last]
     local box = list.layout
 
-    if top and bottom and ((list.first > 1 and top.layout.y > box.y) or (list.last < list.count and bottom.layout.y + bottom.layout.height < box.y + box.height)) then
+    if top and bottom and (list.tiled and box.tiles.changed or (list.first > 1 and top.layout.y > box.y) or (list.last < list.count and bottom.layout.y + bottom.layout.height < box.y + box.height)) then
       panel:redraw()
     end
   end
@@ -482,6 +481,12 @@ function services.show(panel, surface, root)
   state.pressed = pressed and findById(root, pressed.id) or nil
   local previous = state.root
   state.root = root
+
+  -- the keys of an element that is gone stay with the list that held it, as of a field in one of its items once a name was typed there
+  if previous and state.keyTarget and not state.ids[state.keyTarget] then
+    local list = findAround(previous, state.keyTarget, isList, nil)
+    state.keyTarget = list and state.ids[list.id] and list.id or state.keyTarget
+  end
 
   -- a dropdown's open choices close when the dropdown moves or goes, so they never hang where it was (openDropdown)
   local dropdown = state.dropdown
@@ -868,6 +873,13 @@ function services.focus(panel)
   return panelState(panel).editing
 end
 
+-- whether an element of an id, or one in it, has the keys
+function services.hasKeys(panel, id)
+  local state = panelState(panel)
+  local node = state.root and state.keyTarget and findById(state.root, id)
+  return node ~= nil and node ~= false and findById(node, state.keyTarget) ~= nil
+end
+
 -- why the data dragged over the panel may not land where it is, as onDragOver said, or nil
 function services.dropNote(panel)
   return panelState(panel).dropNote
@@ -953,16 +965,17 @@ function services.range(panel, id, count)
   local lastTop, lastHeight = itemSpan(kept, count, 0)
   local offset = clamp(state.scroll[id] or 0, 0, math.max(0, lastTop + lastHeight - view))
 
-  for i = 1, count do
-    local bottom = top + itemHeight(kept, i)
+  -- a list with columns builds whole rows, of as many items as at its last show
+  for row = 1, rowOf(count, kept.columns) do
+    local bottom = top + rowHeight(kept, row)
 
     if bottom < offset - view / 2 then
-      first = i + 1
+      first = row * kept.columns + 1
     elseif top > offset + view * 1.5 then
       break
     end
 
-    last, top = i, bottom + kept.gap
+    last, top = math.min(row * kept.columns, count), bottom + kept.gap
   end
 
   return first, math.max(last, first - 1)
