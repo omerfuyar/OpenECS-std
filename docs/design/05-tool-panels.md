@@ -20,7 +20,7 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 
   | Function                | Does                                                                                                 |
   | ----------------------- | ---------------------------------------------------------------------------------------------------- |
-  | `choose(path, paths)`   | Shows a file or multi-selection that a click, marquee or key chose in the grid: gets the primary path first and all selected non-folder paths second. |
+  | `choose(path, paths)`   | Shows a file or multi-selection that a click, marquee or key chose in the grid: gets the primary path first and all selected non-folder paths second. A click on a file that is chosen already gives it again, as after `files.reveal`. |
   | `open(path)`            | Opens a file of no kind, or of a kind that no plugin opens, at a double click or Return on its tile. Without it, such a file does not open. |
   | `rename(from, to)`      | Renames or moves a file in place of the panel, such as to change what names it, and gives whether it did and why not, which the panel shows. |
   | `deleteNote(path)`      | Gives a text that the question before a delete adds, such as the files that name the file; an empty text adds none. |

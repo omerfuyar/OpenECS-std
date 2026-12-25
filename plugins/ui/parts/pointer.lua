@@ -561,7 +561,8 @@ local function handlePointerDown(panel, state, event, x, y)
     return true
   end
 
-  -- a press on a list's item chooses it; the element under the pointer still gets the press. A tree's mark keeps the choice.
+  -- a press on a list's item chooses it, also one that is chosen already, so a tool that shows the choice elsewhere shows it again; the element under
+  -- the pointer still gets the press. A tree's mark keeps the choice.
   local item = find(root, x, y, isListItem)
   local keeps = find(root, x, y, function(node)
     return node.keepsChoice == true
@@ -576,7 +577,7 @@ local function handlePointerDown(panel, state, event, x, y)
   -- without a drag chooses it alone (DESIGN 5)
   local among = item and not how and item.list.onDrag and item.chosen and (item.list.chosenCount or 1) > 1
 
-  if item and not keeps and not among and not (own and item.chosen) and (how or item.itemIndex ~= item.list.selected or (item.list.chosenCount or 1) > 1) then
+  if item and not keeps and not among and not (own and item.chosen) then
     selectItem(item.list, item.itemIndex, how)
   end
 
