@@ -1226,10 +1226,10 @@ function Files:view(surface)
       ui.search(self.search or "", { grow = 1, placeholder = "Search files", onChange = function(text)
         self.search = text ~= "" and text or nil
       end }),
-      ui.button("‹", { id = "back", disabled = not self:canBack(), tooltip = "Back (Alt+Left / MouseBack)", onClick = function()
+      ui.button("‹", { id = "back", disabled = not self:canBack(), tooltip = "Back", keys = "{files.back}", onClick = function()
         self:stepHistory(-1)
       end }),
-      ui.button("›", { id = "forward", disabled = not self:canForward(), tooltip = "Forward (Alt+Right / MouseForward)", onClick = function()
+      ui.button("›", { id = "forward", disabled = not self:canForward(), tooltip = "Forward", keys = "{files.forward}", onClick = function()
         self:stepHistory(1)
       end }),
       -- Lock is at the right end, as every lockable panel's is
@@ -1637,7 +1637,7 @@ ecs.service.register({
   },
   setHistory = {
     sig = "void(handle<history.history>? history)",
-    doc = "Record the files panels' changes in a history, which their Ctrl+Z acts on\n@param history The history; nothing records them in the tool's default history",
+    doc = "Record the files panels' changes in a history, which undo and redo act on in them\n@param history The history; nothing records them in the tool's default history",
     fn = function(h)
       given = h
       for panel in pairs(panels) do

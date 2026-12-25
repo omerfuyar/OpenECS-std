@@ -65,10 +65,10 @@
 ---@field size? number The font size of its text, in layout units, whatever ecs.fontSize is.
 ---@field textScale? number How large its text is beside the interface's, ecs.fontSize, which the user changes: 0.9 for a little smaller, 1.4 for a title. size wins over it.
 ---@field font? string A font name of draw, such as "ui" or "mono".
----@field tooltip? string A text that shows when the pointer rests on it.
+---@field tooltip? string A text that shows when the pointer rests on it. A function in braces, such as "{canvas.save}", shows as the key that runs it now (ecs.key.text).
 ---@field disabled? boolean Dimmed, and takes neither the pointer nor the keys, with every element inside it, such as a field whose check box is off; its tooltip still shows.
 ---@field fills? boolean Grows to fill a property's controls' part, as a field, a number, a path, a dropdown and a slider do; false keeps one of them at its width.
----@field keys? string The key combination that does what it does, such as "Ctrl+S", which its tooltip names after its text, dimmed.
+---@field keys? string The key combination that does what it does, which its tooltip names after its text, dimmed: such as "Ctrl+S", or a function in braces, such as "{canvas.save}", for the key that runs it now.
 ---@field onMenu? fun(x: number, y: number) A release of the right button on it gives the place, in layout units, such as to open panel:openMenu there.
 ---@field onDrag? fun(): string?, any A press on it and a move of the drag threshold drag the type and the value that it gives as the core's data; nil drags nothing.
 ---@field onDrop? fun(dataType: string, value: any, x: number, y: number) Data dropped on it, which the panel accepts, gives its type, its value and the place, in layout units, or in its board's units in a board's block.
@@ -167,7 +167,7 @@
 ---@field label ui.Text What the row shows, such as an icon: in the accent colour while on, dimmed while off, as its icons are.
 ---@field on boolean
 ---@field tooltip? string
----@field keys? string The key combination that turns it too, which its tooltip names after its text.
+---@field keys? string The key combination that turns it too, or a function in braces for its key, which its tooltip names after its text.
 
 ---@class ui.TreeProps: ui.Props
 ---@field id string
@@ -323,10 +323,10 @@
 ---@class ui.ChoiceProps: ui.Props
 ---@field tooltips? string[] A selector's or tabs' tooltips, one for each choice, which shows over that choice; a missing or empty one is tooltip.
 ---@field keys? string|string[] The key combination that does what it does, or a selector's or tabs' list of them, one for each choice, which
----the choice's tooltip names; a missing or empty one names none.
+---the choice's tooltip names; a missing or empty one names none. Each may be a function in braces, as every element's.
 ---@field onChange? fun(choice: integer) Gets the number of the chosen one, from 1, when it is another.
 ---@field folders? string A dropdown's separator of folders, such as ".": its choices are paths: a panel's dropdown opens the core's menu, a submenu for each folder; one in a popup shows a folder at a time.
----@field placeholder? string The text a dropdown shows, dimmed, while nothing is chosen.
+---@field placeholder? string The text a dropdown shows, dimmed, while nothing is chosen; it names functions in braces for their keys, as a tooltip does.
 
 ---A field; it needs an id, which keeps what is typed.
 ---@class ui.FieldProps: ui.Props
@@ -334,7 +334,7 @@
 ---@field onChange? fun(text: string) Gets each edit.
 ---@field onSubmit? fun(text: string): boolean? Gets the text when Return is pressed; false keeps typing.
 ---@field valid? boolean false marks the text as wrong.
----@field placeholder? string The text an empty field shows, dimmed, until it is typed in, such as Search.
+---@field placeholder? string The text an empty field shows, dimmed, until it is typed in, such as Search; it names functions in braces for their keys, as a tooltip does.
 ---@field secret? boolean A field for a secret, such as a password: it shows a dot for each character, and Ctrl+C and Ctrl+X copy nothing.
 ---@field wrap? boolean Its text breaks into lines at the field's width, and the field is as tall as its lines; Shift+Return starts a new line. Without it, it holds one line, as a secret always does.
 ---@field maxLines? integer The most lines it is tall: it wraps, as with wrap = true, and scrolls while it is edited; the last line it shows ends with an ellipsis when more follow.
@@ -359,7 +359,7 @@
 ---@field id? string The field's id; "search" if missing.
 ---@field onChange? fun(query: string) Gets each edit, and "" when the search is cleared.
 ---@field onSubmit? fun(query: string): boolean? Gets the query when Return is pressed.
----@field placeholder? string The text the empty field shows; "Search" if missing.
+---@field placeholder? string The text the empty field shows, before the key of ui.find; "Search" if missing.
 ---@field results? string The id of the list that shows what matches; Up and Down choose in it while the search has the keys.
 
 ---@class ui.PathProps: ui.FieldProps

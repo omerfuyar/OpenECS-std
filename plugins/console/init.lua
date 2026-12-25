@@ -347,7 +347,7 @@ function Console:menu(entry)
     { label = "Go to", enabled = entry.file ~= nil or entry.links ~= nil, onClick = function()
       goTo(entry)
     end },
-    { label = "Copy", keys = "Ctrl+C", onClick = function()
+    { label = "Copy", keys = "{console.copy}", onClick = function()
       copy(entry)
     end },
   })
@@ -612,7 +612,7 @@ ecs.service.register({
   open = { sig = "void(string file, int line)", doc = "Open a file at a line in the code editor\n@param file The file's path; a relative one starts at the console's folder, or at a plugin's name, as in ui/init.lua\n@param line The line, from 1", fn = function(file, line)
     openFile(file, line)
   end },
-  copy = { sig = "void(handle<ecs.panel> panel)", doc = "Copy the chosen entry's text, as Ctrl+C does in the console\n@param panel The console, as its keys pass the focused panel; nothing happens without a chosen entry or while its search has the keys", fn = function(panel)
+  copy = { sig = "void(handle<ecs.panel> panel)", doc = "Copy the chosen entry's text\n@param panel The console, as its keys pass the focused panel; nothing happens without a chosen entry or while its search has the keys", fn = function(panel)
     local state = panels[panel]
     if state and state.chosen and not ui.focus(panel) then
       copy(state.chosen)

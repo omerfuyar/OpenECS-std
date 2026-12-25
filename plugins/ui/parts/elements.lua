@@ -1130,14 +1130,14 @@ function elements.path(text, props)
 end
 
 -- a field that narrows what a view shows, with a button that clears it while it holds a text; onChange gets the query at each edit, and
--- ui.matches tells the view which texts match it. Ctrl+F in the panel gives it the keys, and Escape clears it before taking them away.
+-- ui.matches tells the view which texts match it. The key of ui.find gives it the keys, and Escape clears it before taking them away.
 -- results names the list that shows what matches, which Up and Down choose in while the search has the keys
 function elements.search(query, props)
   props = props or {}
   local id = props.id or "search"
   query = tostring(query or "")
   local rowProps = { id = id .. ":search", gap = 4 }
-  local fieldProps = { id = id, grow = 1, placeholder = "Search", tooltip = "Filter by typed words", keys = "Ctrl+F" }
+  local fieldProps = { id = id, grow = 1, placeholder = "Search", tooltip = "Filter by typed words", keys = "{ui.find}" }
 
   -- the row takes the place the search has in its parent, and the field the rest of its props
   for name, value in pairs(props) do
@@ -1148,7 +1148,7 @@ function elements.search(query, props)
     end
   end
 
-  fieldProps.placeholder ..= " (Ctrl+F)"
+  fieldProps.placeholder ..= " ({ui.find})"
   local field = elements.field(query, fieldProps)
   ecs.check(not field.wrap, "A search holds one line, so it has no wrap.")
   field.isSearch = true

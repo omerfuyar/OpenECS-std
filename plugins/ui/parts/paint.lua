@@ -265,7 +265,7 @@ function inside.typed()
 
     -- an empty field shows its placeholder, dimmed, until it is typed in
     if shown == "" and node.placeholder then
-      draw.text(surface, font, ellipsize(font, tostring(node.placeholder), textSize, room), box.x + size.paddingX, textY, textSize, "textDim")
+      draw.text(surface, font, ellipsize(font, ecs.key.text(tostring(node.placeholder)), textSize, room), box.x + size.paddingX, textY, textSize, "textDim")
     else
       -- a number's unit, dimmed, at the field's right end, and the number before it
       local unitWidth = unit and inside.unitWidth(node) or 0
@@ -791,7 +791,7 @@ function paint(node, surface, state)
     local shown, color = tostring(node.value or ""), node.color or "text"
 
     if node.value == nil and node.placeholder then
-      shown, color = tostring(node.placeholder), "textDim"
+      shown, color = ecs.key.text(tostring(node.placeholder)), "textDim"
     end
 
     -- with folders, the chosen path's folders are dimmed before its name, so the eye finds the name, and two of one name still differ;

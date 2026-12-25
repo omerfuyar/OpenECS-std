@@ -143,8 +143,8 @@ struct UiProps
     f64 size;                      // the font size of its text, in layout units, whatever ecs.fontSize is
     f64 textScale;                 // how large its text is beside the interface's, ecs.fontSize, which the user changes: 0.9 for a little smaller, 1.4 for a title; size wins over it
     const char *font;              // a font name of draw, such as "ui" or "mono"
-    const char *tooltip;           // a text that shows when the pointer rests on it
-    const char *keys;              // the key combination that does what it does, such as "Ctrl+S", which its tooltip names
+    const char *tooltip;           // a text that shows when the pointer rests on it; a function in braces, such as "{canvas.save}", shows as the key that runs it now (ECSKey_GetText)
+    const char *keys;              // the key combination that does what it does, which its tooltip names: such as "Ctrl+S", or a function in braces for the key that runs it now
     const char *const *tooltips;   // a selector's or tabs' tooltips, one for each choice, which shows over that choice; nullptr or "" for tooltip
     const char *const *choiceKeys; // a selector's or tabs' keys, one for each choice, which the choice's tooltip names, in place of keys; nullptr or "" for none
     UiFlag selectable;             // UI_FALSE for a list's child that is not an item, such as a heading
@@ -160,7 +160,7 @@ struct UiProps
     const char *gutter;            // what a text shows, dimmed, before its first line, such as its line's number; its lines start after it, and a wrapMark stands at its end
     UiFlag vertical;               // a separator up a row
     const char *label;             // a toggle's label
-    const char *placeholder;       // the text an empty field, or a dropdown with nothing chosen, shows, dimmed
+    const char *placeholder;       // the text an empty field, or a dropdown with nothing chosen, shows, dimmed; it names functions in braces for their keys, as a tooltip does
     const char *look;              // a toggle's look: "check" or "switch"
     const char *anchor;            // a list's edge that keeps it there, "start" or "end", as new items come; elsewhere the item at its top stays in place
     f64 min;                       // a slider's or number's least value; min and max count when they differ
@@ -238,7 +238,7 @@ typedef struct UiTreeMark
     const char *label;
     bool *on;
     const char *tooltip; // nullptr for none
-    const char *keys;    // the key combination that turns it too, which its tooltip names; nullptr for none
+    const char *keys;    // the key combination that turns it too, or a function in braces for its key, which its tooltip names; nullptr for none
     const UiSpan *spans; // the label as spans, in place of label, such as UI_LABEL({.icon = "lock"}); nullptr for the label
 } UiTreeMark;
 
