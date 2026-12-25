@@ -244,35 +244,48 @@ function Keys:bindingRow(binding)
     note = ("%s. Another plugin binds the key too, so neither runs: Use this one binds it in your settings"):format(note)
   end
 
-  -- Use this one for a key that clashes, Remove for a key that runs a function, and Reset for one that the user's settings changed; while
-  -- changes are for this tool alone, a binding for every tool has no Reset
-  local buttons = {}
+  -- the key, or that of a binding that was removed, then its buttons: Reset for one that the user's settings changed, and Use this one for a key
+  -- that clashes, or a cross that takes the key away; while changes are for this tool alone, a binding for every tool has no Reset
+  local controls = {
+    func ~= false and ui.key(binding.key, {
+      id = "key:" .. id,
+      grow = 1,
+      tooltip = "Click, then press a new key",
+      onChange = function(key)
+        self:rebind(binding, key)
+      end,
+    }) or ui.text(binding.label, { grow = 1, color = "textDim" }),
+  }
+
+  if own or changed and not self.forTool then
+    -- ui's reset icon, as a button that gives a value its default again is everywhere (DESIGN 5)
+    controls[#controls + 1] = ui.button({ ui.icon("reset") }, {
+      id = "reset:" .. id,
+      slot = "end",
+      tooltip = "Reset to default key",
+      onClick = function()
+        self:reset(binding)
+      end,
+    })
+  end
 
   if binding.clash then
-    buttons[#buttons + 1] = ui.button("Use this one", {
+    controls[#controls + 1] = ui.button("Use this one", {
       id = "use:" .. id,
+      slot = "end",
       onClick = function()
         self:setKey(binding.scope, binding.key, func)
         self:refresh()
       end,
     })
   elseif func ~= false then
-    buttons[#buttons + 1] = ui.button("Remove", {
+    controls[#controls + 1] = ui.button("×", {
       id = "remove:" .. id,
+      slot = "end",
+      tooltip = "Remove the key",
       onClick = function()
         self:unbind(binding)
         self:refresh()
-      end,
-    })
-  end
-
-  if own or changed and not self.forTool then
-    -- ui's reset icon, as a button that gives a value its default again is everywhere (DESIGN 5)
-    buttons[#buttons + 1] = ui.button({ ui.icon("reset") }, {
-      id = "reset:" .. id,
-      tooltip = "Reset to default key",
-      onClick = function()
-        self:reset(binding)
       end,
     })
   end
@@ -281,24 +294,9 @@ function Keys:bindingRow(binding)
     self.shown[#self.shown + 1] = shown .. id
   end
 
-  return ui.row({ id = "row:" .. id, padding = 6, gap = 12 }, {
-    ui.column({ width = 0, grow = 3, gap = 2 }, {
-      ui.text({ title, own and { text = "  this tool", color = "textDim" } or nil }, { color = binding.clash and "error" or changed and "accent" or nil }),
-      ui.text(note, { style = STYLES.note, wrap = true }),
-    }),
-    ui.row({ width = 0, grow = 2, gap = 6 }, {
-      func ~= false and ui.key(binding.key, {
-        id = "key:" .. id,
-        grow = 1,
-        tooltip = "Click, then press a new key",
-        onChange = function(key)
-          self:rebind(binding, key)
-        end,
-      }) or ui.text(binding.label, { grow = 1, color = "textDim" }),
-      buttons[1] or false,
-      buttons[2] or false,
-    }),
-  })
+  -- a property row, as every panel's: the names of a section line up, and so do the keys
+  local name = { { text = title, color = binding.clash and "error" or changed and "accent" or nil }, own and { text = "  this tool", color = "textDim" } or nil }
+  return ui.property(name, { id = "row:" .. id, padding = 6, note = note }, controls)
 end
 
 -- the scopes a new key may go to: the whole tool, the prefix, and the panel types, each plugin's before its own
