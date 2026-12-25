@@ -16,7 +16,7 @@ The standard plugins of [OpenECS](https://github.com/omerfuyar/OpenECS):
 - **cglm:** [cglm](https://github.com/recp/cglm)'s vectors, matrices, quaternions, cameras and noise for 3D scenes and shaders: structs with methods and operators in Lua, such as `m1 * m2`, that C plugins pass too.
 - **parse:** reads and writes JSON, TOML, INI, .env, CSV and XML texts as Lua tables, and bytes as base64: `parse.json.read(text)`, `parse.toml.write(data)` and so on.
 - **compress:** packs and unpacks gzip, zlib, deflate and zstd, and reads, writes and extracts zip archives: `compress.zstd.pack(data, level)`, `compress.zip.list(path)` and so on.
-- **process:** runs programs, with their input, output and errors as streams that never block the program, or a whole run that gives the output.
+- **process:** runs programs, with their input, output and errors as streams that never block the program, or a whole run that gives the output, and opens files with the programs that the user chose for their endings.
 - **gamepad:** game controllers: their buttons, sticks and triggers, read at any time or as events, rumble, and virtual gamepads for tests.
 - **hash:** checksums and hashes of data, whole or in parts: CRC-32, MD5, SHA-1, SHA-256, SHA-512 and xxHash's XXH64, XXH3 and XXH128.
 - **sqlite:** SQLite databases, in files or in memory: statements with parameters, whose rows are Lua tables.

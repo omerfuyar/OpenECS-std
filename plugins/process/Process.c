@@ -1,7 +1,8 @@
 // The process standard plugin: runs programs with SDL's process functions, for terminals, build tools and linters (DESIGN 20).
 // A started program is a handle; a plugin takes what its output and errors hold when it wants, such as from a timer, as net does, so nothing blocks the tool.
 // A program launched on its own runs detached from the tool, which neither reads nor stops it.
-// It also opens a file or a folder with the system's program for it, and shows one in the system's file manager.
+// It also opens a file with the program that the user chose for its ending, or a file or a folder with the system's program for it, and shows one in the
+// system's file manager.
 
 #include "OpenECS.h"
 
@@ -36,7 +37,9 @@ typedef struct ProcessHandle
 static struct
 {
     ECSPlugin plugin;
-    void *ran; // what the last run gave, kept until the next run
+    void *ran;       // what the last run gave, kept until the next run
+    ECSValue *words; // what the last words gave, kept until the next
+    char why[256];   // why process.programs refused its last value
 } PROCESS = {0};
 
 /// @brief Fails a call, as ECS_Fail does, with SDL's error, and gives why.
@@ -48,6 +51,13 @@ static const char *ProcessFail(const char *what)
 }
 
 #pragma region Programs
+
+/// @brief Adds a text to a line, a stb_ds array without a last 0.
+static void ProcessAddText(char **line, const char *text)
+{
+    usz length = SDL_strlen(text);
+    SDL_memcpy(arraddnptr(*line, length), text, length);
+}
 
 #if defined(SDL_PLATFORM_WINDOWS)
 /// @brief What separates the folders of the PATH.
@@ -154,13 +164,6 @@ static const char *ProcessFailStart(const ECSValue *command, const char *folder)
 }
 
 #if defined(SDL_PLATFORM_WINDOWS)
-/// @brief Adds a text to a line, a stb_ds array without a last 0.
-static void ProcessAddText(char **line, const char *text)
-{
-    usz length = SDL_strlen(text);
-    SDL_memcpy(arraddnptr(*line, length), text, length);
-}
-
 /// @brief Adds an argument to a line that cmd reads, so that a batch file, and a program that it hands the argument to, get it as it is. In quotes, no sign means
 /// anything to cmd but a quote, which is written twice, with the backslashes before it, and %, which starts a variable's name: what follows it here is a
 /// variable's part from nothing to nothing, so nothing is put in its place.
@@ -809,15 +812,169 @@ static SHUSlice ProcessRun(const ECSValue *command, const char *folder, const EC
     return cs(PROCESS.ran, length);
 }
 
+#pragma region Commands
+
+/// @brief The rest of a text after the letters of a set at its start.
+static const char *ProcessSkip(const char *text, const char *letters)
+{
+    while (*text != '\0' && SDL_strchr(letters, *text) != nullptr)
+    {
+        text++;
+    }
+
+    return text;
+}
+
+/// @brief Adds a word to a list. With a path, each {file} in the word is the path.
+/// @param retNamed Set to true when a path took the place of one, and else left as it is.
+static SHUResult ProcessAddWord(ECSValue *list, const char *text, usz length, const char *path, bool *retNamed)
+{
+    static const char FILE_WORD[] = "{file}";
+    char *word = nullptr; // stb_ds array
+
+    for (usz i = 0; i < length; i++)
+    {
+        if (path != nullptr && SDL_strncmp(text + i, FILE_WORD, sizeof(FILE_WORD) - 1) == 0)
+        {
+            ProcessAddText(&word, path);
+            i += sizeof(FILE_WORD) - 2;
+            *retNamed = true;
+        }
+        else
+        {
+            arrput(word, text[i]);
+        }
+    }
+
+    arrput(word, '\0');
+    ECSValue *item = nullptr;
+    SHUResult result = ECSValue_AddListItem(list, &item);
+    result = result ? result : ECSValue_SetString(item, word);
+    arrfree(word);
+    return result;
+}
+
+/// @brief Reads a command as text into its words, a list. With a path, it takes the place of each {file}, or is the last word without one.
+static SHUResult ProcessReadWords(ECSValue *list, const char *command, const char *path)
+{
+    bool named = false;
+    ECSValue_SetTable(list);
+
+    for (const char *start = ProcessSkip(command, " \t"); *start != '\0';)
+    {
+        bool quoted = *start == '"';
+        start += quoted;
+        const char *end = SDL_strpbrk(start, quoted ? "\"" : " \t");
+        end = end != nullptr ? end : start + SDL_strlen(start);
+        SHU_ReturnResult(ProcessAddWord(list, start, (usz)(end - start), path, &named));
+        start = ProcessSkip(end + (*end == '"'), " \t");
+    }
+
+    return path == nullptr || named ? SHUResult_Ok : ProcessAddWord(list, path, SDL_strlen(path), nullptr, &named);
+}
+
+static const ECSValue *ProcessWords(const char *command)
+{
+    if (ProcessReadWords(PROCESS.words, command, nullptr))
+    {
+        ECSValue_SetTable(PROCESS.words);
+    }
+
+    return PROCESS.words;
+}
+
+/// @brief Starts the program of a command as text on a file, on its own.
+static bool ProcessStartWith(const char *command, const char *path, const char **retError)
+{
+    ECSValue *words = nullptr;
+    SHUResult result = ECSValue_Create(&words);
+    result = result ? result : ProcessReadWords(words, command, path);
+
+    if (result)
+    {
+        ECS_Fail(PROCESS.plugin, retError, "out of memory");
+    }
+
+    bool started = !result && ProcessLaunch(words, "", nullptr, retError);
+    ECSValue_Destroy(&words);
+    return started;
+}
+
+/// @brief The setting process.programs takes a command for each ending: whoever chooses one hears at once what is wrong with it.
+static bool ProcessCheckPrograms(const ECSValue *value, void *data, const char **retWhy)
+{
+    (void)data;
+
+    if (ECSValue_GetListCount(value) > 0)
+    {
+        *retWhy = "each program needs the ending of its files, as in { png = \"gimp\" }";
+        return false;
+    }
+
+    for (usz i = 0; i < ECSValue_GetTableFieldCount(value); i++)
+    {
+        const char *ending = "";
+        const char *command = ECSValue_GetString(ECSValue_GetTableFieldAt(value, i, &ending), "");
+        bool named = *ProcessSkip(ending, ".") != '\0' && SDL_strpbrk(ending, "*/\\ ") == nullptr;
+
+        if (!named || *ProcessSkip(command, " \t\"") == '\0')
+        {
+            SDL_snprintf(PROCESS.why, sizeof(PROCESS.why), named ? "'%s' has no program, such as gimp" : "'%s' is not the ending of a file, such as png", ending);
+            *retWhy = PROCESS.why;
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static const char *ProcessProgramOf(const char *path)
+{
+    const ECSValue *programs = ECSSetting_Get("process.programs");
+    const char *separator = ECSPath_FindLastSeparator(path);
+    const char *name = separator != nullptr ? separator + 1 : path;
+    const char *program = "";
+    usz longest = 0;
+
+    // the longest ending wins, so tar.gz goes before gz; a name such as .gitignore is an ending whole
+    for (usz i = 0; i < ECSValue_GetTableFieldCount(programs); i++)
+    {
+        const char *ending = "";
+        const ECSValue *command = ECSValue_GetTableFieldAt(programs, i, &ending);
+        ending = ProcessSkip(ending, ".");
+        usz size = SDL_strlen(ending);
+
+        if (size > longest && SDL_strlen(name) > size && name[SDL_strlen(name) - size - 1] == '.' && ProcessEndsWith(name, ending))
+        {
+            program = ECSValue_GetString(command, "");
+            longest = size;
+        }
+    }
+
+    return program;
+}
+
+#pragma endregion Commands
+
 #pragma region System
 
+#if defined(SDL_PLATFORM_WINDOWS)
+/// @brief Writes a path with Windows' own separators, which not every program there takes a slash for.
+static void ProcessUseBackslashes(char *path)
+{
+    for (char *letter = path; *letter != '\0'; letter++)
+    {
+        *letter = *letter == '/' ? '\\' : *letter;
+    }
+}
+#endif
+
 /// @brief The full path of a file or a folder that is there, to free with ECSPath_Free; nullptr after a failure, with why.
-static char *ProcessFullPath(const char *path, const char **retError)
+static char *ProcessFullPath(const char *path, SDL_PathInfo *retInfo, const char **retError)
 {
     char *fullPath = nullptr;
-    SDL_PathInfo info = {0};
 
-    if (ECSPath_GetFull(&fullPath, path) != SHUResult_Ok || !SDL_GetPathInfo(fullPath, &info))
+    if (ECSPath_GetFull(&fullPath, path) != SHUResult_Ok || !SDL_GetPathInfo(fullPath, retInfo))
     {
         ECS_Fail(PROCESS.plugin, retError, "'%s' is not there", path);
         ECSPath_Free(fullPath);
@@ -853,15 +1010,28 @@ static char *ProcessFileUrl(const char *fullPath)
 static bool ProcessOpenPath(const char *path, const char **retError)
 {
     *retError = nullptr;
-    char *fullPath = ProcessFullPath(path, retError);
+    SDL_PathInfo info = {0};
+    char *fullPath = ProcessFullPath(path, &info, retError);
 
     if (fullPath == nullptr)
     {
         return false;
     }
 
+    const char *program = info.type == SDL_PATHTYPE_FILE ? ProcessProgramOf(fullPath) : "";
+
+    if (program[0] != '\0')
+    {
+#if defined(SDL_PLATFORM_WINDOWS)
+        ProcessUseBackslashes(fullPath);
+#endif
+        bool started = ProcessStartWith(program, fullPath, retError);
+        ECSPath_Free(fullPath);
+        return started;
+    }
+
     char *url = ProcessFileUrl(fullPath);
-    bool opened = url != nullptr && SDL_OpenURL(url);
+    bool opened = url != nullptr && ECSApp_OpenURL(url) == SHUResult_Ok;
     SDL_free(url);
     ECSPath_Free(fullPath);
 
@@ -895,11 +1065,7 @@ static bool ProcessShowChosen(char *fullPath)
 {
 #if defined(SDL_PLATFORM_WINDOWS)
     // Explorer's /select chooses the path; Explorer exits with 1 also when it shows it, so it is not waited for
-    for (char *letter = fullPath; *letter != '\0'; letter++)
-    {
-        *letter = *letter == '/' ? '\\' : *letter;
-    }
-
+    ProcessUseBackslashes(fullPath);
     char *select = nullptr;
 
     if (SDL_asprintf(&select, "/select,%s", fullPath) < 0)
@@ -939,7 +1105,7 @@ static bool ProcessShowChosen(char *fullPath)
     }
 
     char *folder = ProcessFileUrl(fullPath);
-    bool opened = folder != nullptr && SDL_OpenURL(folder);
+    bool opened = folder != nullptr && ECSApp_OpenURL(folder) == SHUResult_Ok;
     SDL_free(folder);
     return opened;
 #endif
@@ -948,7 +1114,8 @@ static bool ProcessShowChosen(char *fullPath)
 static bool ProcessReveal(const char *path, const char **retError)
 {
     *retError = nullptr;
-    char *fullPath = ProcessFullPath(path, retError);
+    SDL_PathInfo info = {0};
+    char *fullPath = ProcessFullPath(path, &info, retError);
 
     if (fullPath == nullptr)
     {
@@ -1018,7 +1185,7 @@ static bool ProcessShowTrash(void)
 
     char *trash = ProcessHomeTrash();
     char *url = trash != nullptr && SDL_CreateDirectory(trash) ? ProcessFileUrl(trash) : nullptr;
-    bool opened = url != nullptr && SDL_OpenURL(url);
+    bool opened = url != nullptr && ECSApp_OpenURL(url) == SHUResult_Ok;
     SDL_free(url);
     SDL_free(trash);
     return opened;
@@ -1080,6 +1247,7 @@ static void ProcessFree(void *data)
 {
     (void)data;
     SDL_free(PROCESS.ran);
+    ECSValue_Destroy(&PROCESS.words);
     SDL_zero(PROCESS);
 }
 
@@ -1091,6 +1259,17 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     const ECSPluginDesc desc = {.Destroy = ProcessFree};
     SHU_ReturnResult(ECSPlugin_Register(plugin, &desc));
     SHU_ReturnResult(ECSHandle_RegisterType(plugin, "process", ProcessDestroy));
+
+    const ECSSettingDesc programs = {
+        .name = "programs",
+        .type = ECSSettingType_Table,
+        .description = "The program that opens the files of an ending, such as gimp for png; a file that a panel of the tool edits still opens there",
+        .Check = ProcessCheckPrograms,
+    };
+    SHU_ReturnResult(ECSSetting_Declare(plugin, &programs));
+
+    // a plugin whose Init fails is not destroyed, so what comes after this cleans up here
+    SHU_ReturnResult(ECSValue_Create(&PROCESS.words));
 
     const struct
     {
@@ -1149,10 +1328,19 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param error Why it cannot run; nothing if it ran\n"
          "@return Its output and errors, kept until the next run; nothing if it cannot run"},
         {"openPath", (ECSFunction)ProcessOpenPath, "bool(string path, out string error)",
-         "Open a file or a folder with the system's program for it, as a double click in the file manager does, without waiting for it\n"
+         "Open a file with the program that the user chose for its ending, in the setting process.programs, or else a file or a folder with the system's program for it, as a "
+         "double click in the file manager does, without waiting for it\n"
          "@param path The path; a relative path starts at the executable's folder\n"
          "@param error Why it did not open, as when the path is not there; nothing if it did\n"
-         "@return True if the system was asked to open it"},
+         "@return True if the program started, or the system was asked to open it"},
+        {"programOf", (ECSFunction)ProcessProgramOf, "string(string path)",
+         "Give the program that the user chose for a file by its ending, in the setting process.programs, so a tool asks before it opens such a file itself\n"
+         "@param path The file's path, or its name\n"
+         "@return The program's command; empty if the user chose none"},
+        {"words", (ECSFunction)ProcessWords, "value<string[]>(string command)",
+         "Split a command that the user typed into the words that start and launch take: at its spaces, and a word in double quotes keeps its own\n"
+         "@param command The command, such as \"C:/Program Files/Editor/editor.exe\" --new\n"
+         "@return The words, kept until the next call"},
         {"reveal", (ECSFunction)ProcessReveal, "bool(string path, out string error)",
          "Show a file or a folder chosen in the system's file manager\n"
          "@param path The path; a relative path starts at the executable's folder\n"
@@ -1173,7 +1361,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 
     for (usz i = 0; i < SDL_arraysize(functions); i++)
     {
-        SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description));
+        SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description), ProcessFree(nullptr););
     }
 
     // Lua calls these on a handle, such as program:read(); C calls the functions themselves (OpenECS DESIGN 10.6)
@@ -1181,7 +1369,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 
     for (usz i = 0; i < SDL_arraysize(methods); i++)
     {
-        SHU_ReturnResult(ECSHandle_AddMethod(plugin, "process", methods[i], methods[i]));
+        SHU_ReturnResult(ECSHandle_AddMethod(plugin, "process", methods[i], methods[i]), ProcessFree(nullptr););
     }
 
     return SHUResult_Ok;

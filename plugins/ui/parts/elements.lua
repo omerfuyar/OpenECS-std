@@ -1247,7 +1247,7 @@ end
 -- path, a dropdown, a slider and a colour grow to fill the controls' part, sharing it when there are several; a check box or a button keeps
 -- its width, at the part's right when nothing grows. A child with slot = "start", such as a lock, stands before the label, in the label's
 -- part, and one with slot = "end", such as a reset, after the controls, taking its room from them. A label too long for its part goes on to a second line, and
--- is cut at its end; the tooltip is the label's, such as what the property means. A note, such as a setting's description, is a dimmed line under the row,
+-- is cut at its end; beside a column of controls, it stands beside the first. The tooltip is the label's, such as what the property means. A note, such as a setting's description, is a dimmed line under the row,
 -- which wraps: the property is then a column of the two, which takes the id, the padding and the background
 function elements.property(label, props, children)
   props = props or {}
@@ -1291,6 +1291,7 @@ function elements.property(label, props, children)
           child.grow = 1
         end
 
+        child.leads = child.type == "column" or nil
         grows = grows or (into == middle and child.grow ~= nil and child.grow ~= 0 and child.grow ~= false)
         into[#into + 1] = child
       end

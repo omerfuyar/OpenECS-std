@@ -30,11 +30,6 @@ local marksBy = {} ---@type table<string, files.Marks>
 local marked = {} ---@type table<string, files.Mark>
 local dots = {} ---@type table<string, string>
 
--- whether a file opens: a plugin opens its kind (DESIGN 10), or the tool's open does
-local function opens(path)
-  return fs.kindOf(path)?.opens == true or handlers.open ~= nil
-end
-
 -- every files panel draws again when it comes (redrawOn)
 ecs.event.declare("changed", "The shown folder's files changed, or another folder is shown")
 
@@ -827,10 +822,9 @@ menu = function(state, id, into)
   made[#made + 1] = { label = "File", onClick = function() state:ask({ kind = "file", folder = into, label = "New file" }) end }
   local entries = { { label = "New", entries = made } }
   if id then
-    local isDir = isFolder(id)
     local count = state:hasKeys("grid") and state.chosen[id] and #state:selectedList() or 1
     entries[#entries + 1] = { line = true }
-    entries[#entries + 1] = { label = "Open", enabled = count == 1 and (isDir or opens(id)), onClick = function() state:openEntry(id) end }
+    entries[#entries + 1] = { label = "Open", enabled = count == 1, onClick = function() state:openEntry(id) end }
     entries[#entries + 1] = { label = "Show in file manager", enabled = count == 1, onClick = function() state:reveal(id) end }
     -- Rename and Delete run the functions that their keys run, on what the right click chose, so the menu shows the keys (keys below)
     entries[#entries + 1] = { label = "Rename", enabled = count == 1, run = "files.rename" }
@@ -846,15 +840,19 @@ menu = function(state, id, into)
   state.panel:openMenu(entries)
 end
 
--- opens a tile: a folder shows in the grid and is chosen in the tree, and a file opens with its kind's opener, else with the tool's handler
+-- opens a tile: a folder shows in the grid and is chosen in the tree, and a file opens with its kind's opener, else with the program that the user chose
+-- for its ending, the tool's handler, or the system's program for it (DESIGN 29)
 function Files:openEntry(id)
   if isFolder(id) then
     self.search = nil
     self:showFolder(id .. "/")
   elseif fs.kindOf(id)?.opens then
     fs.openFile(id)
-  elseif handlers.open then
+  elseif handlers.open and process.programOf(id) == "" then
     handlers.open(id)
+  else
+    local opened, err = process.openPath(folder .. id)
+    self:say(opened, ("%s did not open: %s"):format(id:match("[^/]*$"), tostring(err)))
   end
 end
 

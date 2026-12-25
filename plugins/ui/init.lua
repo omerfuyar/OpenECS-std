@@ -194,7 +194,7 @@ ecs.service.register({
     sig = "void(handle<ecs.popup> popup, string id)",
     doc = "Give an element of a popup the keys, as edit does in a panel\n"
         .. "@param popup The popup that shows the element\n"
-        .. "@param id The id of a field, a key element or a list",
+        .. "@param id The id of a field, a key element, a list or another element that Tab reaches",
     fn = services.edit,
   },
   popupRect = {
@@ -296,7 +296,7 @@ ecs.service.register({
     sig = "void(handle<ecs.panel> panel, string id)",
     doc = "Give an element the keys, or open a dropdown's or a colour's popup\n"
         .. "@param panel The panel that shows the element, often the focused panel that a key passes\n"
-        .. "@param id The id of a field, a key element, a dropdown, a colour or a list, tree or table in the last layout, or else in the next"
+        .. "@param id The id of a field, a key element, a dropdown, a colour, a list, tree or table, or another element that Tab reaches, such as a button, in the last layout, or else in the next"
         .. " one, such as an element that shows from the next draw; another id does nothing",
     fn = services.edit,
   },

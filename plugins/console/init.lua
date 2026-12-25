@@ -88,26 +88,6 @@ local function isFile(path)
   return info ~= nil and info.type == "file"
 end
 
--- The words of a command, split at spaces; a word in double quotes keeps its spaces, such as a path in Program Files.
-local function words(command)
-  local out, at = {}, 1
-  while true do
-    at = command:find("%S", at)
-    if not at then
-      return out
-    end
-    local last
-    if command:sub(at, at) == '"' then
-      last = command:find('"', at + 1, true) or #command + 1
-      out[#out + 1] = command:sub(at + 1, last - 1)
-    else
-      last = (command:find("%s", at) or #command + 1) - 1
-      out[#out + 1] = command:sub(at, last)
-    end
-    at = last + 1
-  end
-end
-
 -- The path of a file that an entry names. A relative one starts at the console's folder, or else at a plugin's name, as an error in a
 -- plugin's code names its file, such as ui/init.lua (OpenECS DESIGN 9.6). A line of the log is about a plugin's file first.
 local function pathOf(file, logged)
@@ -132,7 +112,7 @@ end
 local function openFile(file, line, logged)
   file = pathOf(file, logged)
   local command = {}
-  for _, word in ipairs(words(tostring(ecs.setting.get("console.editor")))) do
+  for _, word in ipairs(process.words(ecs.setting.get("console.editor"))) do
     command[#command + 1] = (word:gsub("{file}", function()
       return file
     end):gsub("{line}", tostring(line or 1)))

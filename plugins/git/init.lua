@@ -657,11 +657,12 @@ local function askUnsaved(verb)
   return answer == 1 or answer == 2
 end
 
--- opens a file: with its kind's opener of fs, else the tool's open, else the system's program for it
+-- opens a file as the files panel does (DESIGN 29): with its kind's opener of fs, else with the program that the user chose for its ending, the tool's
+-- open, or the system's program for it
 local function open(path)
   if fs.kindOf(path)?.opens then
     fs.openFile(path)
-  elseif handlers.open then
+  elseif handlers.open and process.programOf(path) == "" then
     handlers.open(path)
   else
     local opened, problem = process.openPath(folder .. path)
