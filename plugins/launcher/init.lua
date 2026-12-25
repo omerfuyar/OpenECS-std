@@ -1,5 +1,5 @@
--- The launcher: lists the presets, and opens the tool of the one the user chooses (DESIGN 13), or says how to get a tool while there is none,
--- and under them OpenECS's folders, which it opens in the system's file manager. It is built with the ui standard plugin.
+-- The launcher: lists the tools, by their presets, and opens the one the user chooses (DESIGN 13), or says how to get a tool while there is
+-- none, and under them OpenECS's folders, which it opens in the system's file manager. It is built with the ui standard plugin.
 
 local ecs = require("ecs")
 
@@ -25,10 +25,13 @@ local FOLDERS = {
   { folder = "install", title = "OpenECS's program" },
 }
 
+-- the way to a tool whose preset is anywhere on the computer, which ends the tools
+local OPEN = { link = "preset", icon = "fileCode", title = "Open a preset…", detail = "any preset.lua on this computer" }
+
 local lists = {} -- every open list's state, by its panel handle
 
--- presets of tools used before come first, the most recently used first, then the others by name
-local function readEntries()
+-- the tools used before come first, the most recently used first, then the others by name
+local function readTools()
   local presets = ecs.session.listPresets()
 
   table.sort(presets, function(a, b)
@@ -43,18 +46,25 @@ local function readEntries()
     return a.name < b.name
   end)
 
-  local entries = {}
+  local tools = {}
 
   for _, preset in ipairs(presets) do
-    local detail = preset.lastUsed and ("used " .. os.date("%Y-%m-%d %H:%M", preset.lastUsed)) or preset.name
-    entries[#entries + 1] = { name = preset.name, path = preset.path, title = preset.appName, detail = detail }
+    -- no name finds a preset outside the presets' folders, so its tool says where it is
+    local folder = preset.name == preset.path and preset.path:match("^.*/") or nil
+    local detail = folder or preset.name
+
+    if preset.lastUsed then
+      detail = "used " .. os.date("%Y-%m-%d %H:%M", preset.lastUsed) .. (folder and ", " .. folder or "")
+    end
+
+    tools[#tools + 1] = { name = preset.name, path = preset.path, icon = "window", title = preset.appName, detail = detail, tooltip = preset.path }
   end
 
-  return entries
+  return tools
 end
 
--- the ways to a first tool, which stand in place of the tools while there are none: the template's page, the examples, where OpenECS came
--- with them, and a preset's file, such as an example's
+-- the ways to a first tool, which stand above Open a preset… while there is no tool: the template's page, and the examples, where OpenECS came
+-- with them
 local function readLinks()
   local examples = ecs.path.known("examples")
   local links = { { link = "template", icon = "folderPackage", title = "The template on GitHub", detail = TEMPLATE } }
@@ -63,7 +73,6 @@ local function readLinks()
     links[#links + 1] = { link = "examples", icon = "folder", title = "The folder of the examples", detail = examples }
   end
 
-  links[#links + 1] = { link = "preset", icon = "fileCode", title = "Open a preset…", detail = "any preset.lua on this computer" }
   return links
 end
 
@@ -96,29 +105,35 @@ local function same(entry, chosen)
   return chosen ~= nil and entry.name == chosen.name and entry.folder == chosen.folder and entry.link == chosen.link
 end
 
--- reads the list again, the tools and the folders that match the search by title, name, date or path, or the links while there is no tool
--- and no search, and keeps the chosen entry chosen if it is still there, or chooses the first
+-- reads the tools and the folders again, and shows them
 function Launcher:refresh()
-  self.entries, self.folders, self.failure = {}, {}, nil
-  local shown = false
-  local tools = readEntries()
-  self.linked = #tools == 0 and self.query == ""
+  self.tools, self.places = readTools(), readFolders()
+  self:search()
+end
 
-  for _, entry in ipairs(self.linked and readLinks() or tools) do
-    if self.linked or ui.matches(self.query, table.concat({ entry.title or "", entry.name or "", entry.detail or "" }, "\n")) then
-      self.entries[#self.entries + 1] = entry
-      shown = shown or same(entry, self.chosen)
+-- the entries that match the search by title, name, date or path
+function Launcher:matching(entries)
+  local found = {}
+
+  for _, entry in ipairs(entries) do
+    if ui.matches(self.query, table.concat({ entry.title, entry.name or "", entry.detail }, "\n")) then
+      found[#found + 1] = entry
     end
   end
 
-  for _, folder in ipairs(readFolders()) do
-    if ui.matches(self.query, table.concat({ folder.title, folder.detail }, "\n")) then
-      self.folders[#self.folders + 1] = folder
-      shown = shown or same(folder, self.chosen)
-    end
-  end
+  return found
+end
 
-  if not shown then
+-- shows the tools, or while there is none the ways to one, and the folders, as the search finds them; the chosen entry stays chosen if it is
+-- still there, or else the first is
+function Launcher:search()
+  self.linked = #self.tools == 0 and self.query == ""
+  local entries = self.linked and readLinks() or { unpack(self.tools) }
+  entries[#entries + 1] = OPEN
+  self.entries, self.folders = self:matching(entries), self:matching(self.places)
+  self.failure = nil
+
+  if not self:chosenEntry() then
     local first = self.entries[1] or self.folders[1]
     self.chosen = first and nameOf(first)
   end
@@ -184,7 +199,7 @@ function Launcher:section(title, id, entries, props, note)
   for index, entry in ipairs(entries) do
     chosen = same(entry, self.chosen) and index or chosen
     rows[index] = ui.row({ style = STYLES.item, tooltip = entry.tooltip }, {
-      entry.icon and ui.icon(entry.icon, { color = "accent" }) or false,
+      ui.icon(entry.icon, { color = "accent" }),
       ui.text(entry.title),
       ui.text(entry.detail, { style = STYLES.note }),
     })
@@ -234,7 +249,7 @@ function Launcher:view()
       results = #self.entries > 0 and "list:tools" or "list:folders",
       onChange = function(query)
         self.query = query
-        self:refresh()
+        self:search()
       end,
       -- Return opens the chosen entry, so a search and Return open a tool or a folder
       onSubmit = function()
@@ -246,7 +261,7 @@ function Launcher:view()
 end
 
 function Launcher.create(panel, saved, version)
-  local list = setmetatable({ panel = panel, entries = {}, folders = {}, query = "" }, Launcher)
+  local list = setmetatable({ panel = panel, query = "" }, Launcher)
   lists[panel] = list
 
   -- the entry chosen last time is chosen again
@@ -276,7 +291,13 @@ end
 
 -- what a test reads of the panel (OpenECS DESIGN 4.1)
 function Launcher:testState()
-  return { failure = self.failure }
+  local entries = {}
+
+  for i, entry in ipairs(self.entries) do
+    entries[i] = { title = entry.title, detail = entry.detail }
+  end
+
+  return { failure = self.failure, entries = entries }
 end
 
 function Launcher:event(event)
