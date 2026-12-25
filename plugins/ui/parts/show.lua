@@ -651,9 +651,10 @@ function services.hostPopup(popup, look)
   end
 end
 
--- the surface that ui.panelType gives its panels now: "gpu" when the setting ui.gpu is on and gpu can draw, else "pixels"
+-- the surface that ui.panelType gives its panels now: "gpu" when the setting ui.gpu is on and gpu can draw, else "pixels". A headless run makes no
+-- panels, so it does not wait for the GPU
 function services.surfaceType()
-  return ecs.setting.get("ui.gpu") and onGpu.available() and "gpu" or "pixels"
+  return ecs.setting.get("ui.gpu") and not ecs.app.isHeadless() and onGpu.available() and "gpu" or "pixels"
 end
 
 -- ui's part of a panel's saved state: the sections it keeps closed and the components' states that persist, or nil when it has none
