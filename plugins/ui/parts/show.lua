@@ -337,6 +337,7 @@ end
 -- what a show paints: the background, the elements, and the inspector over them
 function inside.show(root, surface, state, width, height)
   draw.fill(surface, 0, 0, width, height, "panel")
+  vars.behind = "panel"
   paint(root, surface, state)
 
   if vars.inspecting then

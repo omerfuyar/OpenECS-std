@@ -68,7 +68,26 @@ local function selection(state)
   end
 end
 
--- the left edges and widths of a selector's choices, shared out over its width
+-- how wide a row of tabs fades at an edge that hides tabs, in layout units; a row narrower than four of them fades over a quarter of its width
+local TAB_FADE = 24
+
+-- how far tabs that are wider together than their element are moved to the left, so the chosen one shows whole beside the fades of those that
+-- are hidden around it, and how wide those fades are; one wider than the element shows its start
+local function tabsScroll(node, widths, total)
+  local room = node.layout.width
+  local fade, start = math.min(TAB_FADE, room / 4), 0
+
+  for i = 1, (node.selected or 1) - 1 do
+    start += widths[i] or 0
+  end
+
+  local chosen = node.selected or 1
+  local last = start + (widths[chosen] or 0) + (chosen < #widths and fade or 0)
+  return clamp(math.min(last - room, start - (chosen > 1 and fade or 0)), 0, math.max(0, total - room)), fade
+end
+
+-- the left edges and widths of a selector's choices, shared out over its width, or of tabs, each at its own width; and for tabs how far they
+-- are moved to the left, how far they go on past the element's right edge, and how wide the row fades at such an edge
 local function choiceRects(node)
   local widths = choiceWidths(node, fontOf(node), fontSizeOf(node))
   local total = 0
@@ -77,7 +96,13 @@ local function choiceRects(node)
     total += width
   end
 
-  local rects, x = {}, node.layout.x
+  local scroll, fade = 0, 0
+
+  if node.look == "tabs" then
+    scroll, fade = tabsScroll(node, widths, total)
+  end
+
+  local rects, x = {}, node.layout.x - scroll
 
   for i, width in ipairs(widths) do
     local shared = node.look == "tabs" and width or total > 0 and width * node.layout.width / total or 0
@@ -85,7 +110,7 @@ local function choiceRects(node)
     x += shared
   end
 
-  return rects
+  return rects, scroll, total - scroll - node.layout.width, fade
 end
 
 -- the slider's value at a position across it
@@ -145,9 +170,10 @@ function inside.tabs()
   local font, textSize = fontOf(node), fontSizeOf(node)
   local textY = box.y + (box.height - lineHeight(font, textSize)) / 2
   local hover = state.hover == node
+  local rects, before, after, fade = choiceRects(node)
   draw.fill(surface, box.x, box.y + box.height - 1, box.width, 1, "frame")
 
-  for i, rect in ipairs(choiceRects(node)) do
+  for i, rect in ipairs(rects) do
     local chosen = i == node.selected
     local over = hover and (state.pointerX or 0) >= rect.x and (state.pointerX or 0) < rect.x + rect.width
 
@@ -168,6 +194,15 @@ function inside.tabs()
       local shown = ellipsize(font, tostring(node.choices[i]), textSize, rect.width - 2 * size.paddingX)
       draw.text(surface, font, shown, rect.x + size.paddingX, textY, textSize, color)
     end
+  end
+
+  -- the row fades into what is behind it at an edge that hides tabs, so it shows that it goes on there
+  if before >= 1 then
+    inside.fade(surface, box.x, box.y, fade, box.height, vars.behind, false)
+  end
+
+  if after >= 1 then
+    inside.fade(surface, box.x + box.width - fade, box.y, fade, box.height, vars.behind, true)
   end
 end
 
@@ -396,8 +431,8 @@ do
   -- each icon by its name: side, the cells across and down, and cells, 1 for a covered cell and 0 for an empty one, row after row
   inside.icons = {}
 
-  -- the images made, by the icon's name, its side in pixels and its colour; they are dropped together when there are too many, or when an
-  -- icon is registered again, and made again as they are drawn
+  -- the images made, by the icon's name, its side in pixels and its colour, and those of a row's fades; they are dropped together when there
+  -- are too many, or when an icon is registered again, and made again as they are drawn
   local made, madeCount = {}, 0
   local MADE = 512
 
@@ -522,6 +557,59 @@ do
     return math.floor(x * unit + 0.5) / unit, math.floor(y * unit + 0.5) / unit
   end
 
+  -- a colour as "#RRGGBB" or "#RRGGBBAA": a theme colour's name is looked up, as draw looks it up, and a disabled element's is faded
+  local function hexOf(color)
+    local hex = draw.disabled.color(color)
+
+    if type(hex) == "string" and hex:sub(1, 1) ~= "#" then
+      hex = ecs.setting.get("ecs.color" .. hex:sub(1, 1):upper() .. hex:sub(2))
+    end
+
+    return type(hex) == "string" and hex:match("^#%x%x%x%x%x%x") and hex or "#FFFFFF"
+  end
+
+  -- the image kept under a key, which make gives when none is kept; nil if it could not be made
+  local function keptImage(key, make, ...)
+    if made[key] == nil then
+      if madeCount >= MADE then
+        clearTable(made)
+        madeCount = 0
+      end
+
+      made[key], madeCount = make(...) or false, madeCount + 1
+    end
+
+    return made[key] or nil
+  end
+
+  -- a line of pixels that fades into a colour, towards its right end or its left one
+  local function fadeImage(pixels, hex, right)
+    local red, green, blue = tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16), tonumber(hex:sub(6, 7), 16)
+    local bytes = ffi.new("uint8_t[?]", pixels * 4)
+
+    for i = 0, pixels - 1 do
+      local part = (i + 0.5) / pixels
+      bytes[i * 4], bytes[i * 4 + 1], bytes[i * 4 + 2] = blue, green, red
+      bytes[i * 4 + 3] = 255 * (right and part or 1 - part)
+    end
+
+    return drawn.newImage(pixels, 1, ffi.string(bytes, pixels * 4))
+  end
+
+  -- fades what is drawn in a rectangle into a colour, towards its right edge or its left one
+  function inside.fade(surface, x, y, width, height, color, right)
+    local pixels = math.floor(width * (surface.scale or 1) * (board.view and board.view.zoom or 1) + 0.5)
+
+    if pixels >= 1 then
+      local hex = hexOf(color):sub(1, 7)
+      local picture = keptImage((right and "fade>" or "fade<") .. pixels .. hex, fadeImage, pixels, hex, right)
+
+      if picture then
+        draw.image(surface, picture, x, y, width, height)
+      end
+    end
+  end
+
   -- an icon by its name, in a square of side s whose top left is at x, y; a name that is not registered draws nothing. An SVG icon fills
   -- the square's whole pixels, at any scale. A grid takes the most pixels that are a whole number of them a cell and fit, centred on whole
   -- pixels, so every cell is a sharp square; a square smaller than the grid takes a pixel for each cell that its middle falls on
@@ -539,33 +627,15 @@ do
     local shown = pixels / scale
     x, y = inside.onPixels(surface, x + (s - shown) / 2, y + (s - shown) / 2)
 
-    -- a theme colour's name is looked up, as draw looks it up, and a disabled element's is faded
-    local hex = draw.disabled.color(color)
+    local hex = hexOf(color)
+    local alpha = #hex >= 9 and tonumber(hex:sub(8, 9), 16) or 255
+    local picture
 
-    if type(hex) == "string" and hex:sub(1, 1) ~= "#" then
-      hex = ecs.setting.get("ecs.color" .. hex:sub(1, 1):upper() .. hex:sub(2))
-    end
-
-    if type(hex) ~= "string" or not hex:match("^#%x%x%x%x%x%x") then
-      hex = "#FFFFFF"
-    end
-
-    local key = name .. "@" .. pixels .. hex
-    local picture = made[key]
-
-    if not picture then
-      if madeCount >= MADE then
-        clearTable(made)
-        madeCount = 0
-      end
-
-      local alpha = #hex >= 9 and tonumber(hex:sub(8, 9), 16) or 255
-      if icon.svg then
-        picture = svgImage(icon, pixels, hex:sub(1, 7), alpha)
-      else
-        picture = iconImage(icon, pixels, tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16), tonumber(hex:sub(6, 7), 16), alpha)
-      end
-      made[key], madeCount = picture or false, madeCount + 1
+    if icon.svg then
+      picture = keptImage(name .. "@" .. pixels .. hex, svgImage, icon, pixels, hex:sub(1, 7), alpha)
+    else
+      picture = keptImage(name .. "@" .. pixels .. hex, iconImage, icon, pixels, tonumber(hex:sub(2, 3), 16), tonumber(hex:sub(4, 5), 16),
+        tonumber(hex:sub(6, 7), 16), alpha)
     end
 
     if picture then
@@ -761,9 +831,12 @@ function paint(node, surface, state)
     or node.background
 
   local corner = cornerOf(node, state)
+  -- the colour behind what the element holds, which a row of tabs fades into
+  local behind = vars.behind
 
   if background then
     draw.rounded(surface, box.x, box.y, box.width, box.height, corner, background)
+    vars.behind = background
   end
 
   if node.border then
@@ -915,6 +988,8 @@ function paint(node, surface, state)
       paint(child, surface, state)
     end
   end
+
+  vars.behind = behind
 
   -- where dragged data would land: a line along the top or the bottom of the item it lands before or after, or a box around what it goes into
   local mark = state.dropMark
