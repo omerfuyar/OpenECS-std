@@ -41,7 +41,8 @@ ecs.handle.registerType("history")
 local histories = {} ---@type table<string, history.Kept> every open history, by name
 local byPanel = {} ---@type table<integer, history.Kept> the history of each panel that uses one, by the panel's id
 local current ---@type history.Kept? the history of the panel that had the focus last and has one, or the default one it followed to
-local default ---@type history.Kept? the tool's default history, for a panel without one of its own
+local default ---@type history.Kept? the tool's default history, for a panel without one of its own, which a plugin named
+local own ---@type history.Kept? the default history of a tool whose plugins name none, once one of them asked for it (getDefault)
 local lists = {} ---@type table<ecs.Panel, table> every open History panel's state, by its panel
 local busy = false -- an undo or a redo runs, so a push is refused
 
@@ -98,6 +99,10 @@ function services.close(handle)
     default = nil
   end
 
+  if own == kept then
+    own = nil
+  end
+
   kept.records, kept.position = {}, 0
   changed(kept)
 end
@@ -117,19 +122,20 @@ end
 local function focused()
   local focus = ecs.layout.getFocus()
   local list = focus and lists[focus]
-  return (focus and byPanel[focus.id]) or (list and list:shown()) or default
+  return (focus and byPanel[focus.id]) or (list and list:shown()) or default or own
 end
 
 -- the History panels that follow the focus show the default history, when a panel without one of its own has the focus and is not a History
 -- panel
 local function followDefault()
   local focus = ecs.layout.getFocus()
+  local kept = default or own
 
-  if not default or not focus or byPanel[focus.id] or lists[focus] then
+  if not kept or not focus or byPanel[focus.id] or lists[focus] then
     return
   end
 
-  current = default
+  current = kept
 
   for _, list in pairs(lists) do
     list.chosen = nil
@@ -140,6 +146,16 @@ end
 function services.useDefault(handle)
   default = handle and historyOf(handle) or nil
   followDefault()
+end
+
+-- the default history, for a change that belongs to no other: when no plugin named one, history opens its own
+function services.getDefault()
+  if not default and not own then
+    own = historyOf(services.open("tool"))
+    followDefault()
+  end
+
+  return (default or own).handle
 end
 
 -- calls a record's undo or redo; a failure clears the history, as its records may no longer match the data
@@ -342,7 +358,7 @@ end
 -- the history that the panel shows: the one its dropdown chose, the focused panel's, or the default one
 function List:shown()
   local chosen = self.chosen and histories[self.chosen]
-  return chosen or current or default
+  return chosen or current or default or own
 end
 
 function List:view()
@@ -486,15 +502,14 @@ ecs.service.register({
   useDefault = {
     sig = "void(handle<history.history>? history)",
     doc = "Make undo and redo act on a history in a panel without one of its own, and when no panel has the focus\n"
-        .. "@param history The tool's default history, or nothing to take it away",
+        .. "@param history The tool's default history, or nothing to take it away, so history's own takes its place",
     fn = services.useDefault,
   },
   getDefault = {
     sig = "handle<history.history>()",
-    doc = "Give the tool's default history, which undo and redo act on in a panel without one of its own\n@return The history that useDefault made the default; nothing when there is none",
-    fn = function()
-      return default and default.handle or nil
-    end,
+    doc = "Give the tool's default history, which undo and redo act on in a panel without one of its own; ask at each change, as a plugin may name another meanwhile\n"
+        .. "@return The history that useDefault made the default, else history's own, which it opens when it is first asked for",
+    fn = services.getDefault,
   },
   push = {
     sig = "void(" .. HISTORY .. ", string label, string merge, value<string[]> tags, keep fn<void(value data)> undo, keep fn<void(value data)> redo, value data)",
