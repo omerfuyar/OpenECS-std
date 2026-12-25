@@ -39,7 +39,7 @@ local DEFAULT_SOURCE = "output" -- the source of an entry whose adder names none
 ecs.setting.declare({
   name = "editor",
   type = "string",
-  description = "Command template to open a file at a line in an editor ({file} and {line} placeholders)",
+  description = "Command template to open a file at a line in an editor ({file} and {line} placeholders); when empty, the system opens the file",
   default = "code --goto {file}:{line}",
 })
 ecs.setting.declare({
@@ -83,46 +83,9 @@ local function countUnseen(level, source)
   end
 end
 
-local isWindows = package.config:sub(1, 1) == "\\"
-
 local function isFile(path)
   local info = fs.info(path)
   return info ~= nil and info.type == "file"
-end
-
--- The path of a command's program: a path as it is, and a name in the folders of PATH. On Windows, a name may lack its ending,
--- such as code for code.cmd, so each ending of PATHEXT is tried too; Windows starts a .cmd or .bat found so through cmd itself.
-local function resolve(program)
-  local endings = { "" }
-  if isWindows then
-    -- Windows starts only a file with one of PATHEXT's endings, so a name without one, such as code, takes the first of them, code.cmd,
-    -- and never a file of no ending beside it, such as VS Code's script for other systems
-    local given = program:match("%.[^./\\]+$")
-    endings = {}
-    for ending in (os.getenv("PATHEXT") or ".COM;.EXE;.BAT;.CMD"):gmatch("[^;]+") do
-      if given and given:lower() == ending:lower() then
-        endings = { "" }
-        break
-      end
-      endings[#endings + 1] = ending
-    end
-  end
-  local function withEnding(path)
-    for _, ending in ipairs(endings) do
-      if isFile(path .. ending) then
-        return path .. ending
-      end
-    end
-  end
-  if program:find("[/\\]") then
-    return withEnding(program)
-  end
-  for dir in (os.getenv("PATH") or ""):gmatch(isWindows and "[^;]+" or "[^:]+") do
-    local path = withEnding(dir .. (isWindows and "\\" or "/") .. program)
-    if path then
-      return path
-    end
-  end
 end
 
 -- The words of a command, split at spaces; a word in double quotes keeps its spaces, such as a path in Program Files.
@@ -174,20 +137,21 @@ local function openFile(file, line, logged)
       return file
     end):gsub("{line}", tostring(line or 1)))
   end
-  local program = command[1] and resolve(command[1])
-  if program then
-    command[1] = program
-    if process.launch(command, "", {}) then
-      return
-    end
+  -- an empty command leaves every file to the system
+  local started, why = false, nil
+  if command[1] then
+    started, why = process.launch(command, "", {})
+  end
+  if started then
+    return
   end
   -- Without the code editor, the system opens the file with the program that it has for such files.
-  local started, err = process.openPath(file)
-  if not warned then
+  local opened, err = process.openPath(file)
+  if command[1] and not warned then
     warned = true
-    add(("The code editor did not start: %s. The setting console.editor names its command."):format(tostring(command[1])), "warn")
+    add(("The code editor did not start: %s. The setting console.editor names its command."):format(tostring(why)), "warn")
   end
-  if not started then
+  if not opened then
     add("The system did not open the file either: " .. tostring(err), "error")
   end
 end

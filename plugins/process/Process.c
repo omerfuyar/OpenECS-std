@@ -47,6 +47,251 @@ static const char *ProcessFail(const char *what)
     return error;
 }
 
+#pragma region Programs
+
+#if defined(SDL_PLATFORM_WINDOWS)
+/// @brief What separates the folders of the PATH.
+#define PROCESS_PATH_SEPARATOR ";"
+/// @brief The endings of the files that Windows starts as programs, in the order in which cmd tries them for a name without one.
+static const char *const PROCESS_ENDINGS[] = {".com", ".exe", ".bat", ".cmd"};
+#else
+#define PROCESS_PATH_SEPARATOR ":"
+static const char *const PROCESS_ENDINGS[] = {""};
+#endif
+
+/// @brief Tells whether a path ends with an ending, in any case.
+static bool ProcessEndsWith(const char *path, const char *ending)
+{
+    usz length = SDL_strlen(path);
+    usz size = SDL_strlen(ending);
+    return length >= size && SDL_strcasecmp(path + length - size, ending) == 0;
+}
+
+/// @brief Looks for a program in a folder, or by its path alone when the folder is empty. A name without an ending takes the first ending of a file there, as
+/// npm is npm.cmd on Windows, where the file npm beside it is a script for other systems.
+/// @return Its path, to free with SDL_free; nullptr if no such file is there.
+static char *ProcessFindIn(const char *folder, const char *name)
+{
+    bool whole = false;
+
+    for (usz i = 0; i < SDL_arraysize(PROCESS_ENDINGS); i++)
+    {
+        whole = whole || ProcessEndsWith(name, PROCESS_ENDINGS[i]);
+    }
+
+    for (usz i = 0; i < (whole ? 1 : SDL_arraysize(PROCESS_ENDINGS)); i++)
+    {
+        char *path = nullptr;
+        SDL_PathInfo info = {0};
+
+        if (SDL_asprintf(&path, "%s%s%s%s", folder, folder[0] != '\0' ? "/" : "", name, whole ? "" : PROCESS_ENDINGS[i]) < 0)
+        {
+            return nullptr;
+        }
+
+        if (SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_FILE)
+        {
+            return path;
+        }
+
+        SDL_free(path);
+    }
+
+    return nullptr;
+}
+
+/// @brief Looks for the program that a command names, as a terminal does: a path, which starts at the folder that the program runs in, or a name in the
+/// folders of the tool's PATH.
+/// @return Its path, to free with SDL_free; nullptr if no such file is there.
+static char *ProcessFind(const char *program, const char *folder)
+{
+    if (ECSPath_FindLastSeparator(program) != nullptr)
+    {
+        bool whole = ECSPath_IsAbsolute(program) || folder[0] == '\0';
+        char *fullFolder = nullptr;
+        char *file = whole || ECSPath_GetFull(&fullFolder, folder) == SHUResult_Ok ? ProcessFindIn(whole ? "" : fullFolder, program) : nullptr;
+        ECSPath_Free(fullFolder);
+        return file;
+    }
+
+    const char *path = SDL_getenv("PATH");
+    char *folders = SDL_strdup(path != nullptr ? path : "");
+    char *rest = nullptr;
+    char *found = nullptr;
+
+    for (char *next = folders == nullptr ? nullptr : SDL_strtok_r(folders, PROCESS_PATH_SEPARATOR, &rest); next != nullptr && found == nullptr;
+         next = SDL_strtok_r(nullptr, PROCESS_PATH_SEPARATOR, &rest))
+    {
+        found = ProcessFindIn(next, program);
+    }
+
+    SDL_free(folders);
+    return found;
+}
+
+/// @brief Fails the start of a program, and gives why: that no such program is there, which the system's words do not name, or else SDL's error.
+static const char *ProcessFailStart(const ECSValue *command, const char *folder)
+{
+    const char *program = ECSValue_GetString(ECSValue_GetListItem(command, 0), "");
+    const char *error = nullptr;
+
+    // looking for the program replaces SDL's error
+    char *why = SDL_strdup(SDL_GetError());
+    char *found = ProcessFind(program, folder);
+
+    if (found != nullptr)
+    {
+        ECS_Fail(PROCESS.plugin, &error, "the program cannot start: %s", why != nullptr ? why : "out of memory");
+    }
+    else
+    {
+        ECS_Fail(PROCESS.plugin, &error, ECSPath_FindLastSeparator(program) != nullptr ? "'%s' is not there" : "no program '%s' is on the PATH", program);
+    }
+
+    SDL_free(found);
+    SDL_free(why);
+    return error;
+}
+
+#if defined(SDL_PLATFORM_WINDOWS)
+/// @brief Adds a text to a line, a stb_ds array without a last 0.
+static void ProcessAddText(char **line, const char *text)
+{
+    usz length = SDL_strlen(text);
+    SDL_memcpy(arraddnptr(*line, length), text, length);
+}
+
+/// @brief Adds an argument to a line that cmd reads, so that a batch file, and a program that it hands the argument to, get it as it is. In quotes, no sign means
+/// anything to cmd but a quote, which is written twice, with the backslashes before it, and %, which starts a variable's name: what follows it here is a
+/// variable's part from nothing to nothing, so nothing is put in its place.
+/// @param quoted Whether it is in quotes also when it holds only letters, digits and signs that mean nothing to cmd.
+static void ProcessAddArgument(char **line, const char *argument, bool quoted)
+{
+    usz length = SDL_strlen(argument);
+    quoted = quoted || length == 0 || argument[length - 1] == '\\';
+
+    for (usz i = 0; i < length && !quoted; i++)
+    {
+        quoted = !SDL_isalnum((unsigned char)argument[i]) && SDL_strchr("#$*+-./:?@\\_", argument[i]) == nullptr;
+    }
+
+    if (quoted)
+    {
+        arrput(*line, '"');
+    }
+
+    usz backslashes = 0;
+
+    for (usz i = 0; i < length; i++)
+    {
+        for (; argument[i] == '"' && backslashes > 0; backslashes--)
+        {
+            arrput(*line, '\\');
+        }
+
+        if (argument[i] == '"')
+        {
+            arrput(*line, '"');
+        }
+        else if (argument[i] == '%')
+        {
+            ProcessAddText(line, "%%cd:~,");
+        }
+
+        backslashes = argument[i] == '\\' ? backslashes + 1 : 0;
+        arrput(*line, argument[i]);
+    }
+
+    for (; quoted && backslashes > 0; backslashes--)
+    {
+        arrput(*line, '\\');
+    }
+
+    if (quoted)
+    {
+        arrput(*line, '"');
+    }
+}
+
+/// @brief Makes the line that runs a batch file through cmd: SDL's own does not start one whose path has a space, and puts a ^ before each space of its arguments.
+/// @return The line, to free with arrfree; nullptr with SDL's error if an argument holds a line break, which ends a line of cmd.
+static char *ProcessBatchLine(const char *file, const char *const *arguments)
+{
+    WCHAR system[MAX_PATH] = {0};
+
+    for (usz i = 1; arguments[i] != nullptr; i++)
+    {
+        if (SDL_strpbrk(arguments[i], "\r\n") != nullptr)
+        {
+            SDL_SetError("a batch file takes no argument with a line break");
+            return nullptr;
+        }
+    }
+
+    // the system's own cmd, by its whole path, as Windows would take one of the tool's folder first
+    char *folder = GetSystemDirectoryW(system, MAX_PATH) > 0 ? SDL_iconv_string("UTF-8", "UTF-16LE", (const char *)system, (SDL_wcslen(system) + 1) * sizeof(WCHAR)) : nullptr;
+
+    if (folder == nullptr)
+    {
+        SDL_SetError("cmd is not found");
+        return nullptr;
+    }
+
+    // /e:ON turns on the parts of variables, /v:OFF leaves ! alone, /d runs nothing of the user's first, and /c takes the quotes around the rest away
+    char *line = nullptr;
+    ProcessAddText(&line, "\"");
+    ProcessAddText(&line, folder);
+    ProcessAddText(&line, "\\cmd.exe\" /e:ON /v:OFF /d /c \"");
+    SDL_free(folder);
+    ProcessAddArgument(&line, file, true);
+
+    for (usz i = 1; arguments[i] != nullptr; i++)
+    {
+        arrput(line, ' ');
+        ProcessAddArgument(&line, arguments[i], false);
+    }
+
+    arrput(line, '"');
+    arrput(line, '\0');
+    return line;
+}
+
+/// @brief Puts the program of a command into the properties that start it: the file that a terminal starts for its name, or as it is when none is found, as
+/// Windows looks in more places, such as the tool's own folder.
+/// @return false with SDL's error if the program does not take the arguments.
+static bool ProcessSetProgram(SDL_PropertiesID properties, const char **arguments, const char *folder)
+{
+    char *program = ProcessFind(arguments[0], folder);
+
+    // cmd takes a / of its own path, or of a file's, for the start of an option
+    for (char *letter = program; letter != nullptr && *letter != '\0'; letter++)
+    {
+        *letter = *letter == '/' ? '\\' : *letter;
+    }
+
+    bool batch = program != nullptr && (ProcessEndsWith(program, ".bat") || ProcessEndsWith(program, ".cmd"));
+    char *line = batch ? ProcessBatchLine(program, arguments) : nullptr;
+    bool set = !batch || line != nullptr;
+
+    if (line != nullptr)
+    {
+        SDL_SetStringProperty(properties, SDL_PROP_PROCESS_CREATE_CMDLINE_STRING, line);
+    }
+    else if (program != nullptr)
+    {
+        // the properties keep the path as long as SDL reads the arguments
+        SDL_SetStringProperty(properties, "openecs.process.program", program);
+        arguments[0] = SDL_GetStringProperty(properties, "openecs.process.program", arguments[0]);
+    }
+
+    arrfree(line);
+    SDL_free(program);
+    return set;
+}
+#endif
+
+#pragma endregion Programs
+
 /// @brief Makes the list of arguments that SDL takes from a list of texts, ending with nullptr. A list that is empty or holds something else is a misuse.
 /// @return The list, to free with SDL_free, whose texts are the value's; nullptr if it is not made, with why in retError when memory runs out.
 static const char **ProcessArguments(const ECSValue *command, const char **retError)
@@ -113,6 +358,11 @@ static SDL_Environment *ProcessEnvironment(const ECSValue *environment, bool *re
         const char *equals = SDL_strchr(text, '=');
         char *name = SDL_strndup(text, (size_t)(equals - text));
 
+#if defined(SDL_PLATFORM_WINDOWS)
+        // the case of a name means nothing on Windows, where SDL keeps the tool's in upper case, so Path replaces PATH
+        name = name != nullptr ? SDL_strupr(name) : nullptr;
+#endif
+
         if (name == nullptr || !SDL_SetEnvironmentVariable(made, name, equals + 1, true))
         {
             SDL_DestroyEnvironment(made);
@@ -131,11 +381,19 @@ static SDL_Environment *ProcessEnvironment(const ECSValue *environment, bool *re
     return made;
 }
 
-/// @brief The properties that create a program's process: its arguments, its folder unless it is empty, and its environment unless it is nullptr.
-/// Destroy them with SDL_DestroyProperties.
+/// @brief The properties that create a program's process: its program and arguments, its folder unless it is empty, and its environment unless it is nullptr.
+/// @return The properties, to destroy with SDL_DestroyProperties once the process is created; 0 with SDL's error if the program does not take the arguments.
 static SDL_PropertiesID ProcessProperties(const char **arguments, const char *folder, SDL_Environment *environment)
 {
     SDL_PropertiesID properties = SDL_CreateProperties();
+
+#if defined(SDL_PLATFORM_WINDOWS)
+    if (!ProcessSetProgram(properties, arguments, folder))
+    {
+        SDL_DestroyProperties(properties);
+        return 0;
+    }
+#endif
 
     if (environment != nullptr)
     {
@@ -144,9 +402,12 @@ static SDL_PropertiesID ProcessProperties(const char **arguments, const char *fo
 
     SDL_SetPointerProperty(properties, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void *)arguments);
 
-    if (folder[0] != '\0')
+    char *fullFolder = nullptr;
+
+    if (folder[0] != '\0' && ECSPath_GetFull(&fullFolder, folder) == SHUResult_Ok)
     {
-        SDL_SetStringProperty(properties, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, folder);
+        SDL_SetStringProperty(properties, SDL_PROP_PROCESS_CREATE_WORKING_DIRECTORY_STRING, fullFolder);
+        ECSPath_Free(fullFolder);
     }
 
     return properties;
@@ -157,6 +418,12 @@ static SDL_PropertiesID ProcessProperties(const char **arguments, const char *fo
 static SDL_Process *ProcessCreate(const char **arguments, const char *folder, SDL_Environment *environment, bool input, bool errorsToOutput)
 {
     SDL_PropertiesID properties = ProcessProperties(arguments, folder, environment);
+
+    if (properties == 0)
+    {
+        return nullptr;
+    }
+
     SDL_SetNumberProperty(properties, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, input ? SDL_PROCESS_STDIO_APP : SDL_PROCESS_STDIO_NULL);
     SDL_SetNumberProperty(properties, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
 
@@ -341,7 +608,7 @@ static ProcessHandle *ProcessStart(const ECSValue *command, const char *folder, 
 
     if (handle == nullptr || handle->process == nullptr)
     {
-        *retError = ProcessFail(handle == nullptr ? "out of memory" : "the program cannot start");
+        *retError = handle == nullptr ? ProcessFail("out of memory") : ProcessFailStart(command, folder);
         SDL_free(handle);
         return nullptr;
     }
@@ -365,15 +632,21 @@ static bool ProcessLaunch(const ECSValue *command, const char *folder, const ECS
     }
 
     SDL_PropertiesID properties = ProcessProperties(arguments, folder, variables);
-    SDL_SetBooleanProperty(properties, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
-    SDL_Process *process = SDL_CreateProcessWithProperties(properties);
-    SDL_DestroyProperties(properties);
+    SDL_Process *process = nullptr;
+
+    if (properties != 0)
+    {
+        SDL_SetBooleanProperty(properties, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
+        process = SDL_CreateProcessWithProperties(properties);
+        SDL_DestroyProperties(properties);
+    }
+
     SDL_free((void *)arguments);
     SDL_DestroyEnvironment(variables);
 
     if (process == nullptr)
     {
-        *retError = ProcessFail("the program cannot start");
+        *retError = ProcessFailStart(command, folder);
         return false;
     }
 
@@ -470,7 +743,7 @@ static SHUSlice ProcessRun(const ECSValue *command, const char *folder, const EC
 
     if (process == nullptr)
     {
-        *retError = ProcessFail("the program cannot start");
+        *retError = ProcessFailStart(command, folder);
         return cs(nullptr, 0);
     }
 
@@ -829,14 +1102,14 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"start", (ECSFunction)ProcessStart, "handle<process.process>(value<string[]> command, string folder, value<string[]> environment, out string error)",
          "Start a program; it runs beside the tool, and its output and errors wait until they are read\n"
          "@param command The program, found on PATH unless it is a path, then its arguments, such as { \"git\", \"status\" }\n"
-         "@param folder The folder it runs in; empty for the tool's\n"
+         "@param folder The folder it runs in, where a relative path starts at the executable's folder; empty for the tool's\n"
          "@param environment Variables set for it, each NAME=VALUE, beside the tool's own; empty for the tool's alone\n"
          "@param error Why it cannot start; nothing if it starts\n"
          "@return The program; nothing if it cannot start. A program whose handle is gone is killed"},
         {"launch", (ECSFunction)ProcessLaunch, "bool(value<string[]> command, string folder, value<string[]> environment, out string error)",
          "Start a program that runs on its own, such as a code editor; the tool does not read it, wait for it or stop it\n"
          "@param command The program, found on PATH unless it is a path, then its arguments\n"
-         "@param folder The folder it runs in; empty for the tool's\n"
+         "@param folder The folder it runs in, where a relative path starts at the executable's folder; empty for the tool's\n"
          "@param environment Variables set for it, each NAME=VALUE, beside the tool's own; empty for the tool's alone\n"
          "@param error Why it cannot start; nothing if it starts\n"
          "@return True if it started"},
@@ -869,7 +1142,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"run", (ECSFunction)ProcessRun, "buffer(value<string[]> command, string folder, value<string[]> environment, buffer input, out int code, out string error)",
          "Run a program to its end and give its output and errors together; the tool waits for it, so it suits short programs\n"
          "@param command The program, found on PATH unless it is a path, then its arguments\n"
-         "@param folder The folder it runs in; empty for the tool's\n"
+         "@param folder The folder it runs in, where a relative path starts at the executable's folder; empty for the tool's\n"
          "@param environment Variables set for it, each NAME=VALUE, beside the tool's own; empty for the tool's alone\n"
          "@param input What the program reads as its input, which is closed after it; empty for none\n"
          "@param code Its exit code; -1 if it cannot start\n"
