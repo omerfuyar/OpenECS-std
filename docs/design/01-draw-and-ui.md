@@ -32,7 +32,7 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
   | `clip`                                     | Draw only inside a rectangle while a function runs.                                                                                        |
 
 - `"mono"` is the setting `draw.monoFont`: a monospace TrueType file, whose relative path starts at the executable's folder. Its default is JetBrains Mono, the core's own font (OpenECS DESIGN 17.1), so `"ui"` and `"mono"` are the same font until the user chooses another for either; a terminal or a code view keeps its columns when the user gives the interface a proportional font.
-- A font is opened at each size asked for, and kept; a change of `ecs.font`, which draw hears through the core's event `ecs.settingChanged`, or of `draw.monoFont` opens the fonts again. When a setting names a file that cannot be opened as a font, its default takes the place, as the core does for its own font (OpenECS DESIGN 12.1), and a warning says so. `draw.font` with the path of such a file gives nothing and why, and ui's texts that name one take the interface's font.
+- A font is opened at each size asked for, and kept; a change of `ecs.font`, which draw hears through the core's event `ecs.settingChanged`, or of `draw.monoFont` opens the fonts again. Both settings check their files, so a file that is gone or is no font is refused, and the setting stays as it was (OpenECS DESIGN 12.1). A font that goes away after that check is replaced by the setting's default, with a warning. `draw.font` with the path of such a file gives nothing and why, and ui's texts that name one take the interface's font.
 - Their signatures are in the plugin's code and its definition files (OpenECS DESIGN 10.10).
 
 ## 3. mixer

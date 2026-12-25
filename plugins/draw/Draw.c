@@ -79,7 +79,7 @@ static struct
     char *textKey;        // stb_ds array: the key of the line being drawn, kept between draws
     char *expanded;       // stb_ds array: the last text that DrawExpandTabs copied
     bool ttfStarted;
-    bool monoReported;              // the log says that draw.monoFont names no font
+    char *fontProblem;              // why draw.monoFont last did not take a file, or nullptr
     ECSSubscription settingChanged; // hears ecs.font change, the core's setting that the "ui" font follows
 } DRAW = {0};
 
@@ -837,7 +837,29 @@ static char *DrawFindFontFile(const char *file)
     return path;
 }
 
-/// @brief Finds the file of a font name: "ui" is the core's font, "mono" the setting draw.monoFont, and anything else a path. When a setting names no font, its default takes the place.
+/// @brief The Check function of draw.monoFont: a file that is gone or is no font leaves the setting as it was.
+static bool DrawCheckFont(const ECSValue *value, void *data, const char **retWhy)
+{
+    (void)data;
+    const char *file = ECSValue_GetString(value, "");
+    char *path = DrawFindFontFile(file);
+    bool taken = path != nullptr;
+
+    if (!taken)
+    {
+        bool there = !ECSPath_GetFull(&path, file) && SDL_GetPathInfo(path, nullptr);
+        SDL_free(DRAW.fontProblem);
+        DRAW.fontProblem = nullptr;
+        (void)SDL_asprintf(&DRAW.fontProblem, there ? "'%s' is no font" : "'%s' is not there", file);
+        *retWhy = DRAW.fontProblem;
+    }
+
+    SDL_free(path);
+    return taken;
+}
+
+/// @brief Finds the file of a font name: "ui" is the core's font, "mono" the setting draw.monoFont, and anything else a path. When a setting's font went away since it was checked, its default
+/// takes the place.
 /// @return The path, to free with SDL_free, or nullptr if no font can be opened there; SDL_GetError says why.
 static char *DrawFontPath(const char *name)
 {
@@ -852,13 +874,7 @@ static char *DrawFontPath(const char *name)
         return path;
     }
 
-    // the core itself says that ecs.font names no font; draw.monoFont is said once, and not for each style of it
-    if (mono && !DRAW.monoReported)
-    {
-        DRAW.monoReported = true;
-        ECS_LogWarn(DRAW.plugin, "Cannot open the font '%s' of the setting 'draw.monoFont': %s; the default font is used.", file, SDL_GetError());
-    }
-
+    ECS_LogWarn(DRAW.plugin, "Cannot open the font '%s' of the setting '%s': %s; the default font is used.", file, setting, SDL_GetError());
     ECSValue *explanation = nullptr;
 
     if (!ECSValue_Create(&explanation) && !ECSSetting_Explain(setting, explanation))
@@ -1035,7 +1051,6 @@ static TTF_Font *DrawFindOrOpenSize(DrawFont *font, f32 pixels)
 static void DrawFontsChanged(void *data)
 {
     (void)data;
-    DRAW.monoReported = false;
 
     for (usz i = 0; i < arrlenu(DRAW.fonts); i++)
     {
@@ -1420,6 +1435,7 @@ static void DrawFree(void *data)
     arrfree(DRAW.clips);
     arrfree(DRAW.textKey);
     arrfree(DRAW.expanded);
+    SDL_free(DRAW.fontProblem);
     SDL_zero(DRAW);
 }
 
@@ -1442,6 +1458,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         .type = ECSSettingType_Path,
         .description = "Monospace TrueType font (draw.font(\"mono\")); relative paths start at the executable's folder",
         .defaultString = "resources/JetBrainsMono-Regular.ttf",
+        .Check = DrawCheckFont,
         .Changed = DrawFontsChanged,
     };
 
