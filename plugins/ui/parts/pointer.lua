@@ -12,6 +12,13 @@ local scrollableAcross, scrollSpan, scrollTo = shared.scrollableAcross, shared.s
 local findById, call, leaveField, startEditing = shared.findById, shared.call, shared.leaveField, shared.startEditing
 local activate, positionAt, slide, chooses = shared.activate, shared.positionAt, shared.slide, shared.chooses
 
+-- gives back the pointer that a number's drag held, which shows again where it was
+local function letPointerGo(panel, drag)
+  if drag and drag.held then
+    panel:unlockPointer()
+  end
+end
+
 -- Escape while a number or a slider is dragged ends the drag and puts the value back: onSubmit gets the value the press started from, so a
 -- panel that showed the drag's values shows the old one again; the release then gives nothing. Whether a drag was cancelled
 function inside.cancelDrag(panel, state)
@@ -41,6 +48,7 @@ function inside.cancelDrag(panel, state)
   end
 
   state.pressed, state.numberDrag, state.sliding, state.slid = nil, nil, nil, nil
+  letPointerGo(panel, drag)
 
   if dragged and drag.moved then
     dragged.onSubmit(formatNumber(drag.value))
@@ -317,8 +325,39 @@ function inside.cursor(panel, state, ...)
   return ...
 end
 
--- a move of the pointer: a drag of a scroll bar, of a field's selection or of a slider goes on; otherwise the element under it is hovered
-local function handlePointerMove(panel, state, x, y, shift)
+-- a sideways move while a number is dragged. The number changes by a step each unit, or a tenth of one with Shift. The pointer is held where it
+-- is meanwhile, so no edge of the screen ends the drag, and the field shows the number; where it cannot be held, as in a popup, it moves along
+local function dragNumber(panel, state, drag, node, across, shift)
+  drag.travel += across
+  drag.steps += across * (shift and 0.1 or 1)
+
+  -- a drag of a few units, so a click that shakes is still a click
+  if not drag.moved and math.abs(drag.travel) <= NUMBER_DRAG_START then
+    return
+  end
+
+  if not drag.moved then
+    drag.moved = true
+    drag.held = not state.popup and panel:lockPointer() or nil
+    state.holding = drag.held
+  end
+
+  -- a move past a limit counts for nothing, so the way back changes the number at once
+  local step = (node.step and node.step > 0) and node.step or 1
+  local number = clamp(drag.value + drag.steps * step, node.min or -math.huge, node.max or math.huge)
+  drag.steps = (number - drag.value) / step
+  number = snapNumber(node, number)
+
+  if number ~= drag.shown then
+    drag.shown = number
+    node.onChange(formatNumber(number), true)
+    panel:redraw()
+  end
+end
+
+-- a move of the pointer: a drag of a scroll bar, of a field's selection or of a slider goes on; otherwise the element under it is hovered.
+-- moveX is how far it moved to the right, also while it is held
+local function handlePointerMove(panel, state, x, y, moveX, shift)
   local root = state.root
   state.pointerX, state.pointerY = x, y
 
@@ -368,19 +407,9 @@ local function handlePointerMove(panel, state, x, y, shift)
 
   if drag then
     local node = findById(root, drag.id)
-    local moved = node and board.into(node, x, y) - drag.x or 0
 
-    -- a drag of a few units, so a click that shakes is still a click; then each unit is a step, or a tenth of one with Shift
-    if node and (drag.moved or math.abs(moved) > NUMBER_DRAG_START) then
-      drag.moved = true
-      local step = (node.step and node.step > 0) and node.step or 1
-      local number = snapNumber(node, drag.value + moved * step * (shift and 0.1 or 1))
-
-      if number ~= drag.shown then
-        drag.shown = number
-        node.onChange(formatNumber(number), true)
-        panel:redraw()
-      end
+    if node then
+      dragNumber(panel, state, drag, node, board.into(node, x, y) - board.into(node, x - moveX, y), shift)
     end
 
     return true
@@ -574,7 +603,7 @@ local function handlePointerDown(panel, state, event, x, y)
   if node and node.isNumber and state.editing ~= node.id then
     -- a press on a number that is not typed in waits: a drag sideways changes the number, and a release without one types in it
     leaveField(panel, state)
-    state.numberDrag = { id = node.id, x = (board.into(node, x, y)), value = node.value, moved = false }
+    state.numberDrag = { id = node.id, x = (board.into(node, x, y)), value = node.value, travel = 0, steps = 0, moved = false }
   elseif node and node.type == "field" then
     -- the press puts the cursor where it is, with Shift it selects up to there, and a drag selects
     local edited = state.editing == node.id
@@ -647,6 +676,7 @@ local function handlePointerUp(panel, state, x, y)
   end
 
   -- a drag gives its last number to onSubmit; a press that did not drag types in the number, with the cursor where it was pressed
+  letPointerGo(panel, drag)
   local dragged = drag and findById(state.root, drag.id)
 
   -- a slider gives the value that its press ended on to onSubmit
