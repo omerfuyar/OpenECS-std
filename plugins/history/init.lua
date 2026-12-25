@@ -418,8 +418,13 @@ function List:view()
           self.chosen = names[index]
         end,
       }),
-      ui.button("Clear", { id = "clear", disabled = count == 0, tooltip = "Remove all records of this history", onClick = function()
-        services.clear(kept.handle)
+      ui.button("Clear", { id = "clear", disabled = count == 0, tooltip = "Forget every change of this history", onClick = function()
+        local what = count == 1 and ("the change in %s?\nIt cannot be undone or redone after this."):format(kept.name)
+          or ("the %d changes in %s?\nNone of them can be undone or redone after this."):format(count, kept.name)
+
+        if ecs.dialog.showMessage("Clear the history", "Forget " .. what, { "Clear", "Cancel" }) == 1 then
+          services.clear(kept.handle)
+        end
       end }),
     }),
     ui.column({ style = STYLES.view, grow = 1 }, {
