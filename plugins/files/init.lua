@@ -1104,7 +1104,7 @@ function Files:tile(id)
     end or nil,
   }, {
     picture,
-    ui.text(id:match("[^/]*$"), { size = 12, maxLines = 2 }),
+    ui.text(id:match("[^/]*$"), { textScale = STYLES.note.textScale, maxLines = 2 }),
   })
 end
 

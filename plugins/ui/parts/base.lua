@@ -78,7 +78,7 @@ readSizes()
 local PROPS = {}
 
 for kind, names in pairs({
-  look = "width height grow stretch padding gap align background hoverBackground border color size font",
+  look = "width height grow stretch padding gap align background hoverBackground border color size textScale font",
   lua = "open up colors lines x y wires onChange onSubmit onSelect onToggle onMark onLink onMove",
   all = "id style tooltip tooltips keys selectable title selected sort ascending vertical wrap label look min max step digits smooth columns rows valid "
     .. "alpha secret disabled placeholder dialog pattern location results folders count first wrapMark maxLines gutter slot icon fold fill fills unit note cursor "
@@ -93,9 +93,9 @@ end
 local styles = {
   view = { padding = 8, gap = 8, background = "panel" },
   item = { padding = 8, gap = 12 },
-  title = { size = 18 },
+  title = { textScale = 1.4 },
   heading = { color = "accent" },
-  note = { size = 12, color = "textDim" },
+  note = { textScale = 0.9, color = "textDim" },
   bar = { padding = 4, gap = 4, background = "tabRow", stretch = true },
   section = { padding = 8, gap = 6, background = "card", stretch = true },
 }
@@ -117,7 +117,7 @@ local function panelState(panel)
   local state = panels[panel]
 
   if not state then
-    state = { scroll = {}, scale = 1, taken = {}, lists = {}, revealed = {}, folds = {} }
+    state = { scroll = {}, scale = 1, taken = {}, lists = {}, revealed = {}, folds = {}, sections = {}, generation = 0 }
     panels[panel] = state
   end
 
@@ -143,6 +143,18 @@ local function fontSize()
   return vars.textSizeSetting
 end
 
+-- how large a text is that is textScale times as large as the interface's, in layout units: a whole number, as letters are sharpest there, but
+-- for a textScale of 1 the interface's size, as the user gave it
+local function scaledSize(textScale)
+  return textScale == 1 and fontSize() or math.max(math.floor(fontSize() * textScale + 0.5), 1)
+end
+
+-- the size of an element's text: its own, or by its textScale, so a note and a title keep their size beside the text when the user changes
+-- ecs.fontSize (DESIGN 5)
+local function fontSizeOf(node)
+  return node.size or scaledSize(node.textScale or 1)
+end
+
 local function fontOf(node)
   local name = node.font or "ui"
   local font = vars.fonts[name]
@@ -157,7 +169,7 @@ local function fontOf(node)
 end
 
 -- the scale of the surface that the panel being shown or handled draws into: text is measured at the size it is drawn at
-vars.textScale = 1
+vars.surfaceScale = 1
 
 -- what ui keeps of the texts measured at a font and a size, at the scale: each one's width and line height, by the text
 local function keptAt(font, textSize)
@@ -168,7 +180,7 @@ local function keptAt(font, textSize)
     vars.measured[font] = bySize
   end
 
-  local key = textSize * 1024 + vars.textScale
+  local key = textSize * 1024 + vars.surfaceScale
   local byText = bySize[key]
 
   if byText == nil then
@@ -191,7 +203,7 @@ local function measureKept(font, text, textSize)
       return measureKept(font, text, textSize)
     end
 
-    kept = { draw.measure(font, text, textSize, vars.textScale) }
+    kept = { draw.measure(font, text, textSize, vars.surfaceScale) }
     byText[text] = kept
     vars.measuredCount += 1
   end
@@ -242,5 +254,6 @@ shared.ecs, shared.ffi, shared.newTable, shared.clearTable, shared.drawn, shared
 shared.image, shared.triangle, shared.size, shared.NUMBER_DRAG_START = image, triangle, size, NUMBER_DRAG_START
 shared.GRAPH_HEIGHT, shared.readSizes, shared.PROPS, shared.styles = GRAPH_HEIGHT, readSizes, PROPS, styles
 shared.TOOLTIP_DELAY, shared.INTERACTIVE, shared.TAKES_TYPING, shared.panels = TOOLTIP_DELAY, INTERACTIVE, TAKES_TYPING, panels
-shared.panelState, shared.isOpen, shared.MEASURED_MOST, shared.fontSize, shared.fontOf = panelState, isOpen, MEASURED_MOST, fontSize, fontOf
+shared.panelState, shared.isOpen, shared.MEASURED_MOST = panelState, isOpen, MEASURED_MOST
+shared.fontSize, shared.scaledSize, shared.fontSizeOf, shared.fontOf = fontSize, scaledSize, fontSizeOf, fontOf
 shared.measureKept, shared.measureText, shared.widestOf, shared.matchesQuery = measureKept, measureText, widestOf, matchesQuery

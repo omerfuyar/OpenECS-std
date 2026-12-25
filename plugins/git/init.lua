@@ -1676,7 +1676,7 @@ end
 function Git:remotesSection()
   local rows = {}
   for _, name in ipairs(repo.remotes or {}) do
-    rows[#rows + 1] = ui.property(name, { id = "remote:" .. name, tooltip = "The remote's URL. Press Return to save it." }, {
+    rows[#rows + 1] = ui.property(name, { id = "remote:" .. name, tooltip = "The remote's URL. Press Enter to save it." }, {
       settingField("remoteUrl:" .. name, configOf("remote." .. name .. ".url"), "URL", function(text)
         setRemoteUrl(name, text)
       end),

@@ -3,7 +3,7 @@
 local shared = require("parts.shared")
 
 local clearTable, draw, size, GRAPH_HEIGHT = shared.clearTable, shared.draw, shared.size, shared.GRAPH_HEIGHT
-local TAKES_TYPING, fontSize, fontOf, measureText = shared.TAKES_TYPING, shared.fontSize, shared.fontOf, shared.measureText
+local TAKES_TYPING, fontSizeOf, fontOf, measureText = shared.TAKES_TYPING, shared.fontSizeOf, shared.fontOf, shared.measureText
 local board, inside, lineHeight, clamp, ellipsize = shared.board, shared.inside, shared.lineHeight, shared.clamp, shared.ellipsize
 local wrapKept, layoutSpans, loadImageCached, spare = shared.wrapKept, shared.layoutSpans, shared.loadImageCached, shared.spare
 local widestOf = shared.widestOf
@@ -90,7 +90,7 @@ end
 
 -- an item's height as it was last shown, or else the average of those shown, or else a line of text with room around it
 local function itemHeight(kept, index)
-  return kept.heights[index] or (kept.known > 0 and kept.total / kept.known) or (lineHeight(fontOf({}), fontSize()) + 2 * size.paddingY)
+  return kept.heights[index] or (kept.known > 0 and kept.total / kept.known) or (lineHeight(fontOf({}), fontSizeOf({})) + 2 * size.paddingY)
 end
 
 local function keepItemHeight(kept, index, height)
@@ -189,10 +189,10 @@ local function leastOf(node, broken)
 
     return math.min(own, least + 2 * paddingOf(node))
   elseif node.type == "color" then
-    return math.min(own, lineHeight(fontOf(node), node.size or fontSize()))
+    return math.min(own, lineHeight(fontOf(node), fontSizeOf(node)))
   elseif node.type == "dropdown" then
     -- its arrow and the padding beside it are not the text's
-    return math.min(own, inside.digitsWidth(node) + size.paddingX + lineHeight(fontOf(node), node.size or fontSize()) / 2)
+    return math.min(own, inside.digitsWidth(node) + size.paddingX + lineHeight(fontOf(node), fontSizeOf(node)) / 2)
   elseif node.type == "selector" or node.type == "button" or node.type == "toggle" then
     return own
   end
@@ -557,7 +557,7 @@ function measure(node, state, room)
     node.layout = layout
   end
 
-  local textSize = node.size or fontSize()
+  local textSize = fontSizeOf(node)
   local font = fontOf(node)
   local line = lineHeight(font, textSize)
   local boxed = line + 2 * size.paddingY

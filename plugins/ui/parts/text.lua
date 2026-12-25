@@ -243,7 +243,7 @@ local function keptLines(breakInto, font, text, textSize, width)
     byFont[font] = bySize
   end
 
-  local key = (textSize * 1024 + vars.textScale) .. ":" .. width
+  local key = (textSize * 1024 + vars.surfaceScale) .. ":" .. width
   local byText = bySize[key]
 
   if byText == nil then
@@ -438,7 +438,7 @@ do
       spannedFor, spanned, spannedCount = vars.fonts, {}, 0
     end
 
-    keyParts[1], keyParts[2], keyParts[3], keyParts[4] = textSize * 1024 + vars.textScale, width or "", node.font or "", node.wrapMark or ""
+    keyParts[1], keyParts[2], keyParts[3], keyParts[4] = textSize * 1024 + vars.surfaceScale, width or "", node.font or "", node.wrapMark or ""
     keyParts[5] = node.gutter or ""
     local parts = 5
 

@@ -29,7 +29,7 @@ local SORT_RANKS = { newest = 1, oldest = 2, level = 3, source = 4 }
 -- and debug's the text colour
 local BADGE_COLORS = { info = "info", warn = "warning", error = "error" }
 -- how much larger than the text an entry's count is, so an entry added many times stands out
-local COUNT_SIZE = 1.25
+local COUNT_SCALE = 1.25
 
 local entries = {} ---@type console.Entry[]
 local added = 0 -- grows with each add, so a panel knows when its filtered entries are old
@@ -316,7 +316,7 @@ local function entryBox(entry, chosen)
       ui.space(),
       -- the count of an entry added again in a row, bold, larger, in its level's colour or the accent, so it stands out
       entry.count > 1 and ui.text({ { text = "×" .. entry.count, bold = true, color = color or "accent" } },
-        { id = "count" .. entry.serial, size = (ecs.setting.get("ecs.fontSize") or 14) * COUNT_SIZE, tooltip = "Repeated this many times" }) or false,
+        { id = "count" .. entry.serial, textScale = COUNT_SCALE, tooltip = "Repeated this many times" }) or false,
     }),
     ui.text(entry.text, { font = "mono", color = color, wrap = true }),
   })
