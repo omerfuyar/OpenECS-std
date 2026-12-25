@@ -7,6 +7,9 @@
 
 #include "SDL3/SDL.h"
 
+#define STB_DS_IMPLEMENTATION
+#include "stbSDL3.h"
+
 #define STBI_MALLOC SDL_malloc
 #define STBI_REALLOC SDL_realloc
 #define STBI_FREE SDL_free
@@ -69,6 +72,7 @@ static struct
     ImageNewFunction NewImage;
     ImageSizeFunction ImageSize;
     ImagePixelsFunction ImagePixels;
+    u8 *encoded; // stb_ds array: the bytes that the last encode gave
 } IMAGE = {0};
 
 static bool ImageEndsWith(const char *text, const char *suffix)
@@ -574,48 +578,44 @@ typedef enum ImageFormat
     ImageFormat_Jpg,
     ImageFormat_Bmp,
     ImageFormat_Tga,
+    ImageFormat_Count, // no format
 } ImageFormat;
 
-/// @brief Writes pixels of red, green, blue and alpha bytes to a file in a format.
-/// @return Whether the file was written.
-static bool ImageWrite(const char *fullPath, ImageFormat format, i32 width, i32 height, const u8 *rgba)
+/// @brief Finds the format that an extension names, in any case and without its dot.
+static ImageFormat ImageFindFormat(const char *extension)
 {
-    switch (format)
-    {
-    case ImageFormat_Png:
-        return stbi_write_png(fullPath, width, height, 4, rgba, width * 4) != 0;
-    case ImageFormat_Jpg:
-        return stbi_write_jpg(fullPath, width, height, 4, rgba, IMAGE_JPG_QUALITY) != 0;
-    case ImageFormat_Bmp:
-        return stbi_write_bmp(fullPath, width, height, 4, rgba) != 0;
-    case ImageFormat_Tga:
-        return stbi_write_tga(fullPath, width, height, 4, rgba) != 0;
-    }
-
-    return false;
-}
-
-static bool ImageSave(void *image, const char *path, const char **retError)
-{
-    *retError = nullptr;
-
     const struct
     {
         const char *extension;
         ImageFormat format;
-    } formats[] = {{".png", ImageFormat_Png}, {".jpg", ImageFormat_Jpg}, {".jpeg", ImageFormat_Jpg}, {".bmp", ImageFormat_Bmp}, {".tga", ImageFormat_Tga}};
-    usz chosen = 0;
+    } formats[] = {{"png", ImageFormat_Png}, {"jpg", ImageFormat_Jpg}, {"jpeg", ImageFormat_Jpg}, {"bmp", ImageFormat_Bmp}, {"tga", ImageFormat_Tga}};
 
-    while (chosen < SDL_arraysize(formats) && !ImageEndsWith(path, formats[chosen].extension))
+    for (usz i = 0; i < SDL_arraysize(formats); i++)
     {
-        chosen++;
+        if (SDL_strcasecmp(extension, formats[i].extension) == 0)
+        {
+            return formats[i].format;
+        }
     }
 
-    if (!ECS_Check(IMAGE.plugin, chosen < SDL_arraysize(formats), "An image is written to a .png, .jpg, .jpeg, .bmp or .tga file, not '%s'.", path))
-    {
-        return false;
-    }
+    return ImageFormat_Count;
+}
 
+/// @brief Adds a part of a file that stb_image_write writes to an stb_ds array; a stbi_write_func.
+static void ImageAddBytes(void *context, void *data, int size)
+{
+    u8 **bytes = context;
+
+    if (size > 0)
+    {
+        SDL_memcpy(arraddnptr(*bytes, (usz)size), data, (usz)size);
+    }
+}
+
+/// @brief Writes an image as a file's bytes.
+/// @return The bytes, an stb_ds array, which the caller frees with arrfree, or nullptr without memory.
+static u8 *ImageWrite(void *image, ImageFormat format)
+{
     i32 width = 0;
     i32 height = 0;
     IMAGE.ImageSize(image, &width, &height);
@@ -623,19 +623,89 @@ static bool ImageSave(void *image, const char *path, const char **retError)
 
     // stb_image_write takes the bytes red, green, blue and alpha, in that order
     u8 *rgba = SDL_malloc(argb.size);
-    char *fullPath = nullptr;
-    bool written = rgba != nullptr && ECSPath_GetFull(&fullPath, path) == SHUResult_Ok &&
-                   SDL_ConvertPixels(width, height, SDL_PIXELFORMAT_ARGB8888, argb.data, width * 4, SDL_PIXELFORMAT_RGBA32, rgba, width * 4) &&
-                   ImageWrite(fullPath, formats[chosen].format, width, height, rgba);
+    u8 *bytes = nullptr;
+    bool written = rgba != nullptr && SDL_ConvertPixels(width, height, SDL_PIXELFORMAT_ARGB8888, argb.data, width * 4, SDL_PIXELFORMAT_RGBA32, rgba, width * 4);
+
+    switch (written ? format : ImageFormat_Count)
+    {
+    case ImageFormat_Png:
+        written = stbi_write_png_to_func(ImageAddBytes, &bytes, width, height, 4, rgba, width * 4) != 0;
+        break;
+    case ImageFormat_Jpg:
+        written = stbi_write_jpg_to_func(ImageAddBytes, &bytes, width, height, 4, rgba, IMAGE_JPG_QUALITY) != 0;
+        break;
+    case ImageFormat_Bmp:
+        written = stbi_write_bmp_to_func(ImageAddBytes, &bytes, width, height, 4, rgba) != 0;
+        break;
+    case ImageFormat_Tga:
+        written = stbi_write_tga_to_func(ImageAddBytes, &bytes, width, height, 4, rgba) != 0;
+        break;
+    default:
+        break;
+    }
+
+    SDL_free(rgba);
 
     if (!written)
     {
-        ECS_Fail(IMAGE.plugin, retError, "Cannot write the image '%s'", fullPath != nullptr ? fullPath : path);
+        arrfree(bytes);
+    }
+
+    return bytes;
+}
+
+static SHUSlice ImageEncode(void *image, const char *format, const char **retError)
+{
+    *retError = nullptr;
+    arrfree(IMAGE.encoded);
+    ImageFormat chosen = ImageFindFormat(format);
+
+    if (!ECS_Check(IMAGE.plugin, chosen != ImageFormat_Count, "An image is written as png, jpg, jpeg, bmp or tga, not '%s'.", format))
+    {
+        return (SHUSlice){0};
+    }
+
+    IMAGE.encoded = ImageWrite(image, chosen);
+
+    if (IMAGE.encoded == nullptr)
+    {
+        ECS_Fail(IMAGE.plugin, retError, "out of memory");
+    }
+
+    return (SHUSlice){.data = IMAGE.encoded, .size = arrlenu(IMAGE.encoded)};
+}
+
+static bool ImageSave(void *image, const char *path, const char **retError)
+{
+    *retError = nullptr;
+    const char *dot = SDL_strrchr(path, '.');
+    ImageFormat format = dot == nullptr ? ImageFormat_Count : ImageFindFormat(dot + 1);
+
+    if (!ECS_Check(IMAGE.plugin, format != ImageFormat_Count, "An image is written to a .png, .jpg, .jpeg, .bmp or .tga file, not '%s'.", path))
+    {
+        return false;
+    }
+
+    // SDL opens the file, as on Windows C's own functions know few of a name's letters
+    u8 *bytes = ImageWrite(image, format);
+    char *fullPath = nullptr;
+    bool saved = bytes != nullptr && ECSPath_GetFull(&fullPath, path) == SHUResult_Ok && SDL_SaveFile(fullPath, bytes, arrlenu(bytes));
+
+    if (!saved)
+    {
+        ECS_Fail(IMAGE.plugin, retError, "Cannot write the image '%s': %s", fullPath != nullptr ? fullPath : path, fullPath != nullptr ? SDL_GetError() : "out of memory");
     }
 
     ECSPath_Free(fullPath);
-    SDL_free(rgba);
-    return written;
+    arrfree(bytes);
+    return saved;
+}
+
+/// @brief Frees what the plugin keeps; the Destroy function of the plugin.
+static void ImageDestroy(void *data)
+{
+    (void)data;
+    arrfree(IMAGE.encoded);
 }
 
 /// @brief Registers a kind of file that the plugin reads with fs, so tools such as a files panel and a viewer know its files (OpenECS-std DESIGN 10).
@@ -681,6 +751,8 @@ static SHUResult ImageRegisterKind(ECSPlugin plugin, const char *const (*fields)
 
 SHUResult ECSPlugin_Init(ECSPlugin plugin)
 {
+    const ECSPluginDesc desc = {.Destroy = ImageDestroy};
+    SHU_ReturnResult(ECSPlugin_Register(plugin, &desc));
     IMAGE.plugin = plugin;
 
     const char *const kind[][2] = {{"name", "image"}, {"label", "Image"}, {"icon", "fileImage"}, {"view", "image"}};
@@ -734,6 +806,13 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
                                                  "@param scale The scale of each frame's own size, above 0, as load takes it\n"
                                                  "@param frames Set to the list of frames in order, each with its new image and the seconds it shows for, 0 for a file that is not a GIF; nothing if the file cannot be read\n"
                                                  "@param error Why the file cannot be read; nothing if it was"));
+
+    SHU_ReturnResult(ECSService_RegisterFunction(plugin, "encode", (ECSFunction)ImageEncode, "buffer(handle<draw.image> image, string format, out string error)",
+                                                 "Write an image of draw as the bytes of a file, which decode reads, such as to send it to another program\n"
+                                                 "@param image The image to write, which is left as it is\n"
+                                                 "@param format The file's format: png, jpg, jpeg, bmp or tga; a JPG file is written at a quality of 90 in 100\n"
+                                                 "@param error Why there are no bytes, such as memory that runs out; nothing if there are\n"
+                                                 "@return The file's bytes, kept until the next encode"));
 
     return ECSService_RegisterFunction(plugin, "save", (ECSFunction)ImageSave, "bool(handle<draw.image> image, string path, out string error)",
                                        "Write an image of draw to a file, in the format its extension names: .png, .jpg, .jpeg, .bmp or .tga\n"

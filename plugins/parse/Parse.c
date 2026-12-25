@@ -1,4 +1,5 @@
-// The parse standard plugin: reads JSON, TOML, INI, .env, CSV and XML texts into values, which are Lua tables in Lua, and writes values back into them (DESIGN 17).
+// The parse standard plugin: reads JSON, TOML, INI, .env, CSV and XML texts into values, which are Lua tables in Lua, and writes values back into them; and base64,
+// which holds bytes in a text (DESIGN 17).
 // yyjson reads and writes JSON, and tomlc17 reads TOML; both are compiled into this plugin (DESIGN 1). The other formats are read and written here.
 // A function that fails gives nothing and why, through ECS_Fail; the text that a write gives is kept until the plugin's next call.
 
@@ -350,6 +351,15 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param data The element: a table of its name, its attributes, each a text, a number or a boolean, and its children, each an element or a text\n"
          "@param error Why the element cannot be written, such as a name that XML cannot hold; nothing if it can\n"
          "@return The text, kept until the plugin's next write; nothing if the element cannot be written"},
+        {"base64.read", (ECSFunction)ParseReadBase64, "void(string text, out value<string?> bytes, out string error)",
+         "Read the bytes that a base64 text holds, such as an image in a JSON text; the alphabet of URLs, with - and _, is read too\n"
+         "@param text The base64 text; its blanks and line breaks are passed over, and the = at its end may be missing\n"
+         "@param bytes The bytes; nothing if the text cannot be read\n"
+         "@param error Why the text cannot be read, with the character that is wrong; nothing if it can"},
+        {"base64.write", (ECSFunction)ParseWriteBase64, "string(buffer bytes)",
+         "Write bytes as a base64 text, which any format of texts can hold, on one line and with the = at its end\n"
+         "@param bytes The bytes, such as an image file's\n"
+         "@return The text, kept until the plugin's next write"},
     };
 
     for (usz i = 0; i < SDL_arraysize(functions); i++)

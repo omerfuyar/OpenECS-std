@@ -1,4 +1,4 @@
-// INI, .env and CSV, which the plugin reads and writes itself, as they are small formats (DESIGN 17).
+// INI, .env, CSV and base64, which the plugin reads and writes itself, as they are small formats (DESIGN 17).
 
 #include "Parse.h"
 
@@ -777,3 +777,100 @@ const char *ParseWriteCsv(const ECSValue *rows, const char *separator, const cha
 }
 
 #pragma endregion CSV
+
+#pragma region Base64
+
+/// @brief The 64 characters, each for six bits.
+static const char PARSE_BASE64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// @brief Gives the six bits that a character stands for, also in the alphabet of URLs, which has - for + and _ for /.
+/// @param character Any character but a zero.
+/// @return The bits, or -1 for another character.
+static int ParseReadBase64Character(char character)
+{
+    if (character == '-' || character == '_')
+    {
+        return character == '-' ? 62 : 63;
+    }
+
+    const char *found = SDL_strchr(PARSE_BASE64, character);
+    return found == nullptr ? -1 : (int)(found - PARSE_BASE64);
+}
+
+void ParseReadBase64(const char *text, ECSValue *retBytes, const char **retError)
+{
+    *retError = nullptr;
+    ECSValue_SetNil(retBytes);
+    char *bytes = nullptr;
+    u32 bits = 0;
+    usz count = 0;   // the characters read
+    usz padding = 0; // the = at the end
+    const char *place = text;
+
+    for (; *place != '\0'; place++)
+    {
+        if (SDL_isspace(*place))
+        {
+            continue;
+        }
+
+        int value = ParseReadBase64Character(*place);
+        padding += *place == '=' ? 1 : 0;
+
+        // nothing follows the padding but more of it
+        if (padding > 0 ? *place != '=' : value < 0)
+        {
+            break;
+        }
+
+        if (padding > 0)
+        {
+            continue;
+        }
+
+        bits = bits << 6U | (u32)value;
+        count++;
+
+        // the first of four characters fills no byte, and each of the others one
+        if (count % 4 != 1)
+        {
+            arrput(bytes, (char)(u8)(bits >> (6U - 2U * (u32)((count - 1) % 4))));
+        }
+    }
+
+    if (*place != '\0')
+    {
+        *retError = ParseFail("base64: character %d is not one of its own", (int)SDL_utf8strnlen(text, (usz)(place - text)) + 1);
+    }
+    else if (count % 4 == 1 || (padding > 0 && (count + padding) % 4 != 0) || padding > 2)
+    {
+        *retError = ParseFail("base64: the text is cut off");
+    }
+    else if (ECSValue_SetBuffer(retBytes, (SHUSliceView){bytes, arrlenu(bytes)}))
+    {
+        *retError = ParseFail("out of memory");
+    }
+
+    arrfree(bytes);
+}
+
+const char *ParseWriteBase64(SHUSlice bytes)
+{
+    char *text = nullptr;
+    const u8 *data = bytes.data;
+    arrsetcap(text, (bytes.size + 2) / 3 * 4 + 1);
+
+    for (usz i = 0; i < bytes.size; i += 3)
+    {
+        usz left = SDL_min(bytes.size - i, 3);
+        u32 bits = (u32)data[i] << 16U | (left > 1 ? (u32)data[i + 1] << 8U : 0U) | (left > 2 ? (u32)data[i + 2] : 0U);
+        arrput(text, PARSE_BASE64[bits >> 18U & 63U]);
+        arrput(text, PARSE_BASE64[bits >> 12U & 63U]);
+        arrput(text, left > 1 ? PARSE_BASE64[bits >> 6U & 63U] : '=');
+        arrput(text, left > 2 ? PARSE_BASE64[bits & 63U] : '=');
+    }
+
+    return ParseKeepText(&text);
+}
+
+#pragma endregion Base64

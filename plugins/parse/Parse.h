@@ -73,5 +73,7 @@ void ParseReadCsv(SHUSlice text, const char *separator, ECSValue *retData, const
 const char *ParseWriteCsv(const ECSValue *rows, const char *separator, const char **retError);
 void ParseReadXml(SHUSlice text, ECSValue *retData, const char **retError);
 const char *ParseWriteXml(const ECSValue *data, const char **retError);
+void ParseReadBase64(const char *text, ECSValue *retBytes, const char **retError);
+const char *ParseWriteBase64(SHUSlice bytes);
 
 #pragma endregion Declarations

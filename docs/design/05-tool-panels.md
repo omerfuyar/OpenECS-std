@@ -1,4 +1,4 @@
-# OpenECS-std design: Tool panels, history, git, and Glossary
+# OpenECS-std design: Tool panels, history, git, mcp, and Glossary
 
 Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenECS DESIGN.md](https://github.com/omerfuyar/OpenECS/blob/dev/docs/DESIGN.md).
 
@@ -145,6 +145,17 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 - A panel's saved state is its tab, whether it shows Settings, and the folders closed in the Changes tree; ui keeps the folded sections of Settings (5). Its test state, `testState` (OpenECS DESIGN 4.1), gives what a test reads: what the panel shows, the Changes tree's rows as they show, the settings, and its buttons' and marks' rectangles. So the session keeps no history, changes or branches.
 - The limits, as they are now: no view of a file's differences; Changes lists the folder's files alone, while History, Incoming, Branches and Settings are the whole repository's; git refuses a submodule whose URL is a folder on the disk unless its `protocol.file.allow` says otherwise, and the panel says what git said; a rename shows as a deletion and a new file; a conflict that git's other commands left, such as a rebase's, shows its files but has no Abort; SSH that asks for a passphrase fails, where no agent holds the key; the watches also see what a command of the panel writes, so the repository is read a second time after it.
 
+## 36. mcp
+
+- The first-party Lua plugin `mcp` lets an AI agent use a tool: it serves what the tool offers outside it over the Model Context Protocol (MCP), the protocol by which agents, such as Claude Code, are given functions and files. It knows no tool, and nothing is for agents alone: the functions are those that a script calls with `--call` (OpenECS DESIGN 10.12, 13.6), so a tool that offers its functions needs only `mcp` among the `depends` of its preset.
+- The agent's program starts the tool with `OpenECS --preset PRESET --call mcp.serve`, writes messages to its standard input and reads them from its standard output, each one line of JSON. The tool runs headless (OpenECS DESIGN 13.6), as a process of its own, so an agent works on the tool's files and not in a window that the user has open. It ends when the input does and the calls that run have ended, or when the tool quits.
+- **Functions.** Each offered function is a tool of the protocol, under its name with `_` in place of each point, such as `todo_add` for `todo.add`, since many programs take no point in a name; a second one with the same name gets `_2`. `mcp`'s own function is left out. Its description is the function's, with what it gives, and its schema comes from its signature: a struct is an object that needs each of its fields, a colour a text such as `"#53A548"`, bytes a text in base64, and an argument that may be left out is not required. A value says no more than the plain Lua type that its signature names, such as `value<string[]>`. A description is what an agent chooses a function by, so a doc comment says what a caller needs to know.
+- **Results.** What a function gives goes to the agent as text, and by its names as data. Bytes that are a PNG, JPG, GIF or WebP file go as a picture, which the agent sees, those of a WAV file as sound, others as text or as a file. A function that gives nothing says "Done.". A function that fails, or gets a wrong argument, says why in its result, where the agent reads it.
+- **Files.** The setting `mcp.resources` lists files that an agent can read, such as the tool's guide, and `mcp.instructions` names one whose text the agent gets before it calls anything, which says how to use the tool. A preset sets them; their paths start at the program's folder, as those of all settings do. An agent reads no other file through `mcp`.
+- **Versions.** The version of 2026-07-28 changed how a conversation starts: each request names its version, where before a first request, `initialize`, agreed on one. `mcp` speaks it and the versions before it, from 2024-11-05 on, as programs of either age start tools. What is offered can change when a plugin is reloaded, so an answer says that it is not to be kept, and `mcp` tells nobody of changes.
+- `init.lua` holds the protocol, `tools.lua` the functions, `resources.lua` the files, and `read.lua` a worker (OpenECS DESIGN 3.4) that reads the input. It waits for input a moment at a time, as a read that blocks would keep a tool that quits.
+- The limits, as they are now: a plugin that writes to the standard output, as Lua's `print` does, breaks the conversation, so a tool that is served logs instead (OpenECS DESIGN 14.4), which goes to the standard error; a call that is cancelled runs on, but is not answered; no progress of a call, no prompts, and no serving over HTTP.
+
 ---
 
 ## Glossary
@@ -160,6 +171,8 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 **Kind of file.** What a file is, such as an image or a note, which fs (10) tells by its ending and its folder, so every tool and panel tells it the same way.
 
 **Ellipsis.** The three dots, …, that end a text that is cut.
+
+**MCP (Model Context Protocol).** The protocol by which an AI agent is given functions and files of another program.
 
 **PEM.** A text file that holds certificates or keys in base64, between lines such as `-----BEGIN CERTIFICATE-----`.
 
