@@ -800,13 +800,16 @@ do
     local layout, was = now[found], before[found]
     local shift = layout.offset - was.offset
     local pixels = shift * scale
+    -- one that scrolls sideways shows its content beside its bars
+    local width, height = layout.viewWidth or layout.width, layout.viewHeight or layout.height
 
-    if layout.x ~= was.x or layout.y ~= was.y or layout.width ~= was.width or layout.height ~= was.height or math.abs(shift) >= layout.height
+    if layout.x ~= was.x or layout.y ~= was.y or layout.width ~= was.width or layout.height ~= was.height or math.abs(shift) >= height
+      or layout.viewWidth ~= was.viewWidth or layout.viewHeight ~= was.viewHeight or layout.across ~= was.across
       or math.abs(pixels - math.floor(pixels + 0.5)) > 1e-3 then
       return nil
     end
 
-    return found, shift, { layout.x, layout.y, layout.x + layout.width, layout.y + layout.height }
+    return found, shift, { layout.x, layout.y, layout.x + width, layout.y + height }
   end
 
   -- tells the core the rectangle of the surface that changed, in layout units

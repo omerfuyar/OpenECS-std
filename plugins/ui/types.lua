@@ -87,6 +87,7 @@
 ---A scroll element; it needs an id, which keeps its offset.
 ---@class ui.ScrollProps: ui.Props
 ---@field id string
+---@field horizontal? boolean It scrolls sideways too: its children are as wide as they need, never broken at its edge, and what does not fit shows with Shift and the wheel, with a sideways swipe, or with the bar at the bottom. A text that wraps needs a width there. Not for a list, a table or a tree, which stand in such a scroll element instead.
 ---@field maxHeight? number As tall as its children, up to this height, in layout units, where it scrolls; without it, it takes the room that its height or its grow gives.
 ---@field marquee? { x: number, y: number, width: number, height: number } An optional selection rectangle in layout units painted over its scrolled content, such as for grid marquee selection.
 

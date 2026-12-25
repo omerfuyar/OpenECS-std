@@ -130,6 +130,7 @@ struct UiProps
     f64 width;                     // a fixed width, in layout units
     f64 height;                    // a fixed height, in layout units
     f64 maxHeight;                 // a scroll, a list, a tree or a table's rows as tall as they are, up to this height, where they scroll, with .grow = UI_FIXED; none if 0
+    UiFlag horizontal;             // a scroll that scrolls sideways too: its children are as wide as they need, and what does not fit shows with Shift and the wheel, a sideways swipe, or the bar at the bottom
     f64 grow;                      // a share of the room left along the parent's direction; UI_FIXED for none
     UiFlag stretch;                // takes the parent's whole cross size
     f64 padding;                   // room inside a container's edges
@@ -549,7 +550,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
