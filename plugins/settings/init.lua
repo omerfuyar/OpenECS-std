@@ -43,6 +43,23 @@ local function readSettings()
   return settings
 end
 
+-- words that are written in capitals
+local CAPITALS = { api = true, cpu = true, fps = true, gpu = true, id = true, jdk = true, sdk = true, ui = true, url = true }
+
+-- a setting's name in words, without its plugin's, which its section shows: "Font size" for ecs.fontSize
+local function inWords(name)
+  local words = {}
+
+  -- a word starts at a capital, or after a point or an underscore; capitals beside each other are one word
+  for word in name:match("[^.]*$"):gsub("(%l)(%u)", "%1 %2"):gsub("(%u)(%u%l)", "%1 %2"):gmatch("[^%s_]+") do
+    local small = word:lower()
+    words[#words + 1] = (CAPITALS[small] or word:match("^%u%u+$")) and word:upper() or small
+  end
+
+  local text = table.concat(words, " ")
+  return text:sub(1, 1):upper() .. text:sub(2)
+end
+
 -- a list or table as a Lua table, which the user can type back
 local function literal(value)
   if type(value) == "string" then
@@ -123,10 +140,11 @@ end
 local Settings = {}
 Settings.__index = Settings
 
--- whether a setting matches the window's search, by its name, description, owner or value, or by "this tool" when the value is its own
+-- whether a setting matches the window's search, by its name, as shown and as a file has it, its description, owner or value, or by "this tool"
+-- when the value is its own
 function Settings:matches(setting)
   local own = setting.layer == "tool" and "this tool" or ""
-  return ui.matches(self.query, table.concat({ setting.name, setting.description or "", setting.owner or "", show(setting.value), own }, "\n"))
+  return ui.matches(self.query, table.concat({ inWords(setting.name), setting.name, setting.description or "", setting.owner or "", show(setting.value), own }, "\n"))
 end
 
 -- reads the settings again: those that match the search; the chosen one stays chosen while it shows, or the first is chosen
@@ -312,10 +330,11 @@ function Settings:settingRow(setting)
     end,
   }) or false
 
-  local name = { { text = setting.name, color = changed and "accent" or nil }, own and { text = "  this tool", color = "textDim" } or nil }
+  local name = { { text = inWords(setting.name), color = changed and "accent" or nil }, own and { text = "  this tool", color = "textDim" } or nil }
 
-  -- a property row, as every panel's, with the setting's description under it: the names of a section line up, and so do the controls
-  return ui.property(name, { id = "row:" .. setting.name, padding = 6, note = setting.description }, { self:control(setting), reset })
+  -- a property row, as every panel's, with the setting's description under it: the names of a section line up, and so do the controls; the
+  -- name's tooltip is the name that a preset or a settings file gives the setting
+  return ui.property(name, { id = "row:" .. setting.name, padding = 6, note = setting.description, tooltip = setting.name }, { self:control(setting), reset })
 end
 
 -- changes the chosen setting one step
@@ -464,13 +483,15 @@ end
 function Settings:testState()
   local chosen = self:chosenSetting()
 
-  -- whether the chosen setting's row shows whole in the window, which a test reads, and where its control, its Reset and the bar's choice of
-  -- what a change is for are
+  -- the chosen setting's name as shown, whether its row shows whole in the window, which a test reads, and where the row, its control, its Reset
+  -- and the bar's choice of what a change is for are
   local row, list = chosen and ui.rect(self.panel, "row:" .. chosen.name), ui.rect(self.panel, "list")
   local inView = row ~= nil and list ~= nil and row.y >= list.y and row.y + row.height <= list.y + list.height
   return {
     selected = self.chosen,
+    name = chosen and inWords(chosen.name),
     inView = inView,
+    row = row,
     control = chosen and ui.rect(self.panel, "value:" .. chosen.name),
     reset = chosen and ui.rect(self.panel, "reset:" .. chosen.name),
     scope = ui.rect(self.panel, "scope"),

@@ -15,7 +15,7 @@ local STYLES = ui.styles()
 local STATE_VERSION = 1
 local HISTORY_LIMIT = 200 -- the most commits that History, To pull and To push list
 local FILES_LIMIT = 300 -- the most files that To pull and To push list, under their commits
-local TABS = { "Changes", "Incoming", "History", "Branches" }
+local TABS = { "Changes", "Remote", "History", "Branches" }
 local TAB_HEIGHT = 130 -- the least height of what a tab shows, in layout units
 local NOTICE_HEIGHT = 60 -- what a merge's notice adds to it
 local CONFLICTS_HEIGHT = 160 -- the most height of the conflicts' rows
@@ -995,6 +995,14 @@ local function setConfig(key, value)
   return true
 end
 
+-- takes a key away from the repository's own config, after a question, as every button that removes something asks
+local function removeConfig(key)
+  if ecs.dialog.showMessage("Remove " .. key, ("Remove the setting %s?\nIts value in this repository is forgotten, and git uses your global one or its own default."):format(key),
+    { "Remove", "Cancel" }) == 1 then
+    setConfig(key, nil)
+  end
+end
+
 -- the remote branch that the branch pulls from and pushes to, or none for nil
 local function setUpstream(name)
   if name then
@@ -1040,7 +1048,7 @@ end
 
 local function push()
   if not repo.pushTo then
-    return say("warning", #(repo.remotes or {}) == 0 and "The repository has no remote to push to: add its URL in Incoming first."
+    return say("warning", #(repo.remotes or {}) == 0 and "The repository has no remote to push to: add its URL in Remote first."
       or "There is no branch to push yet: a branch starts with its first commit.")
   end
   queue(function()
@@ -1459,7 +1467,7 @@ function Git:changesTab()
       end, onSubmit = function(text)
         message = text
       end }),
-      ui.button("Commit", { id = "commit", tooltip = waits or "Commit checked files", disabled = busy ~= nil or waits ~= nil, onClick = commit }),
+      ui.button("Commit", { id = "commit", tooltip = waits or "Commit the ticked files", disabled = busy ~= nil or waits ~= nil, onClick = commit }),
     }),
   }
   if repo.merging then
@@ -1468,11 +1476,11 @@ function Git:changesTab()
   end
   local editButton = ui.button(".gitignore", { id = "gitignore", tooltip = "Open .gitignore, the list of files that git leaves out, in the code editor", onClick = editIgnore })
   if #changes == 0 then
-    children[#children + 1] = ui.row({ gap = 8, align = "center" }, { ui.text("Working tree is clean.", { style = STYLES.note, grow = 1 }), editButton })
+    children[#children + 1] = ui.row({ gap = 8, align = "center" }, { ui.text("Nothing changed since the last commit.", { style = STYLES.note, grow = 1 }), editButton })
   else
     children[#children + 1] = ui.row({ gap = 8, align = "center", wrap = true }, {
       ui.toggle(ticked == #changes, { id = "all", disabled = repo.merging, label = ("%d of %d files ticked"):format(ticked, #changes),
-        tooltip = "Check or uncheck all files", onChange = function(on)
+        tooltip = "Tick or untick every file", onChange = function(on)
           unticked = {}
           if not on then
             for _, change in ipairs(changes) do
@@ -1521,7 +1529,7 @@ function Git:changesTab()
   return children
 end
 
--- the commits of a list of Incoming, each with its files under it; count is how many commits there are, of which the list holds the first
+-- the commits of a list of Remote, each with its files under it; count is how many commits there are, of which the list holds the first
 local function commitRows(list, count, out)
   local room = FILES_LIMIT
   for _, commitInfo in ipairs(list) do
@@ -1542,7 +1550,7 @@ local function commitRows(list, count, out)
   return out
 end
 
-function Git:incomingTab()
+function Git:remoteTab()
   local remotes = repo.remotes or {}
   local children = {
     ui.row({ gap = 8, align = "center" }, {
@@ -1568,7 +1576,7 @@ function Git:incomingTab()
     children[#children + 1] = ui.notice("info", ("%s follows no remote branch yet. Push sends it to %s, which it then follows."):format(repo.branch, repo.pushTo))
   end
   local behind, ahead = repo.behind or {}, repo.ahead or {}
-  children[#children + 1] = ui.scroll({ id = "incoming", grow = 1 }, {
+  children[#children + 1] = ui.scroll({ id = "remote", grow = 1 }, {
     ui.section(("To pull: %d"):format(repo.behindCount), { id = "behind", fold = false }, commitRows(behind, repo.behindCount, {
       ui.button("Pull", { id = "pull", slot = "heading", disabled = not repo.upstream, tooltip = "Fetch, then merge the remote branch's commits into this one", onClick = pull }),
       #behind == 0 and ui.text(repo.upstream and "Nothing to pull, as of the last fetch." or "Nothing to pull.", { style = STYLES.note }) or nil,
@@ -1827,10 +1835,15 @@ function Git:configSection()
       end
       rows[#rows + 1] = ui.property(entry.key, { id = "config:" .. entry.key, tooltip = several and "This setting has several values; change them in a terminal" or entry.key }, {
         several and ui.text(value, { style = STYLES.note, grow = 1 }) or settingField("configValue:" .. entry.key, value, "Value", function(text)
-          setConfig(entry.key, text)
+          -- an emptied field takes the key away, as Remove does
+          if text == "" then
+            removeConfig(entry.key)
+          else
+            setConfig(entry.key, text)
+          end
         end),
         ui.button("Remove", { id = "removeConfig:" .. entry.key, slot = "end", tooltip = "Remove this setting from the repository", onClick = function()
-          setConfig(entry.key, nil)
+          removeConfig(entry.key)
         end }),
       })
     end
@@ -1996,7 +2009,7 @@ function Git:view()
         self.tab = tab
       end }),
       ui.column({ height = TAB_HEIGHT + (repo.merging and NOTICE_HEIGHT or 0), grow = 1, gap = 6 },
-        ({ self.changesTab, self.incomingTab, self.historyTab, self.branchesTab })[self.tab](self)),
+        ({ self.changesTab, self.remoteTab, self.historyTab, self.branchesTab })[self.tab](self)),
     })
   end
   return ui.column({ style = STYLES.view, gap = 6 }, children)
