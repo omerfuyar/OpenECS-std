@@ -42,6 +42,7 @@ How OpenECS's standard plugins and first-party Lua plugins are built. They follo
 | 33. The key list | [design/05-tool-panels.md](design/05-tool-panels.md#33-the-key-list) | `plugins/keys/` |
 | 34. history | [design/05-tool-panels.md](design/05-tool-panels.md#34-history) | `plugins/history/` |
 | 35. git | [design/05-tool-panels.md](design/05-tool-panels.md#35-git) | `plugins/git/` |
+| 36. mcp | [design/05-tool-panels.md](design/05-tool-panels.md#36-mcp) | `plugins/mcp/` |
 | Glossary | [design/05-tool-panels.md](design/05-tool-panels.md#glossary) | — |
 
 ## 1. Rules
