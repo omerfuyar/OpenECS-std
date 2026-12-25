@@ -136,8 +136,8 @@ local function ellipsize(font, text, textSize, width, cut)
   return prefix(text, low) .. "…"
 end
 
--- the parts of a word that may each start a line: a word wider than the width breaks after its slashes, so a path breaks between its folders,
--- and a part still wider breaks between characters
+-- the parts of a word that may each start a line: a word wider than the width breaks after its slashes, so a path breaks between its folders; a
+-- part still wider after its points, dashes and underscores, so a file's name breaks before its ending; and what is wider yet between characters
 local function wordParts(font, word, textSize, width)
   if measureText(font, word, textSize) <= width then
     return { word }
@@ -145,9 +145,7 @@ local function wordParts(font, word, textSize, width)
 
   local parts = {}
 
-  for part in word:gmatch("[^/\\]*[/\\]?") do
-    local rest = part
-
+  local function split(rest)
     while rest ~= "" do
       local low, high = 1, utf8.len(rest) or #rest
 
@@ -164,6 +162,14 @@ local function wordParts(font, word, textSize, width)
       local fits = prefix(rest, low)
       parts[#parts + 1] = fits
       rest = rest:sub(#fits + 1)
+    end
+  end
+
+  for part in word:gmatch("[^/\\]*[/\\]?") do
+    if part ~= "" and measureText(font, part, textSize) <= width then
+      parts[#parts + 1] = part
+    else
+      part:gsub("[^%.%-_]*[%.%-_]*", split)
     end
   end
 

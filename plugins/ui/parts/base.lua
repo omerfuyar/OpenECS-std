@@ -79,10 +79,10 @@ local PROPS = {}
 
 for kind, names in pairs({
   look = "width height grow stretch padding gap align background hoverBackground border color size textScale font",
-  lua = "open up colors lines x y wires onChange onSubmit onSelect onToggle onMark onLink onMove",
+  lua = "open up colors lines x y wires onChange onSubmit onSelect onToggle onMark onRename onLink onMove",
   all = "id style tooltip tooltips keys selectable title selected sort ascending vertical wrap label look min max step digits smooth columns rows valid "
-    .. "alpha secret disabled placeholder dialog pattern location results folders count first wrapMark maxLines gutter slot icon fold fill fills unit note cursor "
-    .. "maxHeight horizontal marquee anchor side shape grid minZoom maxZoom onClick onOpen onSort onMenu onDrop onDragOver onDrag",
+    .. "alpha secret disabled placeholder dialog pattern location results folders count first wrapMark maxLines selectTo renaming gutter slot icon fold fill fills unit note cursor "
+    .. "maxHeight horizontal marquee anchor side shape grid minZoom maxZoom onClick onOpen onCancel onSort onMenu onDrop onDragOver onDrag",
 }) do
   for name in names:gmatch("%S+") do
     PROPS[name] = kind == "all" or kind

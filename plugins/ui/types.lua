@@ -158,6 +158,7 @@
 ---@class ui.TreeNode
 ---@field id any
 ---@field label? ui.Text The id as text if missing.
+---@field name? string What its field starts from while the tree's renaming is its id; the label if missing, when that is a string.
 ---@field color? ecs.Color The label's colour, the text's if missing.
 ---@field children? ui.TreeNode[]
 ---@field marks? ui.TreeMark[] Short labels at the end of the node's row, each on or off, such as an eye and a lock.
@@ -184,6 +185,8 @@
 ---@field onDragOver? fun(id: any, where: "before"|"into"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil, string? As a list's, with the node's id.
 ---@field onToggle? fun(id: any, open: boolean) A click on an arrow gives the node's id and its new state.
 ---@field onMark? fun(id: any, mark: any, on: boolean) A click on a node's mark gives the node's id, the mark's id and its new state.
+---@field renaming? any The id of a node whose name is typed in its row, in a field that gets the keys at once; the tree scrolls to it.
+---@field onRename? fun(id: any, name: string?): boolean? Gets the id of renaming with the name that was typed, or with nil when the user left it as it was; the plugin then takes renaming away, or gives false to keep typing.
 
 ---A wire of a board, from a pin to a pin.
 ---@class ui.Wire
@@ -333,7 +336,9 @@
 ---@class ui.FieldProps: ui.Props
 ---@field id string
 ---@field onChange? fun(text: string) Gets each edit.
----@field onSubmit? fun(text: string): boolean? Gets the text when Return is pressed; false keeps typing.
+---@field onSubmit? fun(text: string): boolean? Gets the text when Return is pressed, or when the user leaves the field with a changed one; false keeps typing.
+---@field onCancel? fun() Runs when the user leaves the field without giving a text: with Escape, or elsewhere with an unchanged text or one that onSubmit refuses. With it, every edit ends in onSubmit or onCancel, also when onChange keeps each edit.
+---@field selectTo? integer How many bytes of its text, from the first, are selected once ui.edit or Tab gives it the keys, such as a file's name without its ending.
 ---@field valid? boolean false marks the text as wrong.
 ---@field placeholder? string The text an empty field shows, dimmed, until it is typed in, such as Search; it names functions in braces for their keys, as a tooltip does.
 ---@field secret? boolean A field for a secret, such as a password: it shows a dot for each character, and Ctrl+C and Ctrl+X copy nothing.
@@ -425,6 +430,7 @@
 ---@field dragging? boolean onChange's second argument: whether a drag gave the value.
 ---@field mark? any onMark's second argument: the mark's id.
 ---@field on? boolean onMark's third argument: whether the mark is on now.
+---@field name? string onRename's second argument: the node's new name, or nil when the user left it as it was.
 ---@field how? "toggle"|"range" A board's onSelect's second argument: how the press chose, or nil for a plain press.
 ---@field between? any[] A board's onSelect's third argument: the blocks a rectangle touched.
 

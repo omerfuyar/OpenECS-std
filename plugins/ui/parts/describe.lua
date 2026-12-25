@@ -90,7 +90,7 @@ local CALLBACKS = {
   search = { "onChange", "onSubmit" },
   list = { "onSelect" },
   table = { "onSelect" },
-  tree = { "onSelect", "onToggle", "onMark" },
+  tree = { "onSelect", "onToggle", "onMark", "onRename" },
   board = { "onSelect", "onMove" },
   section = { "onChange" },
   color = { "onChange" },
@@ -99,7 +99,8 @@ local CALLBACKS = {
 }
 
 -- the callbacks that an element keeps only when its props have them as true, since they change how it behaves: a clicked column or row is
--- a button, and a list with onClick or onOpen highlights the item under the pointer and gives Return to them
+-- a button, a list with onClick or onOpen highlights the item under the pointer and gives Return to them, and a field with onCancel submits a
+-- changed text also when the user leaves it
 local ASKED = {
   column = { "onClick" },
   row = { "onClick" },
@@ -107,6 +108,7 @@ local ASKED = {
   table = { "onClick", "onOpen", "onSort" },
   tree = { "onClick", "onOpen" },
   board = { "onOpen" },
+  field = { "onCancel" },
 }
 
 -- what each type's element function takes besides its props: its children, a value, choices, columns and rows, or nodes; the others take a value
@@ -156,12 +158,15 @@ local function build(panel, description)
         return false
       end
     elseif id then
-      -- onToggle gets a node's new state second, onChange whether a drag gave the value, and onMark a mark's id second and its new state third
+      -- onToggle gets a node's new state second, onRename its name, onChange whether a drag gave the value, and onMark a mark's id second and
+      -- its new state third
       props[callback] = function(value, second, third)
         local taken = panelState(panel).taken
 
         if callback == "onMark" then
           taken[id .. "\0" .. callback] = { value = value, mark = second, on = third }
+        elseif callback == "onRename" then
+          taken[id .. "\0" .. callback] = { value = value, name = second }
         elseif elementType == "board" and callback == "onSelect" then
           -- a board's choice: a block's id, how it chose, and the blocks between
           taken[id .. "\0" .. callback] = { value = value, how = second, between = third }

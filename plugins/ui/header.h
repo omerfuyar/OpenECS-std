@@ -158,6 +158,8 @@ struct UiProps
     UiFlag wrap;                   // a text or a field that breaks into lines at its width, or a row whose children go on more lines when they do not fit; without it, only a row with a control does, such as a field, once the control has no room
     const char *wrapMark;          // what a text that wraps shows, dimmed, at the start of each line after a break, such as "↪ "; its lines start after it
     i32 maxLines;                  // the most lines a text or a field shows: it wraps, and its last shown line ends with an ellipsis when more follow; a field scrolls while it is edited
+    i32 selectTo;                  // how many bytes of a field's text, from the first, are selected once ui.edit or Tab gives it the keys, such as a file's name without its ending
+    const char *renaming;          // the id of a tree's node whose name is typed in its row, in a field that gets the keys at once, until UI_RENAMED gives it; nullptr for none
     const char *gutter;            // what a text shows, dimmed, before its first line, such as its line's number; its lines start after it, and a wrapMark stands at its end
     UiFlag vertical;               // a separator up a row
     const char *label;             // a toggle's label
@@ -188,6 +190,8 @@ struct UiProps
                                    // clicked, with a click, or Return without onOpen, which UI_CLICKED_ITEM and UI_CLICKED_NODE take
     bool onOpen;                   // a list, table, tree or board whose items or blocks are opened, with a double click or Return; UI_OPENED,
                                    // UI_OPENED_NODE and UI_OPENED_BLOCK take it
+    bool onCancel;                 // a field whose every edit ends: UI_SUBMITTED takes a changed text, also when the user leaves the field, and UI_CANCELLED
+                                   // the end without one
     bool onSort;                   // a table whose titles are clicked to sort; UI_SORTED takes the column
     const char *dialog;            // a path's file dialog: "openFile", "saveFile" or "openFolder"
     const char *pattern;           // the extensions a path's file dialog shows, such as "ttf;otf"
@@ -254,6 +258,7 @@ typedef struct UiTreeNode
     const UiTreeMark *marks; // nullptr for none
     const UiSpan *spans;     // the label as spans, in place of label; nullptr for the label
     const char *color;       // the label's colour; nullptr for the text's
+    const char *name;        // what its field starts from while the tree's renaming is its id; nullptr for the label
 } UiTreeNode;
 
 /// @brief A wire of a board, from a pin to a pin, by their ids. A list of wires ends with one whose from is nullptr.
@@ -274,6 +279,7 @@ typedef struct Ui
     ECSValue *root;               // a list that holds the element that UI_SHOW shows
     ECSValue *changed;            // the ids of the elements whose value a macro changed in this UI_SHOW, which UI_CHANGED reads
     ECSValue *submitted;          // the ids of the elements submitted since the last draw, which a macro took in this UI_SHOW, for UI_SUBMITTED
+    ECSValue *cancelled;          // the ids of the fields left without a text since the last draw, which a macro took in this UI_SHOW, for UI_CANCELLED
     ECSValue *kept;               // copies of what boards took in this UI_SHOW, which their blocks read after other takes
     ECSValue *children[UI_DEPTH]; // the children of each open container, the innermost last
     usz depth;
@@ -507,6 +513,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetString(table, "side", props->side);
     Ui_SetString(table, "shape", props->shape);
     Ui_SetString(table, "wrapMark", props->wrapMark);
+    Ui_SetString(table, "renaming", props->renaming);
     Ui_SetString(table, "gutter", props->gutter);
     Ui_SetString(table, "slot", props->slot);
     Ui_SetString(table, "icon", props->icon);
@@ -525,7 +532,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         f64 number;
-    } numbers[] = {{"width", props->width}, {"height", props->height}, {"maxHeight", props->maxHeight}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"textScale", props->textScale}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"columns", props->columns}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
+    } numbers[] = {{"width", props->width}, {"height", props->height}, {"maxHeight", props->maxHeight}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"textScale", props->textScale}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"selectTo", props->selectTo}, {"columns", props->columns}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
 
     for (usz i = 0; i < UI__COUNT(numbers); i++)
     {
@@ -550,7 +557,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
@@ -778,7 +785,7 @@ static inline void Ui_Begin(Ui *ui, ECSPanel panel)
     ui->depth = 1;
     ui->scopeLength = 0;
     ui->scope[0] = '\0';
-    ui->failed = !Ui__NewTable(&ui->root) || !Ui__NewTable(&ui->changed) || !Ui__NewTable(&ui->submitted) || !Ui__NewTable(&ui->kept);
+    ui->failed = !Ui__NewTable(&ui->root) || !Ui__NewTable(&ui->changed) || !Ui__NewTable(&ui->submitted) || !Ui__NewTable(&ui->cancelled) || !Ui__NewTable(&ui->kept);
     ui->children[0] = ui->root;
 }
 
@@ -793,6 +800,7 @@ static inline void Ui__Finish(Ui *ui)
     ECSValue_Destroy(&ui->root);
     ECSValue_Destroy(&ui->changed);
     ECSValue_Destroy(&ui->submitted);
+    ECSValue_Destroy(&ui->cancelled);
     ECSValue_Destroy(&ui->kept);
     Ui_current = nullptr;
 }
@@ -1295,6 +1303,13 @@ static inline bool Ui_Submitted(const char *id)
     return Ui__Noted(Ui_current->submitted, id);
 }
 
+/// @brief Whether the user left the field with an id, which its macro took before in this UI_SHOW, without giving a text since the last draw: with
+/// Escape, or elsewhere with an unchanged text. The field's props need onCancel = true.
+static inline bool Ui_Cancelled(const char *id)
+{
+    return Ui__Noted(Ui_current->cancelled, id);
+}
+
 /// @brief Whether the macro of the element with an id changed its value before in this UI_SHOW: what it writes, such as a list's chosen item.
 static inline bool Ui_Changed(const char *id)
 {
@@ -1373,10 +1388,11 @@ static inline bool Ui__TypedText(const char *type, char *buffer, usz capacity, c
 }
 
 /// @brief A text field, whose text is in a buffer of a capacity, which each edit changes. UI_SUBMITTED says whether Return was pressed in it.
-/// With wrap or maxLines, it holds several lines, and Shift+Return starts a new one.
+/// With wrap or maxLines, it holds several lines, and Shift+Return starts a new one. UI_CANCELLED says whether the user left it without a text.
 /// @return Whether the text changed.
 static inline bool Ui_Field(char *buffer, usz capacity, const UiProps *props)
 {
+    Ui__Note(Ui_current->cancelled, props->id, Ui_Take(props->id, "onCancel") != nullptr);
     return Ui__TypedText("field", buffer, capacity, props);
 }
 
@@ -1620,6 +1636,7 @@ static inline void Ui_AddTreeNodes(ECSValue *list, ECSValue *open, const UiTreeN
         Ui_SetString(item, "id", node->id);
         Ui_SetLabel(item, "label", node->label, node->spans);
         Ui_SetString(item, "color", node->color);
+        Ui_SetString(item, "name", node->name);
 
         if (node->children != nullptr)
         {
@@ -1718,6 +1735,22 @@ static inline const char *Ui_OpenedNode(const char *id, const UiTreeNode *nodes)
 {
     const UiTreeNode *node = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(Ui_Take(id, "onOpen"), "value"), nullptr));
     return node != nullptr ? node->id : nullptr;
+}
+
+/// @brief Whether the user is done with the name that a tree's renaming asks for, since the last draw, and the name in a buffer of a capacity, or an
+/// empty text when the user left it as it was. The plugin then takes renaming away.
+static inline bool Ui_Renamed(const char *id, char *buffer, usz capacity)
+{
+    const ECSValue *renamed = Ui_Take(id, "onRename");
+
+    if (renamed == nullptr || capacity == 0)
+    {
+        return false;
+    }
+
+    buffer[0] = '\0';
+    Ui__CopyChanged(buffer, capacity, ECSValue_GetString(ECSValue_GetTableField(renamed, "name"), nullptr));
+    return true;
 }
 
 /// @brief Copies what a callback got into the Ui's kept values under a name, as a take is valid only until the next, and gives the copy, valid until
@@ -1968,12 +2001,20 @@ static inline const char *Ui_OpenedBlock(const char *id)
 /// @brief The id of the node of the tree with an id that was opened since the last draw, or nullptr.
 #define UI_OPENED_NODE(id, nodes) Ui_OpenedNode((id), (nodes))
 
+/// @brief Whether the user is done with the name of the node that a tree's renaming names, and the name in a buffer of a capacity, or an empty text
+/// when the user left it as it was.
+#define UI_RENAMED(id, buffer, capacity) Ui_Renamed((id), (buffer), (capacity))
+
 /// @brief The id of the board's block that was opened with a double click or Return, or nullptr; the board's props need onOpen = true.
 #define UI_OPENED_BLOCK(id) Ui_OpenedBlock(id)
 
 /// @brief Whether the element with an id, which its macro described before in this UI_SHOW, was submitted since the last draw: Return in a
 /// field, a number, a path or a search, a file chosen in a path's dialog, or the end of a slider's or a number's drag.
 #define UI_SUBMITTED(id) Ui_Submitted(id)
+
+/// @brief Whether the user left the field with an id, which its macro described before in this UI_SHOW, without giving a text since the last draw:
+/// with Escape, or elsewhere with an unchanged text. The field's props need onCancel = true, and then every edit ends in it or in UI_SUBMITTED.
+#define UI_CANCELLED(id) Ui_Cancelled(id)
 
 /// @brief Whether the macro of the element with an id, before in this UI_SHOW, wrote another value: what every macro that writes a value
 /// returns, and the only way to read it for UI_LIST and UI_SECTION, which open a block.

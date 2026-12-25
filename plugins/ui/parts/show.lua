@@ -345,6 +345,28 @@ function inside.show(root, surface, state, width, height)
   end
 end
 
+-- gives the field of a tree's node that starts to be renamed the keys, once its row is built; a row out of view is scrolled to first. The tree
+-- has the keys again after
+function inside.startRenaming(panel, tree, first, last)
+  local state = panelState(panel)
+  local field = tree.renaming and tree.renaming.field
+  state.renaming = state.renaming or {}
+  local was = state.renaming[tree.id]
+
+  if field == was then
+    return
+  elseif was and state.keyTarget == was then
+    state.keyTarget = tree.id
+  end
+
+  if field and (tree.renaming.index < first or tree.renaming.index > last) then
+    services.reveal(panel, tree.id, tree.renaming.node)
+    panel:redraw()
+  else
+    state.renaming[tree.id], state.editAtShow = field, field or state.editAtShow
+  end
+end
+
 -- builds the rows in view, which ui.range gives for the panel, of each tree that waits for them, in the scope that it was made in: the trees of a
 -- panel's view before its show, and those of a section's body once the show built it (inside.prepare)
 function inside.fillTrees(panel)
@@ -354,6 +376,7 @@ function inside.fillTrees(panel)
     vars.prefix = tree.prefix
     tree.fill(first, last)
     vars.prefix = prefix
+    inside.startRenaming(panel, tree, first, last)
   end
 
   clearTable(spare.trees)

@@ -369,6 +369,8 @@ end
 -- open names the open nodes by id, selected is the chosen node's id or a list of the chosen ones' ids, onSelect and onClick get a node's id,
 -- and onToggle(id, open) its new state; a node's label is a text or spans, and its marks are short labels at the end of its row, such as an eye and a lock, each on or off,
 -- and a click on one gives onMark(id, mark, on) its new state without choosing the node;
+-- renaming is the id of a node whose name is typed in its row, in a field that gets the keys at once, and onRename(id, name) gets the name, or
+-- nil when the user leaves it as it was;
 -- every tree builds only the rows in view and near it, as ui.range names them when its panel shows, in Lua and in C alike
 function elements.tree(nodes, props)
   props = props or {}
@@ -394,6 +396,28 @@ function elements.tree(nodes, props)
   add(nodes or {}, 0, nil)
   local treeInfo = { ids = ids, parents = parents, folders = folders, onToggle = props.onToggle, onMark = props.onMark }
 
+  -- the field that a node's name is typed in, all of it selected
+  local function nameField(item)
+    local name = item.name or (type(item.label) == "string" and item.label) or tostring(item.id)
+
+    local field = elements.field(name, {
+      id = props.id .. ":" .. tostring(item.id) .. ":name",
+      grow = 1,
+      selectTo = #name,
+      onSubmit = function(text)
+        return props.onRename and props.onRename(item.id, text)
+      end,
+      onCancel = function()
+        if props.onRename then
+          props.onRename(item.id, nil)
+        end
+      end,
+    })
+    -- a press in it keeps the list's choice, and drags nothing
+    field.keepsChoice = true
+    return field
+  end
+
   -- the row of a shown node
   local function buildRow(index)
     local item, depth = items[index], depths[index]
@@ -410,10 +434,13 @@ function elements.tree(nodes, props)
       arrow.acts, arrow.tree, arrow.treeIndex = true, treeInfo, index
     end
 
+    -- the row's padding makes room for the field's own, so the rows below stay nearly where they are
+    local renamed, padding = item.id == props.renaming, 2
+
     local cells = {
-      elements.space({ width = depth * size.checkSize, grow = 0 }),
+      elements.space({ width = depth * size.checkSize + (renamed and padding or 0), grow = 0 }),
       arrow,
-      elements.text(item.label or tostring(item.id), { color = item.color }),
+      renamed and nameField(item) or elements.text(item.label or tostring(item.id), { color = item.color }),
     }
 
     -- the marks are rows with onClick, as the arrow is, so a press on one turns it and does not choose the node, and they light as it does
@@ -437,12 +464,12 @@ function elements.tree(nodes, props)
       end
     end
 
-    return elements.row({ id = props.id .. ":" .. tostring(item.id), gap = 4, padding = 2 }, cells)
+    return elements.row({ id = props.id .. ":" .. tostring(item.id), gap = 4, padding = renamed and 0 or padding }, cells)
   end
 
   -- the list works with indexes, and the tree with ids
   local listProps = shallowCopy(props)
-  listProps.open, listProps.onToggle, listProps.selected, listProps.onMark = nil, nil, nil, nil
+  listProps.open, listProps.onToggle, listProps.selected, listProps.onMark, listProps.renaming, listProps.onRename = nil, nil, nil, nil, nil, nil
   listProps.count = #ids
 
   local indexOf, selected = {}, {}
@@ -502,6 +529,8 @@ function elements.tree(nodes, props)
   spare.trees[#spare.trees + 1] = {
     id = node.id,
     count = #ids,
+    renaming = props.renaming ~= nil and indexOf[props.renaming] and { node = props.renaming, index = indexOf[props.renaming],
+      field = vars.prefix .. props.id .. ":" .. tostring(props.renaming) .. ":name" } or nil,
     prefix = vars.prefix,
     fill = function(first, last)
       local rows = {}
