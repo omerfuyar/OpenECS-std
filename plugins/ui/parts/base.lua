@@ -124,6 +124,11 @@ local function panelState(panel)
   return state
 end
 
+-- whether the panel or popup of a state is still open: ui forgets each one that closes, but for a panel whose plugin does not call ui.forget
+local function isOpen(panel, state)
+  return panels[panel] == state and (state.id == nil or ecs.layout.findPanel(state.id) ~= nil)
+end
+
 -- what ui keeps until a setting changes: the font size, the fonts by name, what texts measure, and the lines of wrapped texts; draw keeps
 -- the fonts themselves
 vars.textSizeSetting = nil
@@ -237,5 +242,5 @@ shared.ecs, shared.ffi, shared.newTable, shared.clearTable, shared.drawn, shared
 shared.image, shared.triangle, shared.size, shared.NUMBER_DRAG_START = image, triangle, size, NUMBER_DRAG_START
 shared.GRAPH_HEIGHT, shared.readSizes, shared.PROPS, shared.styles = GRAPH_HEIGHT, readSizes, PROPS, styles
 shared.TOOLTIP_DELAY, shared.INTERACTIVE, shared.TAKES_TYPING, shared.panels = TOOLTIP_DELAY, INTERACTIVE, TAKES_TYPING, panels
-shared.panelState, shared.MEASURED_MOST, shared.fontSize, shared.fontOf = panelState, MEASURED_MOST, fontSize, fontOf
+shared.panelState, shared.isOpen, shared.MEASURED_MOST, shared.fontSize, shared.fontOf = panelState, isOpen, MEASURED_MOST, fontSize, fontOf
 shared.measureKept, shared.measureText, shared.widestOf, shared.matchesQuery = measureKept, measureText, widestOf, matchesQuery

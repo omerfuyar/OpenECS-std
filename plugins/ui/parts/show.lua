@@ -18,7 +18,7 @@ local scrollIntoView, rowParts, keyList, handleKeyDown = shared.scrollIntoView, 
 local hideTooltip, followTooltip, inspected = shared.hideTooltip, shared.followTooltip, shared.inspected
 local paintInspector, handlePointerMove, handlePointerDown = shared.paintInspector, shared.handlePointerMove, shared.handlePointerDown
 local handlePointerUp, handleMenuDown, handleMenuUp = shared.handlePointerUp, shared.handleMenuDown, shared.handleMenuUp
-local handleDrop, context = shared.handleDrop, shared.context
+local handleDrop, context, isOpen = shared.handleDrop, shared.context, shared.isOpen
 
 -- handles a panel's event: calls the callbacks of the elements it reaches
 local function handleEventIn(panel, event)
@@ -334,6 +334,12 @@ function services.show(panel, surface, root)
     border = border == nil and "frame" or border or nil
     root = elements.column({ background = background, border = border, grow = 1 }, { root })
   end
+
+  -- a panel's number finds it once its handle may be gone, for isOpen
+  if not state.popup then
+    state.id = panel.id
+  end
+
   local width, height = surface.width / surface.scale, surface.height / surface.scale
   state.scale, state.height = surface.scale, height
   vars.textScale = surface.scale
@@ -556,9 +562,10 @@ end
 function services.inspect()
   vars.inspecting = not vars.inspecting
 
-  -- a panel whose plugin did not call ui.forget may be gone
-  for panel in pairs(panels) do
-    pcall(panel.redraw, panel)
+  for panel, state in pairs(panels) do
+    if isOpen(panel, state) then
+      panel:redraw()
+    end
   end
 end
 

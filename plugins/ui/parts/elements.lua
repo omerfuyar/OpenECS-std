@@ -6,6 +6,7 @@ local vars = shared.vars
 local ecs, newTable, clearTable, size, PROPS = shared.ecs, shared.newTable, shared.clearTable, shared.size, shared.PROPS
 local styles, fontSize, fontOf, measureText, inside = shared.styles, shared.fontSize, shared.fontOf, shared.measureText, shared.inside
 local clamp, snap, shallowCopy, ellipsize, widestOf = shared.clamp, shared.snap, shared.shallowCopy, shared.ellipsize, shared.widestOf
+local panelState, isOpen, context = shared.panelState, shared.isOpen, shared.context
 
 -- a number field's or slider's number, kept from min to max and rounded to step from min, or from 0
 local function snapNumber(node, number)
@@ -1077,7 +1078,7 @@ end
 
 -- a field for the path of a file, with a button that opens the system's file dialog; dialog is "openFile", "saveFile" or "openFolder", and pattern
 -- the extensions the dialog shows, such as "ttf;otf"; location is where the dialog starts, a folder or a file, else at the field's path; the
--- chosen path goes to onChange and onSubmit, as if it were typed and Return pressed
+-- chosen path goes to onChange and onSubmit, as if it were typed and Return pressed, unless the panel closed while the dialog waited
 function elements.path(text, props)
   props = props or {}
   ecs.check(props.id, "A path needs an id, which keeps what is typed.")
@@ -1092,16 +1093,25 @@ function elements.path(text, props)
     end
   end
 
+  local function choose(path)
+    if path ~= text and props.onChange then
+      props.onChange(path)
+    end
+
+    if props.onSubmit then
+      props.onSubmit(path)
+    end
+  end
+
   local browse = elements.button("…", { id = props.id .. ":browse", tooltip = "Browse", onClick = function()
+    local host = vars.host
+    local state = panelState(host)
     local filters = props.pattern and { { name = props.pattern, pattern = props.pattern } } or nil
     local location = props.location or (text ~= nil and text ~= "" and text) or nil
     local ok, message = ecs.dialog.show({ type = props.dialog or "openFile", filters = filters, location = location }, function(files)
-      if files and files[1] and files[1] ~= text and props.onChange then
-        props.onChange(files[1])
-      end
-
-      if files and files[1] and props.onSubmit then
-        props.onSubmit(files[1])
+      -- the panel may be closed by now, or another since its plugin reloaded
+      if files and files[1] and isOpen(host, state) then
+        context.within(host, choose, files[1])
       end
     end)
 
