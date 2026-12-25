@@ -15,6 +15,7 @@ local stopEditing, leaveField = shared.stopEditing, shared.leaveField
 local startEditing, revealItem, handleTyping = shared.startEditing, shared.revealItem, shared.handleTyping
 local openDropdown, openColorPicker = shared.openDropdown, shared.openColorPicker
 local scrollIntoView, rowParts, keyList, handleKeyDown = shared.scrollIntoView, shared.rowParts, shared.keyList, shared.handleKeyDown
+local scrollableAcross, scrollTo = shared.scrollableAcross, shared.scrollTo
 local hideTooltip, followTooltip, inspected = shared.hideTooltip, shared.followTooltip, shared.inspected
 local paintInspector, handlePointerMove, handlePointerDown = shared.paintInspector, shared.handlePointerMove, shared.handlePointerDown
 local handlePointerUp, handleMenuDown, handleMenuUp = shared.handlePointerUp, shared.handleMenuDown, shared.handleMenuUp
@@ -88,19 +89,32 @@ local function handleEventIn(panel, event)
     return panned
   elseif event.type == "wheel" then
     -- the wheel scrolls the innermost scroll element under the pointer, or zooms the board; across, as Shift turns it, it moves a board's
-    -- view sideways, and a scroll element, which scrolls only up and down, lets it pass
+    -- view sideways, or a scroll element that scrolls sideways, and passes the others by
     local across, down = event.scrollX or 0, event.scrollY or 0
-    local scroll = find(state.root, x, y, function(node)
-      return (down ~= 0 and scrollable(node)) or node.type == "board"
+    local scroll = down ~= 0 and find(state.root, x, y, function(node)
+      return scrollable(node) or node.type == "board"
     end)
 
-    if scroll and scroll.type == "board" and down == 0 then
-      return board.slide(panel, scroll, across * size.wheelStep)
-    elseif scroll and scroll.type == "board" then
+    if scroll and scroll.type == "board" then
       return board.zoom(panel, scroll, x, y, down)
-    elseif scroll then
-      local farthest = math.max(0, (scroll.layout.contentHeight or 0) - (scroll.layout.height or 0))
-      state.scroll[scroll.id] = clamp((state.scroll[scroll.id] or 0) - down * size.wheelStep, 0, farthest)
+    end
+
+    -- a swipe on a touchpad may go down and across at once
+    local aside = across ~= 0 and find(state.root, x, y, function(node)
+      return scrollableAcross(node) or node.type == "board"
+    end)
+
+    if aside and aside.type == "board" then
+      return board.slide(panel, aside, across * size.wheelStep)
+    elseif aside then
+      scrollTo(state, aside, (state.across[aside.id] or 0) + across * size.wheelStep, true)
+    end
+
+    if scroll then
+      scrollTo(state, scroll, (state.scroll[scroll.id] or 0) - down * size.wheelStep)
+    end
+
+    if scroll or aside then
       panel:redraw()
       return true
     end
@@ -218,18 +232,19 @@ function inside.followCursor(state, root)
 
   -- on a board, a scroll element around the board is not measured as the field is
   local around = findAround(root, field.id, function(node)
-    return scrollable(node) and node.layout.board == field.layout.board
+    return (scrollable(node) or scrollableAcross(node)) and node.layout.board == field.layout.board
   end, nil)
 
   local moved = false
 
   for _, scroll in ipairs({ field, around }) do
-    if scrollable(scroll) then
-      -- the cursor's line, with the room that a field has above its first line and below its last
-      local cursor, offset = cursorRect(field, state), scroll.layout.offset
-      scrollIntoView(state, scroll, { layout = { y = cursor.y - size.paddingY, height = cursor.height + 2 * size.paddingY } })
-      scroll.layout.offset = state.scroll[scroll.id]
-      moved = moved or scroll.layout.offset ~= offset
+    if scrollable(scroll) or scrollableAcross(scroll) then
+      -- the cursor's line, with the room that a field has above its first line and below its last, and beside its text
+      local cursor, offset, across = cursorRect(field, state), scroll.layout.offset, scroll.layout.across
+      scrollIntoView(state, scroll, { layout = { x = cursor.x - size.paddingX, y = cursor.y - size.paddingY, width = cursor.width + 2 * size.paddingX,
+        height = cursor.height + 2 * size.paddingY } })
+      scroll.layout.offset, scroll.layout.across = state.scroll[scroll.id], across and state.across[scroll.id]
+      moved = moved or scroll.layout.offset ~= offset or scroll.layout.across ~= across
     end
   end
 
@@ -299,6 +314,10 @@ end
 local function keepScrollOffsets(node, state)
   if node.layout.contentHeight then
     state.scroll[node.id] = node.layout.offset
+  end
+
+  if node.layout.contentWidth then
+    state.across[node.id] = node.layout.across
   end
 
   -- a scroll element on a board moves where the board's view puts it, so its pixels are not moved as it scrolls

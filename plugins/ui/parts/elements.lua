@@ -285,6 +285,7 @@ end
 -- A long list gives count, its number of items, and only the items that ui.range names, from first: the others take their room without being built
 function elements.list(props, children)
   local node = elements.scroll(props, children)
+  ecs.check(not node.horizontal, "A list does not scroll sideways; put it in a scroll element that does.")
   -- a list's onClick gets a clicked item, not a click on the list, so the list itself is not clicked as a container with onClick is
   node.onItemClick, node.onClick = node.onClick, nil
   node.items = {}

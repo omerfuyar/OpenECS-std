@@ -82,7 +82,7 @@ for kind, names in pairs({
   lua = "open up colors lines x y wires onChange onSubmit onSelect onToggle onMark onLink onMove",
   all = "id style tooltip tooltips keys selectable title selected sort ascending vertical wrap label look min max step digits smooth columns rows valid "
     .. "alpha secret disabled placeholder dialog pattern location results folders count first wrapMark maxLines gutter slot icon fold fill fills unit note cursor "
-    .. "maxHeight marquee anchor side shape grid minZoom maxZoom onClick onOpen onSort onMenu onDrop onDragOver onDrag",
+    .. "maxHeight horizontal marquee anchor side shape grid minZoom maxZoom onClick onOpen onSort onMenu onDrop onDragOver onDrag",
 }) do
   for name in names:gmatch("%S+") do
     PROPS[name] = kind == "all" or kind
@@ -117,7 +117,7 @@ local function panelState(panel)
   local state = panels[panel]
 
   if not state then
-    state = { scroll = {}, scale = 1, taken = {}, lists = {}, revealed = {}, folds = {}, sections = {}, generation = 0 }
+    state = { scroll = {}, across = {}, scale = 1, taken = {}, lists = {}, revealed = {}, folds = {}, sections = {}, generation = 0 }
     panels[panel] = state
   end
 

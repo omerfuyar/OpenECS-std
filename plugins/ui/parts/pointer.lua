@@ -8,6 +8,7 @@ local TOOLTIP_DELAY, TAKES_TYPING, measureText, board = shared.TOOLTIP_DELAY, sh
 local inside, lineHeight, clamp, snapNumber = shared.inside, shared.lineHeight, shared.clamp, shared.snapNumber
 local formatNumber, thumb, choiceRects, find = shared.formatNumber, shared.thumb, shared.choiceRects, shared.find
 local interactive, scrollable, isListItem, isList = shared.interactive, shared.scrollable, shared.isListItem, shared.isList
+local scrollableAcross, scrollSpan, scrollTo = shared.scrollableAcross, shared.scrollSpan, shared.scrollTo
 local findById, call, leaveField, startEditing = shared.findById, shared.call, shared.leaveField, shared.startEditing
 local activate, positionAt, slide = shared.activate, shared.positionAt, shared.slide
 
@@ -328,19 +329,12 @@ local function handlePointerMove(panel, state, x, y, shift)
 
   -- the element whose bar is dragged may be gone since the press, or scroll no longer, when the view changed; the drag ends then
   local dragged = state.dragging and findById(root, state.dragging)
-  dragged = dragged and scrollable(dragged) and dragged or nil
+  dragged = dragged and (state.dragAcross and scrollableAcross or scrollable)(dragged) and dragged or nil
   state.dragging = dragged and state.dragging or nil
 
   if dragged then
-    local node = dragged
-    x, y = board.into(node, x, y)
-    local _, length = thumb(node)
-    local travel = node.layout.height - length
-
-    if travel > 0 then
-      local farthest = math.max(0, node.layout.contentHeight - node.layout.height)
-      state.scroll[node.id] = clamp((y - node.layout.y - state.grab) / travel * farthest, 0, farthest)
-    end
+    x, y = board.into(dragged, x, y)
+    inside.dragThumb(state, dragged, (state.dragAcross and x or y) - state.grab, state.dragAcross)
 
     panel:redraw()
     return true
@@ -456,19 +450,28 @@ local function handlePointerMove(panel, state, x, y, shift)
   return hover ~= nil
 end
 
--- a press on a scroll bar grabs its thumb, or moves the thumb there first
-local function grabScrollbar(panel, state, scroll, y)
-  local box = scroll.layout
-  local start, length = thumb(scroll)
-  local travel = box.height - length
+-- scrolls an element so that its thumb starts at a place along its height, or along its width across
+function inside.dragThumb(state, scroll, start, across)
+  local view, farthest = scrollSpan(scroll, across)
+  local _, length = thumb(scroll, across)
+  local travel = view - length
 
-  if y < start or y >= start + length then
-    local farthest = math.max(0, box.contentHeight - box.height)
-    start = clamp(y - length / 2, box.y, box.y + travel)
-    state.scroll[scroll.id] = travel > 0 and clamp((start - box.y) / travel * farthest, 0, farthest) or 0
+  if travel > 0 then
+    scrollTo(state, scroll, (start - (across and scroll.layout.x or scroll.layout.y)) / travel * farthest, across)
+  end
+end
+
+-- a press on a scroll bar grabs its thumb, or moves the thumb there first; at is where along the bar the press is
+local function grabScrollbar(panel, state, scroll, at, across)
+  local start, length = thumb(scroll, across)
+
+  if at < start or at >= start + length then
+    local first, view = across and scroll.layout.x or scroll.layout.y, (scrollSpan(scroll, across))
+    start = clamp(at - length / 2, first, first + view - length)
+    inside.dragThumb(state, scroll, start, across)
   end
 
-  state.dragging, state.grab = scroll.id, y - start
+  state.dragging, state.dragAcross, state.grab = scroll.id, across, at - start
   panel:redraw()
   return true
 end
@@ -506,7 +509,18 @@ local function handlePointerDown(panel, state, event, x, y)
   end
 
   if scroll and scrollX >= scroll.layout.x + scroll.layout.width - size.scrollbarWidth then
-    return grabScrollbar(panel, state, scroll, scrollY)
+    return grabScrollbar(panel, state, scroll, scrollY, false)
+  end
+
+  -- the bar at the bottom of what scrolls sideways
+  local aside = find(root, x, y, scrollableAcross)
+
+  if aside then
+    local alongX, alongY = board.into(aside, x, y)
+
+    if alongY >= aside.layout.y + aside.layout.height - size.scrollbarWidth then
+      return grabScrollbar(panel, state, aside, alongX, true)
+    end
   end
 
   -- a press on a board chooses and moves its blocks, but on an element in a block, which takes it as elsewhere

@@ -11,6 +11,7 @@ local listKept, itemSpan, selection = shared.listKept, shared.itemSpan, shared.s
 local choiceRects, sliderValue, linkSpans = shared.choiceRects, shared.sliderValue, shared.linkSpans
 local movedCursor = shared.movedCursor
 local interactive, linkAt, scrollable, isListItem = shared.interactive, shared.linkAt, shared.scrollable, shared.isListItem
+local scrollableAcross, scrollTo, viewHeightOf = shared.scrollableAcross, shared.scrollTo, shared.viewHeightOf
 local isList, findById, findAround, call, stopEditing = shared.isList, shared.findById, shared.findAround, shared.call, shared.stopEditing
 local leaveField, combination, MODIFIER_KEYS = shared.leaveField, shared.combination, shared.MODIFIER_KEYS
 local openDropdown, openColorPicker = shared.openDropdown, shared.openColorPicker
@@ -225,7 +226,7 @@ local function tabOrder(node, list, target)
   end
 
   -- a pin is dragged, and takes no keys, and an item that no click acts on is no more than its text
-  if chooses(node) or scrollable(node) or node.type == "board" or (interactive(node) and node.type ~= "pin" and (not item or node.onClick ~= nil)) then
+  if chooses(node) or scrollable(node) or scrollableAcross(node) or node.type == "board" or (interactive(node) and node.type ~= "pin" and (not item or node.onClick ~= nil)) then
     list[#list + 1] = node
   end
 
@@ -236,11 +237,18 @@ local function tabOrder(node, list, target)
   return list
 end
 
--- scrolls a scroll element so that an element in it shows whole, or its top when it is taller than the scroll element
+-- scrolls a scroll element so that an element in it shows whole, or its top when it is taller than the scroll element; one that scrolls
+-- sideways shows it whole across too, and stays where it is for an element that is wider than it
 local function scrollIntoView(state, scroll, node)
   local top = node.layout.y - scroll.layout.y + scroll.layout.offset
   local offset = state.scroll[scroll.id] or 0
-  state.scroll[scroll.id] = math.min(math.max(offset, top + node.layout.height - scroll.layout.height), top)
+  state.scroll[scroll.id] = math.min(math.max(offset, top + node.layout.height - viewHeightOf(scroll)), top)
+
+  if scroll.layout.across and node.layout.width <= scroll.layout.viewWidth then
+    local left = node.layout.x - scroll.layout.x + scroll.layout.across
+    local across = state.across[scroll.id] or 0
+    state.across[scroll.id] = math.min(math.max(across, left + node.layout.width - scroll.layout.viewWidth), left)
+  end
 end
 
 -- scrolls a list so that an item shows: one that is built as it is, and another by the heights the list keeps, and again at the next show,
@@ -453,28 +461,30 @@ local function activateItem(list, index)
 end
 
 -- scrolls the scroll element that has the keys, or holds the element that has them: the arrows by a line, Page Up and Page Down by a page less a line,
--- and Home and End to its ends; a list's arrows choose its items instead
+-- and Home and End to its ends; Left and Right scroll one that scrolls sideways; a list's arrows choose its items instead
 local function scrollWithKey(state, node, key)
+  local across = key == "Left" or key == "Right"
+  local scrolls = across and scrollableAcross or scrollable
+
   local function isScroll(candidate)
-    return candidate.type == "scroll"
+    return candidate.type == "scroll" and (not across or scrolls(candidate))
   end
 
   local scroll = node and (isScroll(node) and node or findAround(state.root, node.id, isScroll, nil))
 
-  if not scroll or not scrollable(scroll) then
+  if not scroll or not scrolls(scroll) then
     return false
   end
 
   local line = lineHeight(fontOf(scroll), fontSize())
-  local page = math.max(scroll.layout.height - line, line)
-  local steps = { Up = -line, Down = line, PageUp = -page, PageDown = page, Home = -math.huge, End = math.huge }
+  local page = math.max(viewHeightOf(scroll) - line, line)
+  local steps = { Up = -line, Down = line, PageUp = -page, PageDown = page, Home = -math.huge, End = math.huge, Left = -line, Right = line }
 
   if not steps[key] then
     return false
   end
 
-  local farthest = scroll.layout.contentHeight - scroll.layout.height
-  state.scroll[scroll.id] = clamp((state.scroll[scroll.id] or 0) + steps[key], 0, farthest)
+  scrollTo(state, scroll, ((across and state.across or state.scroll)[scroll.id] or 0) + steps[key], across)
   return true
 end
 

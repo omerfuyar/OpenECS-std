@@ -9,7 +9,7 @@ local fontSizeOf, fontOf, measureText, board, inside = shared.fontSizeOf, shared
 local lineHeight, clamp, ellipsize, spanFont = shared.lineHeight, shared.clamp, shared.ellipsize, shared.spanFont
 local loadImageCached, snapNumber, readNumber, CONTAINERS = shared.loadImageCached, shared.snapNumber, shared.readNumber, shared.CONTAINERS
 local choiceWidths, fieldView, shownLines = shared.choiceWidths, shared.fieldView, shared.shownLines
-local widthOf, cursorRect = shared.widthOf, shared.cursorRect
+local widthOf, cursorRect, viewHeightOf = shared.widthOf, shared.cursorRect, shared.viewHeightOf
 
 local function contains(node, x, y)
   local box = node.layout
@@ -24,16 +24,41 @@ end
 
 -- whether an element scrolls: a scroll element whose content is taller than it, or a field that is edited and has more lines than it shows
 local function scrollable(node)
-  return node.layout.contentHeight ~= nil and node.layout.contentHeight > node.layout.height
+  return node.layout.contentHeight ~= nil and node.layout.contentHeight > viewHeightOf(node)
 end
 
--- the top and the length of the thumb of an element that scrolls, along its height
-local function thumb(node)
+-- whether a scroll element scrolls sideways: one with horizontal = true whose content is wider than it
+local function scrollableAcross(node)
+  return node.layout.contentWidth ~= nil and node.layout.contentWidth > node.layout.viewWidth
+end
+
+-- the length of what an element that scrolls shows, how far its content goes on beyond it, and where it is there, down its height, or across
+-- its width
+local function scrollSpan(node, across)
   local box = node.layout
-  local length = math.max(math.min(size.thumbMin, box.height), box.height * box.height / box.contentHeight)
-  local travel = box.contentHeight - box.height
-  local start = travel > 0 and (box.height - length) * box.offset / travel or 0
-  return box.y + start, length
+
+  if across then
+    return box.viewWidth, math.max(0, box.contentWidth - box.viewWidth), box.across
+  end
+
+  local view = viewHeightOf(node)
+  return view, math.max(0, box.contentHeight - view), box.offset
+end
+
+-- scrolls an element to a place in its content, from its start to as far as it goes, down or across
+local function scrollTo(state, node, offset, across)
+  local _, farthest = scrollSpan(node, across)
+  local offsets = across and state.across or state.scroll
+  offsets[node.id] = clamp(offset, 0, farthest)
+end
+
+-- the start and the length of the thumb of an element that scrolls, along its height, or along its width across
+local function thumb(node, across)
+  local box = node.layout
+  local view, travel, offset = scrollSpan(node, across)
+  local length = math.max(math.min(size.thumbMin, view), view * view / (view + travel))
+  local start = travel > 0 and (view - length) * offset / travel or 0
+  return (across and box.x or box.y) + start, length
 end
 
 -- the first and the last byte positions of the selection of the edited field, or nil when nothing is selected; last is the position after it
@@ -200,8 +225,17 @@ local function paintThumb(node, surface, state)
   local x = box.x + box.width - size.scrollbarWidth
   local width = size.scrollbarWidth - 2
   local over = state.hover == node and (state.pointerX or 0) >= x
-  local color = state.dragging == node.id and "accent" or over and "buttonHover" or "button"
+  local color = state.dragging == node.id and not state.dragAcross and "accent" or over and "buttonHover" or "button"
   draw.rounded(surface, x + 1, start + 1, width, length - 2, width / 2, color)
+end
+
+-- the bar along the bottom of an element that scrolls sideways, as the one at its right
+local function paintThumbAcross(node, surface, state)
+  local box = node.layout
+  local start, length = thumb(node, true)
+  local height = size.scrollbarWidth - 2
+  local color = state.dragging == node.id and state.dragAcross and "accent" or "button"
+  draw.rounded(surface, start + 1, box.y + box.height - size.scrollbarWidth + 1, length - 2, height, height / 2, color)
 end
 
 -- the lines of a field in view, with the selection and the cursor of the edited one; the last line that a field shows of more while it is not
@@ -588,10 +622,14 @@ end
 -- the children of a scroll element draw inside it only, and its scroll bar over them
 local function paintScroll(node, surface, state)
   local box = node.layout
-  inside.clip(surface, box.x, box.y, box.width, box.height, inside.scroll, node, state)
+  inside.clip(surface, box.x, box.y, box.viewWidth or box.width, viewHeightOf(node), inside.scroll, node, state)
 
   if scrollable(node) then
     paintThumb(node, surface, state)
+  end
+
+  if scrollableAcross(node) then
+    paintThumbAcross(node, surface, state)
   end
 end
 
@@ -911,13 +949,26 @@ local function firstWhere(node, test)
   end
 end
 
+-- whether a point in a scroll element that scrolls sideways is on one of its bars, or the room beside it, where its content does not show
+local function onBars(node, x, y)
+  local box = node.layout
+
+  if not box.viewWidth then
+    return false
+  elseif box.board then
+    x, y = board.point(box.board, x, y)
+  end
+
+  return x >= box.x + box.viewWidth or y >= box.y + box.viewHeight
+end
+
 -- the innermost element at a point that passes a test; scrolled content counts only where it shows
 local function find(node, x, y, test)
   if not contains(node, x, y) then
     return nil
   end
 
-  for i = #(node.children or {}), 1, -1 do
+  for i = onBars(node, x, y) and 0 or #(node.children or {}), 1, -1 do
     local found = find(node.children[i], x, y, test)
 
     if found then
@@ -1036,4 +1087,4 @@ shared.contains, shared.thumb, shared.selection, shared.choiceRects = contains, 
 shared.sliderValue, shared.paint = sliderValue, paint
 shared.linkSpans, shared.readColor, shared.firstWhere, shared.find, shared.interactive = linkSpans, readColor, firstWhere, find, interactive
 shared.linkAt, shared.scrollable, shared.isListItem, shared.isList, shared.findById = linkAt, scrollable, isListItem, isList, findById
-shared.findAround = findAround
+shared.findAround, shared.scrollableAcross, shared.scrollSpan, shared.scrollTo = findAround, scrollableAcross, scrollSpan, scrollTo

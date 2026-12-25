@@ -34,6 +34,16 @@ local function paddingOf(node)
   return node.padding or 0
 end
 
+-- the room that a scroll bar takes from what scrolls beside it, or above it
+local function barRoom()
+  return size.scrollbarWidth + 4
+end
+
+-- the height that what scrolls in an element shows in: the element's, less the bar below what scrolls sideways
+local function viewHeightOf(node)
+  return node.layout.viewHeight or node.layout.height
+end
+
 -- an element's part of the room that its parent has left; 0 for one that does not grow
 local function growOf(node)
   return node.grow == true and 1 or node.grow or 0
@@ -222,11 +232,11 @@ local function measureChildren(node, state, room)
   end
 
   -- a column's children may take its width less its padding, and a scroll element's less its scroll bar too when its content does not fit,
-  -- which arrange finds; a row's take what they need
+  -- which arrange finds; a row's take what they need, and those of a scroll element that scrolls sideways too
   local inner = nil
 
-  if not horizontal(node) and width then
-    inner = width - 2 * paddingOf(node) - (besideBar[node] and size.scrollbarWidth + 4 or 0)
+  if not horizontal(node) and width and not node.horizontal then
+    inner = width - 2 * paddingOf(node) - (besideBar[node] and barRoom() or 0)
   end
 
   -- whether a control of a row starts from no width, so the row may be too narrow for its controls though the widths have room
@@ -735,6 +745,15 @@ function measure(node, state, room)
     -- inside another shows its content whole
     if node.type == "scroll" then
       layout.contentHeight = height
+
+      -- one that scrolls sideways needs little width too, and room below its content for the bar when that does not fit
+      if node.horizontal then
+        local given = innerWidthOf(node, room)
+        layout.contentWidth = width
+        height += (given and width > given) and barRoom() or 0
+        width = 0
+      end
+
       height = math.min(height, node.maxHeight or node.nested and math.huge or 0)
     end
   end
@@ -749,7 +768,19 @@ local arrange
 
 -- how far down its content an element that scrolls shows, up to as far as the content goes
 local function offsetOf(node, state)
-  return clamp(state.scroll[node.id] or 0, 0, math.max(0, node.layout.contentHeight - node.layout.height))
+  return clamp(state.scroll[node.id] or 0, 0, math.max(0, node.layout.contentHeight - viewHeightOf(node)))
+end
+
+-- the part of a scroll element that its content shows in, when it scrolls sideways: a bar takes its room only from content that does not fit,
+-- and what it takes may make the other bar needed
+local function arrangeView(node, state, width, height)
+  local layout, bar = node.layout, barRoom()
+  local wide = layout.contentWidth > width
+  local tall = layout.contentHeight > height - (wide and bar or 0)
+  wide = wide or (tall and layout.contentWidth > width - bar)
+  tall = tall or (wide and layout.contentHeight > height - bar)
+  layout.viewWidth, layout.viewHeight = width - (tall and bar or 0), height - (wide and bar or 0)
+  layout.across = clamp(state.across[node.id] or 0, 0, math.max(0, layout.contentWidth - layout.viewWidth))
 end
 
 -- places the children of a row from first to last beside each other, from x: the growing ones share the room that the children leave of the
@@ -847,7 +878,9 @@ function arrange(node, x, y, width, height, state)
   -- the content of a scroll element is as tall as it needs, and moves up by the offset; content that does not fit is measured again beside
   -- the scroll bar, which takes its room only then, so content that fits keeps the whole width
   if node.type == "scroll" then
-    if layout.contentHeight > height and not layout.besideBar then
+    if node.horizontal then
+      arrangeView(node, state, width, height)
+    elseif layout.contentHeight > height and not layout.besideBar then
       besideBar[node], layout.measured = true, false
       measure(node, state, layout.room or width)
       besideBar[node] = nil
@@ -857,8 +890,11 @@ function arrange(node, x, y, width, height, state)
 
     layout.offset = offsetOf(node, state)
 
-    if layout.contentHeight > height then
-      innerWidth = innerWidth - size.scrollbarWidth - 4
+    if node.horizontal then
+      innerX, innerWidth = innerX - layout.across, math.max(layout.contentWidth, layout.viewWidth) - 2 * padding
+      innerHeight = layout.viewHeight - 2 * padding
+    elseif layout.contentHeight > height then
+      innerWidth -= barRoom()
     end
 
     innerY -= layout.offset
@@ -905,4 +941,5 @@ function arrange(node, x, y, width, height, state)
 end
 
 shared.CONTAINERS, shared.paddingOf, shared.choiceWidths, shared.measure = CONTAINERS, paddingOf, choiceWidths, measure
+shared.viewHeightOf = viewHeightOf
 shared.listKept, shared.itemHeight, shared.itemSpan, shared.arrange = listKept, itemHeight, itemSpan, arrange
