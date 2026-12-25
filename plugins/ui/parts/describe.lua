@@ -167,8 +167,8 @@ local function build(panel, description)
           taken[id .. "\0" .. callback] = { value = value, mark = second, on = third }
         elseif callback == "onRename" then
           taken[id .. "\0" .. callback] = { value = value, name = second }
-        elseif elementType == "board" and callback == "onSelect" then
-          -- a board's choice: a block's id, how it chose, and the blocks between
+        elseif (elementType == "board" or elementType == "list") and callback == "onSelect" then
+          -- a board's or a list's choice: a block's id or an item's number, how it chose, and those between
           taken[id .. "\0" .. callback] = { value = value, how = second, between = third }
         elseif callback == "onChange" then
           taken[id .. "\0" .. callback] = { value = value, dragging = second == true }
@@ -211,6 +211,8 @@ local function build(panel, description)
       children[i] = build(panel, child)
     end
 
+    -- a list of which several items may be chosen gives them all
+    props.selected = elementType == "list" and description.selected or props.selected
     return make(props, children)
   elseif takes == "choices" then
     return make(description.selected, description.choices, props)

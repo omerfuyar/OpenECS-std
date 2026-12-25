@@ -7,7 +7,7 @@ local board, inside, lineHeight, clamp = shared.board, shared.inside, shared.lin
 local isEnter, nextCharacter, previousCharacter = shared.isEnter, shared.nextCharacter, shared.previousCharacter
 local wordStartBefore, wordEndAfter, snapNumber = shared.wordStartBefore, shared.wordEndAfter, shared.snapNumber
 local formatNumber, readNumber, CONTAINERS, paddingOf = shared.formatNumber, shared.readNumber, shared.CONTAINERS, shared.paddingOf
-local listKept, itemSpan, selection = shared.listKept, shared.itemSpan, shared.selection
+local listKept, rowOf, itemSpan, selection = shared.listKept, shared.rowOf, shared.itemSpan, shared.selection
 local choiceRects, sliderValue, linkSpans = shared.choiceRects, shared.sliderValue, shared.linkSpans
 local movedCursor = shared.movedCursor
 local interactive, linkAt, scrollable, isListItem = shared.interactive, shared.linkAt, shared.scrollable, shared.isListItem
@@ -358,9 +358,15 @@ local function nudgeSlider(node, forward)
   end
 end
 
--- chooses the item of a list a number of items away from the chosen one, and scrolls it into view; a search that keeps the keys gives
--- searching, and starts from the list of the panel whose item is chosen, its results' list or one after it
-function moveSelection(state, list, step, searching)
+-- how many items a list shows beside each other: 1, or its columns
+local function columnsOf(list)
+  return list.tiled and list.layout.tiles.columns or 1
+end
+
+-- chooses the item of a list below the chosen one, with step 1, or above it, with -1, or in a list with columns the one after or before it, with
+-- sideways, and scrolls it into view; a search that keeps the keys gives searching, and starts from the list of the panel whose item is chosen, its
+-- results' list or one after it
+function moveSelection(state, list, step, searching, sideways)
   local lists, at = {}, nil
 
   local function collect(node)
@@ -389,9 +395,17 @@ function moveSelection(state, list, step, searching)
     end
   end
 
-  -- Down on the last item, or Up on the first, gives the keys to the next list of the panel, or the one before, that has items, and
-  -- chooses its first item, or its last, so a window of sections, each with a list, is walked as one list (DESIGN 5)
-  if list.selected and (list.selected + step < 1 or list.selected + step > list.count) then
+  -- the item to choose: Down from the row before the last, where the last has none below, goes to the last item
+  local columns = sideways and 1 or columnsOf(list)
+  local to = (list.selected or 0) + step * columns
+
+  if list.selected and to > list.count and rowOf(list.selected, columns) < rowOf(list.count, columns) then
+    to = list.count
+  end
+
+  -- Down on the last row, or Up on the first, gives the keys to the next list of the panel, or the one before, that has items, and
+  -- chooses its first item, or its last, in the same column, so a window of sections, each with a list, is walked as one list (DESIGN 5)
+  if list.selected and (to < 1 or to > list.count) then
     local index = at and at + step
 
     while index and lists[index] and lists[index].count == 0 do
@@ -401,7 +415,10 @@ function moveSelection(state, list, step, searching)
     local other = index and lists[index]
 
     if other then
-      local item = step > 0 and 1 or other.count
+      local across = sideways and 1 or columnsOf(other)
+      local column = math.min((list.selected - 1) % columns, across - 1)
+      local row = step > 0 and 1 or rowOf(other.count, across)
+      local item = math.min((row - 1) * across + 1 + column, other.count)
 
       if not searching then
         state.keyTarget, state.showRing = other.id, true
@@ -418,7 +435,7 @@ function moveSelection(state, list, step, searching)
     return
   end
 
-  local index = clamp(list.selected and list.selected + step or (step > 0 and 1 or list.count), 1, list.count)
+  local index = list.selected and to or (step > 0 and 1 or list.count)
   call(list.onSelect, index)
   revealItem(state, list, index)
 end
@@ -509,8 +526,8 @@ end
 
 -- handles a key press when no field is edited: Tab moves the keys, Return or Space presses the element that has them, Left and Right change a
 -- selector or a slider, and go through a text's links, Escape takes the keys away. In a list, Up and Down choose an item, Left and Right go
--- through the parts of the chosen one, Space presses the part, and Return opens or activates the item; in a tree, Right opens the chosen
--- node and Left closes it first, while the ring is on the node itself
+-- through the parts of the chosen one, Space presses the part, and Return opens or activates the item; in a list with columns, Left and Right
+-- choose the item beside it; in a tree, Right opens the chosen node and Left closes it first, while the ring is on the node itself
 local function handleKeyDown(panel, state, event)
   if event.key == "Tab" then
     return moveKeyTarget(panel, state, event.shift)
@@ -527,7 +544,7 @@ local function handleKeyDown(panel, state, event)
   local enter = isEnter(event) or event.key == "Space"
   local leftOrRight = event.key == "Left" or event.key == "Right"
   local links = node and node.type == "text" and #linkSpans(node) or 0
-  local parts = list and node == list and rowParts(list, {})
+  local parts = list and node == list and not list.tiled and rowParts(list, {})
   local column = parts and math.min(state.keyColumn or 0, #parts)
 
   if event.key == "Escape" and node then
@@ -558,6 +575,8 @@ local function handleKeyDown(panel, state, event)
     activate(panel, state, node, node.type ~= "text" and node.layout.x or nil)
   elseif list and chooses(list) and (event.key == "Up" or event.key == "Down") then
     moveSelection(state, list, event.key == "Up" and -1 or 1)
+  elseif list and list.tiled and chooses(list) and leftOrRight then
+    moveSelection(state, list, event.key == "Left" and -1 or 1, false, true)
   elseif not (list and isEnter(event) and activateItem(list, list.selected)) and not scrollWithKey(state, node, event.key) then
     return false
   end
@@ -586,4 +605,4 @@ inside.CURVE_BLENDS = { smooth = true, linear = true, steps = true }
 
 shared.startEditing, shared.activate = startEditing, activate
 shared.revealItem, shared.handleTyping, shared.scrollIntoView, shared.rowParts = revealItem, handleTyping, scrollIntoView, rowParts
-shared.keyList, shared.handleKeyDown, shared.slide = keyList, handleKeyDown, slide
+shared.keyList, shared.handleKeyDown, shared.slide, shared.chooses = keyList, handleKeyDown, slide, chooses

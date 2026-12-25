@@ -282,10 +282,17 @@ end
 
 -- a scroll element whose children are items to choose; children with selectable = false, such as headings, are not items. A window of
 -- sections gives each section a list of its own, and Up and Down go on from one list to the next (DESIGN 5).
--- A long list gives count, its number of items, and only the items that ui.range names, from first: the others take their room without being built
+-- A long list gives count, its number of items, and only the items that ui.range names, from first: the others take their room without being built.
+-- With columns, or columnWidth, the items stand beside each other, in rows, as tiles do
 function elements.list(props, children)
   local node = elements.scroll(props, children)
   ecs.check(not node.horizontal, "A list does not scroll sideways; put it in a scroll element that does.")
+  local columns, columnWidth = node.columns, node.columnWidth
+  ecs.check(columns == nil or type(columns) == "number" and columns >= 1 and columns % 1 == 0, "A list's columns are a whole number, from 1.")
+  ecs.check(columnWidth == nil or type(columnWidth) == "number" and columnWidth > 0, "A list's columnWidth is a width in layout units, above 0.")
+  ecs.check(columns == nil or columnWidth == nil, "A list takes columns, for as many, or columnWidth, for as many as fit, not both.")
+  -- a list with columns shows its items beside each other, in rows (measureTiles)
+  node.tiled = columns ~= nil or columnWidth ~= nil
   -- a list's onClick gets a clicked item, not a click on the list, so the list itself is not clicked as a container with onClick is
   node.onItemClick, node.onClick = node.onClick, nil
   node.items = {}
@@ -341,11 +348,15 @@ function elements.list(props, children)
       if (node.onItemClick or node.onOpen) and child.onClick == nil then
         child.onClick, child.acts = acts.item, true
       end
+    else
+      ecs.check(not node.tiled or built == 0, "In a list with columns, what is no item stands before the items.")
     end
   end
 
   -- the items not built take their room in two spaces, before and after the built ones, whose heights measure gives
-  if node.count then
+  if node.count and node.tiled then
+    node.last = node.first + built - 1
+  elseif node.count then
     node.last = node.first + built - 1
 
     if node.first > 1 then
@@ -375,6 +386,7 @@ end
 function elements.tree(nodes, props)
   props = props or {}
   ecs.check(props.id, "A tree needs an id, which keeps its offset.")
+  ecs.check(props.columns == nil and props.columnWidth == nil, "A tree's nodes stand below each other, so it takes no columns.")
   local open = props.open or {}
   local ids, parents, folders, items, depths = {}, {}, {}, {}, {}
 

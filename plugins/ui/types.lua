@@ -92,7 +92,9 @@
 ---@field marquee? { x: number, y: number, width: number, height: number } An optional selection rectangle in layout units painted over its scrolled content, such as for grid marquee selection.
 
 ---@class ui.ListProps: ui.ScrollProps
----@field selected? integer|integer[] The chosen item's number, from 1, or a list of the chosen ones' numbers, each highlighted; Up and Down move from the first.
+---@field columns? integer How many items stand beside each other, as tiles do, each as wide as its part of the list; the arrows choose in all four ways. What is no item stands above them.
+---@field columnWidth? number The width of an item, in layout units, in a list that shows as many beside each other as fit, in place of columns.
+---@field selected? integer|integer[] The chosen item's number, from 1, or a list of the chosen ones' numbers, each highlighted; the arrows move from the first.
 ---@field count? integer A long list's number of items, when its children are only the items that ui.range names; the others take their room without being built.
 ---@field first? integer The number of a long list's first child, from 1, as ui.range gives it.
 ---@field anchor? "start"|"end" Keeps the list's place as its items change: at this edge it stays there, so new items there show, and scrolled elsewhere the item at the top of its view stays in place. A scroll of the user's wins.
@@ -101,7 +103,7 @@
 ---@field onOpen? fun(item: integer) A double click on an item, or Return, gives its number.
 ---@field onMenu? fun(item: integer?, x: number, y: number) A right click gives the item under it, which a right press chose if it was not, or nil beside the items, and the place.
 ---@field onDrag? fun(item: integer): string?, any A press on an item and a move of the drag threshold give the item; the type and the value that it gives are dragged as the core's data, and nil drags nothing.
----@field onDrop? fun(item: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) Data dropped on an item gives it, and whether it landed on its upper or lower half, or the place that onDragOver gave; nil and nil beside the items.
+---@field onDrop? fun(item: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) Data dropped on an item gives it, and whether it landed on its upper or lower half, or its left or right one with columns, or the place that onDragOver gave; nil and nil beside the items.
 ---@field onDragOver? fun(item: integer?, where: "before"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil, string? Whether data dragged there may land, asked at each move and at the drop with what onDrop would get: false refuses it, with a text after it that says why by the pointer, nothing or true takes it, and over an item another where gives it that place, which the mark shows and onDrop gets.
 
 ---A section: a box that folds, its heading an arrow, an icon and a title over its children. Without open, ui keeps whether it is open in
