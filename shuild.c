@@ -25,15 +25,14 @@ static const SHUFlagChoice BUILD_TYPES[] = {{"Debug", NULL}, {"Release", NULL}, 
 /// @brief What the flags choose.
 static struct
 {
-    int type;                 // a BuildType
-    const char *output;       // OpenECS's build folder, such as ../build/Debug/, whose include/ holds the plugin interface
-    const char *dependencies; // OpenECS's built dependencies, such as ../.shu/Debug/dependencies/: SDL's headers in include/, its import libraries in lib/
-    const char *compiler;     // OpenECS's compiler, such as gcc, or x86_64-w64-mingw32-clang for Windows
-    bool windows;             // the compiler compiles for Windows
-    char *cache;              // shuild's cache, such as .shu/Debug/
-    char *cmakeCache;         // the CMake libraries' builds, a folder for each compiler, as CMake keeps the compiler it configured with, such as .shu/Debug/cmake/gcc/
-    bool help;                // print the help, and build nothing
-} CONFIG = {BuildType_Debug, NULL, NULL, "gcc", false, NULL, NULL};
+    int type;             // a BuildType
+    const char *output;   // OpenECS's build folder, such as ../build/Debug/, whose include/ holds the plugin interface
+    const char *compiler; // OpenECS's compiler, such as gcc, or x86_64-w64-mingw32-clang for Windows
+    bool windows;         // the compiler compiles for Windows
+    char *cache;          // shuild's cache, such as .shu/Debug/
+    char *cmakeCache;     // the CMake libraries' builds, a folder for each compiler, as CMake keeps the compiler it configured with, such as .shu/Debug/cmake/gcc/
+    bool help;            // print the help, and build nothing
+} CONFIG = {BuildType_Debug, NULL, "gcc", false, NULL, NULL};
 
 /// @brief A library of dependencies/ with many C files, which the build compiles into a static archive that a plugin's library takes.
 typedef struct Library
@@ -73,7 +72,6 @@ typedef struct PluginNeeds
     bool analyze;                 // its C files hold only its own code and headers, so the static analyzer can afford them
     const CMakeLibrary *cmake[3]; // the libraries it takes that CMake builds, ending with NULL
     const char *copies[9];        // files of dependencies/, each before the folder of the plugin's that it is copied into, ending with NULL
-    bool shared;                  // it calls the SDL that lies beside OpenECS, which OpenECS's build gives with -d
 } PluginNeeds;
 
 // curl is configured by a glue header, which HAVE_CONFIG_H names, in place of its configure script, for HTTP and HTTPS with mbedTLS
@@ -158,9 +156,9 @@ static const CMakeLibrary SPIRV_CROSS = {"SPIRV-Cross",
 // assertions, which open a window. The first build is for files, programs, threads and pictures, and the second has the devices too: sound, gamepads,
 // notifications and trays, which SDL_Quit would keep in every plugin
 #define SDL_FLAGS SECTION_FLAGS " -DSDL_dynapi_h_ -DSDL_DYNAMIC_API=0" // SDL has a file of C++ on Windows, for gamepads
-#define SDL_OPTIONS                                                                                                    \
-    "-DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF "                      \
-    "-DSDL_INSTALL=OFF -DSDL_VIDEO=OFF -DSDL_DUMMYVIDEO=OFF -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_GPU=OFF "                \
+#define SDL_OPTIONS                                                                                                   \
+    "-DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF "                     \
+    "-DSDL_INSTALL=OFF -DSDL_VIDEO=OFF -DSDL_DUMMYVIDEO=OFF -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_GPU=OFF "               \
     "-DSDL_RENDER=OFF -DSDL_CAMERA=OFF -DSDL_DIALOG=OFF -DSDL_HAPTIC=OFF -DSDL_SENSOR=OFF -DSDL_ASSERTIONS=disabled " \
     "\"-DCMAKE_C_FLAGS=" SDL_FLAGS "\" \"-DCMAKE_CXX_FLAGS=" SDL_FLAGS "\" "
 #define SDL_WINDOWS_LINKS "-lgdi32 -lwinmm -limm32 -lole32 -loleaut32 -lversion -luuid -lsetupapi -lhid"
@@ -182,8 +180,7 @@ static const CMakeLibrary SDL_TTF = {"SDL_ttf",
 // the folders of stb's headers and of the glue header for stb_ds, which every standard plugin includes from
 static const char *const STB_FOLDERS[] = {"stb", "other/stb"};
 
-// a standard plugin links nothing but OpenECS, and on Windows the system's libraries it uses; the code of its libraries is compiled into it. Only gpu still calls
-// the SDL beside OpenECS, for the GPU, which OpenECS and it share
+// a standard plugin links nothing but OpenECS, and on Windows the system's libraries it uses; the code of its libraries is compiled into it
 static const PluginNeeds PLUGIN_NEEDS[] = {
     // stb_image_resize2 copies two floats at once as one number of 8 bytes, also where only 4 bytes are aligned; each processor that OpenECS runs on allows it.
     // GCC 14 takes the last entry of its tables of functions for one past the end; the address sanitizer, which stays, sees it inside. stb_image_write shifts
@@ -200,7 +197,7 @@ static const PluginNeeds PLUGIN_NEEDS[] = {
     {"gltf", {"cgltf", "cglm/include", NULL}, NULL, {NULL}, {NULL}, false},
     {"cglm", {"cglm/include", NULL}, NULL, {NULL}, {NULL}, false},
     {"web", {NULL}, "-DCURL_STATICLIB", {&CURL, &MBEDTLS, &ZLIB, &ZSTD, &NGHTTP2, NULL}, {"crypt32", NULL}, true, {&SDL, NULL}},
-    {"gpu", {NULL}, NULL, {NULL}, {NULL}, true, {&GLSLANG, &SPIRV_CROSS, NULL}, {NULL}, true},
+    {"gpu", {NULL}, NULL, {NULL}, {NULL}, true, {&GLSLANG, &SPIRV_CROSS, NULL}},
     {"parse", {NULL}, NULL, {&YYJSON, &TOMLC17, NULL}, {NULL}, true},
     {"compress", {NULL}, NULL, {&MINIZIP, &ZLIB, &ZSTD, NULL}, {NULL}, true, {&SDL, NULL}},
     {"hash", {"xxHash", NULL}, NULL, {&MBEDTLS, &ZLIB, NULL}, {NULL}, false},
@@ -221,7 +218,6 @@ static const PluginNeeds PLUGIN_NEEDS[] = {
 // the flags, which shuild reads and prints the help of
 static const SHUFlag FLAGS[] = {
     SHU_FLAG_REQUIRED("-o", "--output", "FOLDER", &CONFIG.output, "OpenECS's build folder relative to this folder (e.g. ../build/Debug/)."),
-    SHU_FLAG_REQUIRED("-d", "--dependencies", "FOLDER", &CONFIG.dependencies, "OpenECS's built dependencies folder relative to this folder (e.g. ../.shu/Debug/dependencies/)."),
     SHU_FLAG_CHOICE("-b", "--build", "TYPE", &CONFIG.type, BUILD_TYPES, "Build type. (default 'Debug')"),
     SHU_FLAG_STRING("-c", "--compiler", "CC", &CONFIG.compiler, "Compiler or cross-compiler (such as x86_64-w64-mingw32-clang). (default 'gcc')"),
     SHU_FLAG_SWITCH("-h", "--help", &CONFIG.help, "Show this help message."),
@@ -282,11 +278,6 @@ static bool ReadArguments(int argc, char **argv)
     if (CONFIG.output[strlen(CONFIG.output) - 1] != '/')
     {
         SHU_UtilFail("The output folder does not end with /: " SHUM_LOG_VALUE("%s"), CONFIG.output);
-    }
-
-    if (CONFIG.dependencies[strlen(CONFIG.dependencies) - 1] != '/')
-    {
-        SHU_UtilFail("The dependencies' folder does not end with /: " SHUM_LOG_VALUE("%s"), CONFIG.dependencies);
     }
 
     return true;
@@ -646,17 +637,11 @@ static void BuildNative(const char *name, const char *root, const char *output)
             SHU_CompilerAddFlags(needs->flags);
         }
 
-        // the plugin interface, and what the standard plugins share, which each compiles into itself (DESIGN 1.3)
-        char *include = SHU_UtilFormat("%s%sinclude/", up, CONFIG.output);
-        char *common = SHU_UtilFormat("%sinclude/", up);
+        // the plugin interface, only for names in quotes, as the process plugin's process.h has the name of a header of Windows's (OpenECS DESIGN 10.10);
+        // and what the standard plugins share, which each compiles into itself (DESIGN 1.3)
         SHU_ModuleAddSourceFiles("./");
-        SHU_ModuleAddIncludeDirectories(include, common);
-
-        // the headers of the SDL beside OpenECS come from OpenECS's built dependencies (OpenECS DESIGN 17.2)
-        if (needs->shared)
-        {
-            SHU_CompilerAddFlags(SHU_UtilFormat("-isystem %s%sinclude", SHU_UtilGetScriptDirectory(), CONFIG.dependencies));
-        }
+        SHU_CompilerAddFlags(SHU_UtilFormat("-iquote \"%s\"", SHU_UtilGetPath(SHU_UtilFormat("%sinclude", CONFIG.output))));
+        SHU_ModuleAddIncludeDirectories(SHU_UtilFormat("%sinclude/", up));
 
         // stb_ds comes through its glue header stbDS.h; both are system headers, which keeps their warnings out
         for (usz i = 0; i < COUNT(STB_FOLDERS); i++)
@@ -676,18 +661,11 @@ static void BuildNative(const char *name, const char *root, const char *output)
             SHU_ModuleLinkLibraries(needs->libraries[i]->name);
         }
 
-        // a DLL calls OpenECS, and the SDL beside it, through their import libraries, in OpenECS's lib/ and its dependencies' (OpenECS DESIGN 17.2); elsewhere the
-        // calls are resolved when it is loaded
+        // a DLL calls OpenECS through its import library, in its lib/ (OpenECS DESIGN 17.2); elsewhere the calls are resolved when it is loaded
         if (CONFIG.windows)
         {
             SHU_ModuleAddLibraryDirectories(SHU_UtilFormat("%slib/", CONFIG.output));
             SHU_ModuleLinkLibraries("OpenECS");
-
-            if (needs->shared)
-            {
-                SHU_ModuleAddLibraryDirectories(SHU_UtilFormat("%slib/", CONFIG.dependencies));
-                SHU_ModuleLinkLibraries("SDL3_ttf", "SDL3");
-            }
 
             for (usz i = 0; needs->windowsLinks[i] != NULL; i++)
             {
@@ -721,7 +699,8 @@ static void BuildNative(const char *name, const char *root, const char *output)
                 SHU_CompilerAddLinkerFlags(SHU_UtilFormat("\"%s\"", CppLibrary()));
             }
 
-            SHU_CompilerAddLinkerFlags("-static-libgcc", "-Wl,--gc-sections");
+            // on Windows, GCC's libraries need its threads library too, a DLL that computers without MinGW do not have
+            SHU_CompilerAddLinkerFlags(CONFIG.windows ? "-static" : "-static-libgcc", "-Wl,--gc-sections");
 
             if (!CONFIG.windows)
             {
