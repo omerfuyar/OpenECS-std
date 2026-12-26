@@ -3,8 +3,9 @@
 // cgltf reads the files; a model's handle owns everything read, and frees it when the handle is gone. cglm does the matrix and quaternion math.
 
 #include "OpenECS.h"
+#include "Common.h"
 
-#include "SDL3/SDL.h"
+#include <stdckdint.h>
 
 #define CGLTF_IMPLEMENTATION
 #include "cgltf.h"
@@ -25,19 +26,6 @@ static struct
 {
     ECSPlugin plugin;
 } GLTF = {0};
-
-// cgltf allocates with SDL's allocator, as the plugin does
-static void *GltfAllocate(void *user, cgltf_size size)
-{
-    (void)user;
-    return SDL_malloc(size);
-}
-
-static void GltfDeallocate(void *user, void *pointer)
-{
-    (void)user;
-    SDL_free(pointer);
-}
 
 static const char *GltfResultText(cgltf_result result)
 {
@@ -73,7 +61,7 @@ static void *GltfLoad(const char *path, const char **retError)
         return nullptr;
     }
 
-    cgltf_options options = {.memory = {.alloc_func = GltfAllocate, .free_func = GltfDeallocate}};
+    cgltf_options options = {0};
     cgltf_data *data = nullptr;
     cgltf_result result = cgltf_parse_file(&options, fullPath, &data);
 
@@ -87,7 +75,7 @@ static void *GltfLoad(const char *path, const char **retError)
         result = cgltf_validate(data);
     }
 
-    GltfModel *model = result == cgltf_result_success ? SDL_calloc(1, sizeof(GltfModel)) : nullptr;
+    GltfModel *model = result == cgltf_result_success ? calloc(1, sizeof(GltfModel)) : nullptr;
 
     if (model == nullptr)
     {
@@ -106,9 +94,9 @@ static void GltfModelDestroy(void *object)
 {
     GltfModel *model = object;
     cgltf_free(model->data);
-    SDL_free(model->path);
-    SDL_free(model->result);
-    SDL_free(model);
+    free(model->path);
+    free(model->result);
+    free(model);
 }
 
 /// @brief Frees a model now, instead of when no one uses its handle.
@@ -202,7 +190,7 @@ static const cgltf_accessor *GltfFindAttributeNamed(const cgltf_primitive *primi
 {
     for (usz i = 0; primitive != nullptr && i < primitive->attributes_count; i++)
     {
-        if (SDL_strcmp(primitive->attributes[i].name, name) == 0)
+        if (strcmp(primitive->attributes[i].name, name) == 0)
         {
             return primitive->attributes[i].data;
         }
@@ -223,7 +211,7 @@ static SHUResult GltfDescribePrimitive(const cgltf_data *data, const cgltf_primi
 {
     // how the indices make shapes, as cgltf orders its primitive types
     static const char *const modes[] = {"triangles", "points", "lines", "lineLoop", "lineStrip", "triangles", "triangleStrip", "triangleFan"};
-    SHU_ReturnResult(GltfSetFieldString(retPrimitive, "mode", (usz)primitive->type < SDL_arraysize(modes) ? modes[primitive->type] : "triangles"));
+    SHU_ReturnResult(GltfSetFieldString(retPrimitive, "mode", (usz)primitive->type < COUNT(modes) ? modes[primitive->type] : "triangles"));
 
     if (primitive->material != nullptr)
     {
@@ -264,7 +252,7 @@ static SHUResult GltfDescribeMesh(const cgltf_data *data, const cgltf_mesh *mesh
 /// @brief The URI of a file, or nullptr for the data of a URI, which is not a file.
 static const char *GltfFileUri(const char *uri)
 {
-    return uri != nullptr && SDL_strncmp(uri, "data:", 5) != 0 ? uri : nullptr;
+    return uri != nullptr && strncmp(uri, "data:", 5) != 0 ? uri : nullptr;
 }
 
 static SHUResult GltfDescribeMaterial(const cgltf_data *data, const cgltf_material *material, ECSValue *retMaterial)
@@ -333,7 +321,7 @@ static f32 GltfDuration(const cgltf_animation *animation)
 
         if (input != nullptr && input->count > 0 && cgltf_accessor_read_float(input, input->count - 1, &last, 1))
         {
-            duration = SDL_max(duration, last);
+            duration = SHUMax(duration, last);
         }
     }
 
@@ -464,14 +452,14 @@ static const cgltf_primitive *GltfFindPrimitive(const GltfModel *model, i32 mesh
 static usz GltfCheckedSize(usz count, usz each)
 {
     usz bytes = 0;
-    return SDL_size_mul_check_overflow(count, each, &bytes) ? bytes : 0;
+    return ckd_mul(&bytes, count, each) ? 0 : bytes;
 }
 
 /// @brief Gives nothing, as memory ran out or the data is not valid, with why in retError.
 static SHUSlice GltfFailResult(GltfModel *model, const char **retError, const char *why)
 {
     ECS_Fail(GLTF.plugin, retError, "%s", why);
-    SDL_free(model->result);
+    free(model->result);
     model->result = nullptr;
     return cs(nullptr, 0);
 }
@@ -479,7 +467,7 @@ static SHUSlice GltfFailResult(GltfModel *model, const char **retError, const ch
 /// @brief Keeps what the model gives, freeing what it gave last, and gives it.
 static SHUSlice GltfKeepResult(GltfModel *model, void *data, usz size)
 {
-    SDL_free(model->result);
+    free(model->result);
     model->result = data;
     return cs(data, data == nullptr ? 0 : size);
 }
@@ -497,7 +485,7 @@ static SHUSlice GltfAttribute(void *model, i32 mesh, i32 primitive, const char *
 
     // sparse and normalized data are unpacked to plain floats
     usz count = GltfCheckedSize(accessor->count, cgltf_num_components(accessor->type));
-    f32 *floats = count == 0 || GltfCheckedSize(count, sizeof(f32)) == 0 ? nullptr : SDL_malloc(count * sizeof(f32));
+    f32 *floats = count == 0 || GltfCheckedSize(count, sizeof(f32)) == 0 ? nullptr : malloc(count * sizeof(f32));
 
     if (floats == nullptr)
     {
@@ -506,7 +494,7 @@ static SHUSlice GltfAttribute(void *model, i32 mesh, i32 primitive, const char *
 
     if (cgltf_accessor_unpack_floats(accessor, floats, count) != count)
     {
-        SDL_free(floats);
+        free(floats);
         return GltfFailResult(model, retError, "The attribute's data is not valid.");
     }
 
@@ -524,7 +512,7 @@ static SHUSlice GltfIndices(void *model, i32 mesh, i32 primitive, const char **r
         return GltfKeepResult(model, nullptr, 0);
     }
 
-    u32 *indices = GltfCheckedSize(count, sizeof(u32)) == 0 ? nullptr : SDL_malloc(count * sizeof(u32));
+    u32 *indices = GltfCheckedSize(count, sizeof(u32)) == 0 ? nullptr : malloc(count * sizeof(u32));
 
     if (indices == nullptr)
     {
@@ -638,17 +626,17 @@ static void GltfSample(const cgltf_animation_channel *channel, f32 seconds, Gltf
 }
 
 /// @brief Gives each node's matrix in its parent at a time of an animation; animation 0 gives the nodes' own matrices.
-/// @return The matrices, to free with SDL_free, or nullptr if out of memory or the model has no nodes.
+/// @return The matrices, to free with free, or nullptr if out of memory or the model has no nodes.
 static mat4 *GltfLocalMatrices(const cgltf_data *data, i32 animation, f32 seconds)
 {
     usz count = data->nodes_count;
-    GltfTransform *transforms = count == 0 ? nullptr : SDL_malloc(count * sizeof(GltfTransform));
-    mat4 *matrices = count == 0 ? nullptr : SDL_malloc(count * sizeof(mat4));
+    GltfTransform *transforms = count == 0 ? nullptr : malloc(count * sizeof(GltfTransform));
+    mat4 *matrices = count == 0 ? nullptr : malloc(count * sizeof(mat4));
 
     if (transforms == nullptr || matrices == nullptr)
     {
-        SDL_free(transforms);
-        SDL_free(matrices);
+        free(transforms);
+        free(matrices);
         return nullptr;
     }
 
@@ -657,9 +645,9 @@ static mat4 *GltfLocalMatrices(const cgltf_data *data, i32 animation, f32 second
         const cgltf_node *node = &data->nodes[i];
         GltfTransform *transform = &transforms[i];
         *transform = (GltfTransform){.rotation = GLM_QUAT_IDENTITY_INIT, .scale = {1.0f, 1.0f, 1.0f}};
-        SDL_memcpy(transform->translation, node->translation, node->has_translation ? sizeof(transform->translation) : 0);
-        SDL_memcpy(transform->rotation, node->rotation, node->has_rotation ? sizeof(transform->rotation) : 0);
-        SDL_memcpy(transform->scale, node->scale, node->has_scale ? sizeof(transform->scale) : 0);
+        memcpy(transform->translation, node->translation, node->has_translation ? sizeof(transform->translation) : 0);
+        memcpy(transform->rotation, node->rotation, node->has_rotation ? sizeof(transform->rotation) : 0);
+        memcpy(transform->scale, node->scale, node->has_scale ? sizeof(transform->scale) : 0);
     }
 
     // a node that glTF animates has no matrix of its own, so its parts change; morph weights are not part of a matrix
@@ -683,7 +671,7 @@ static mat4 *GltfLocalMatrices(const cgltf_data *data, i32 animation, f32 second
     {
         if (data->nodes[i].has_matrix)
         {
-            SDL_memcpy(matrices[i], data->nodes[i].matrix, sizeof(mat4));
+            memcpy(matrices[i], data->nodes[i].matrix, sizeof(mat4));
             continue;
         }
 
@@ -692,7 +680,7 @@ static mat4 *GltfLocalMatrices(const cgltf_data *data, i32 animation, f32 second
         glm_scale(matrices[i], transforms[i].scale);
     }
 
-    SDL_free(transforms);
+    free(transforms);
     return matrices;
 }
 
@@ -736,17 +724,17 @@ static void GltfWorldMatrix(const cgltf_data *data, mat4 *locals, usz node, mat4
 }
 
 /// @brief Gives each joint's matrix of a skin at a time of an animation: where its node is now, after the inverse of where it was when the mesh was bound to it.
-/// @return The matrices, to free with SDL_free, or nullptr if out of memory.
+/// @return The matrices, to free with free, or nullptr if out of memory.
 static mat4 *GltfJointMatrices(const cgltf_data *data, const cgltf_skin *skin, i32 animation, f32 seconds)
 {
     mat4 *locals = GltfLocalMatrices(data, animation, seconds);
-    mat4 *worlds = SDL_malloc(data->nodes_count * sizeof(mat4));
-    bool *done = SDL_calloc(data->nodes_count, sizeof(bool));
-    mat4 *joints = SDL_malloc(skin->joints_count * sizeof(mat4));
+    mat4 *worlds = malloc(data->nodes_count * sizeof(mat4));
+    bool *done = calloc(data->nodes_count, sizeof(bool));
+    mat4 *joints = malloc(skin->joints_count * sizeof(mat4));
 
     if (locals == nullptr || worlds == nullptr || done == nullptr || joints == nullptr)
     {
-        SDL_free(joints);
+        free(joints);
         joints = nullptr;
     }
 
@@ -765,9 +753,9 @@ static mat4 *GltfJointMatrices(const cgltf_data *data, const cgltf_skin *skin, i
         glm_mat4_mul(worlds[node], inverse, joints[i]);
     }
 
-    SDL_free(done);
-    SDL_free(worlds);
-    SDL_free(locals);
+    free(done);
+    free(worlds);
+    free(locals);
     return joints;
 }
 
@@ -791,7 +779,7 @@ static SHUSlice GltfSkin(void *modelHandle, i32 mesh, i32 primitive, i32 skinNum
         return GltfKeepResult(model, nullptr, 0);
     }
 
-    vec3 *vertices = GltfCheckedSize(count, sizeof(vec3)) == 0 ? nullptr : SDL_malloc(count * sizeof(vec3));
+    vec3 *vertices = GltfCheckedSize(count, sizeof(vec3)) == 0 ? nullptr : malloc(count * sizeof(vec3));
 
     if (vertices == nullptr)
     {
@@ -800,7 +788,7 @@ static SHUSlice GltfSkin(void *modelHandle, i32 mesh, i32 primitive, i32 skinNum
 
     if (cgltf_accessor_unpack_floats(positions, (f32 *)vertices, count * 3) != count * 3)
     {
-        SDL_free(vertices);
+        free(vertices);
         return GltfFailResult(model, retError, "The positions' data is not valid.");
     }
 
@@ -813,7 +801,7 @@ static SHUSlice GltfSkin(void *modelHandle, i32 mesh, i32 primitive, i32 skinNum
 
     if (joints == nullptr)
     {
-        SDL_free(vertices);
+        free(vertices);
         return GltfFailResult(model, retError, "out of memory");
     }
 
@@ -846,7 +834,7 @@ static SHUSlice GltfSkin(void *modelHandle, i32 mesh, i32 primitive, i32 skinNum
         }
     }
 
-    SDL_free(joints);
+    free(joints);
     return GltfKeepResult(model, vertices, count * sizeof(vec3));
 }
 
@@ -855,30 +843,30 @@ static SHUSlice GltfSkin(void *modelHandle, i32 mesh, i32 primitive, i32 skinNum
 #pragma region Images
 
 /// @brief Copies the bytes of an image in a buffer, as in a .glb.
-/// @return The bytes, to free with SDL_free, or nullptr.
+/// @return The bytes, to free with free, or nullptr.
 static void *GltfReadBufferImage(const cgltf_image *image, usz *retSize)
 {
     const u8 *bytes = cgltf_buffer_view_data(image->buffer_view);
-    void *copy = bytes == nullptr ? nullptr : SDL_malloc(SDL_max(image->buffer_view->size, 1));
+    void *copy = bytes == nullptr ? nullptr : malloc(SHUMax(image->buffer_view->size, 1));
 
     if (copy == nullptr)
     {
         return nullptr;
     }
 
-    SDL_memcpy(copy, bytes, image->buffer_view->size);
+    memcpy(copy, bytes, image->buffer_view->size);
     *retSize = image->buffer_view->size;
     return copy;
 }
 
 /// @brief Decodes the bytes of a data URI, which holds them in base64 after its comma: four letters for three bytes, less the padding.
-/// @return The bytes, to free with SDL_free, or nullptr.
+/// @return The bytes, to free with free, or nullptr.
 static void *GltfReadDataUri(const char *uri, usz *retSize)
 {
-    const char *comma = SDL_strchr(uri, ',');
-    const char *base64 = comma == nullptr ? nullptr : SDL_strstr(uri, ";base64,") == comma - 7 ? comma + 1
-                                                                                               : nullptr;
-    usz length = base64 == nullptr ? 0 : SDL_strlen(base64);
+    const char *comma = strchr(uri, ',');
+    const char *base64 = comma == nullptr ? nullptr : strstr(uri, ";base64,") == comma - 7 ? comma + 1
+                                                                                           : nullptr;
+    usz length = base64 == nullptr ? 0 : strlen(base64);
 
     if (length < 4 || length % 4 != 0)
     {
@@ -887,7 +875,7 @@ static void *GltfReadDataUri(const char *uri, usz *retSize)
 
     usz size = length / 4 * 3 - (base64[length - 1] == '=' ? 1 : 0) - (base64[length - 2] == '=' ? 1 : 0);
     void *bytes = nullptr;
-    cgltf_options options = {.memory = {.alloc_func = GltfAllocate, .free_func = GltfDeallocate}};
+    cgltf_options options = {0};
 
     if (cgltf_load_buffer_base64(&options, size, base64, &bytes) != cgltf_result_success)
     {
@@ -899,26 +887,26 @@ static void *GltfReadDataUri(const char *uri, usz *retSize)
 }
 
 /// @brief Reads an image's file, whose URI is relative to the model's folder, and may escape characters, such as %20 for a space.
-/// @return The bytes, to free with SDL_free, or nullptr.
+/// @return The bytes, to free with free, or nullptr.
 static void *GltfReadImageFile(const GltfModel *model, const char *uri, usz *retSize)
 {
     const char *slash = ECSPath_FindLastSeparator(model->path);
     int folderLength = slash == nullptr ? 0 : (int)(slash - model->path + 1);
     char *path = nullptr;
 
-    if (SDL_asprintf(&path, "%.*s%s", folderLength, model->path, uri) < 0)
+    if (asprintf(&path, "%.*s%s", folderLength, model->path, uri) < 0)
     {
         return nullptr;
     }
 
     cgltf_decode_uri(path + folderLength);
-    void *bytes = SDL_LoadFile(path, retSize);
-    SDL_free(path);
+    void *bytes = CommonReadFile(path, retSize);
+    free(path);
     return bytes;
 }
 
 /// @brief Reads the bytes of an image: from its buffer, as in a .glb, from the data of its URI, or from its file, next to the model's.
-/// @return The bytes, to free with SDL_free, or nullptr.
+/// @return The bytes, to free with free, or nullptr.
 static void *GltfReadImage(const GltfModel *model, const cgltf_image *image, usz *retSize)
 {
     if (image->buffer_view != nullptr)
@@ -1009,7 +997,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 
     const char *const kind[][2] = {{"name", "gltf"}, {"label", "Model"}, {"icon", "fileModel"}};
     const char *const extensions[] = {"gltf", "glb"};
-    SHU_ReturnResult(GltfRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, SDL_arraysize(extensions)));
+    SHU_ReturnResult(GltfRegisterKind(plugin, kind, COUNT(kind), extensions, COUNT(extensions)));
     SHU_ReturnResult(ECSHandle_RegisterType(plugin, "model", GltfModelDestroy));
 
     const struct
@@ -1072,7 +1060,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@return The image file's bytes, which image.decode reads; empty if they cannot be read"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(functions); i++)
+    for (usz i = 0; i < COUNT(functions); i++)
     {
         SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description));
     }
@@ -1093,7 +1081,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"model", "free", "free"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(methods); i++)
+    for (usz i = 0; i < COUNT(methods); i++)
     {
         SHU_ReturnResult(ECSHandle_AddMethod(plugin, methods[i].type, methods[i].method, methods[i].function));
     }

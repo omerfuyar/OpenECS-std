@@ -2,8 +2,11 @@
 // mbedTLS gives MD5 and the SHAs, zlib CRC-32, and xxHash its fast hashes; each is compiled into the plugin (DESIGN 1).
 
 #include "OpenECS.h"
+#include "Common.h"
 
-#include "SDL3/SDL.h"
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 
 #include "mbedtls/md5.h"
 #include "mbedtls/sha1.h"
@@ -66,7 +69,7 @@ static HashAlgorithm HashFindAlgorithm(const char *name)
 {
     for (usz i = 0; i < HashAlgorithm_Count; i++)
     {
-        if (SDL_strcmp(HASH_NAMES[i], name) == 0)
+        if (strcmp(HASH_NAMES[i], name) == 0)
         {
             return (HashAlgorithm)i;
         }
@@ -238,7 +241,11 @@ static void HashHasherDestroy(void *object)
         HashFinish(hasher);
     }
 
-    SDL_aligned_free(hasher);
+#ifdef _WIN32
+    _aligned_free(hasher);
+#else
+    free(hasher);
+#endif
 }
 
 /// @brief Checks that an algorithm is one hash knows.
@@ -272,7 +279,11 @@ static HashHasher *HashNewHasher(const char *algorithm, const char **retError)
         return nullptr;
     }
 
-    HashHasher *hasher = SDL_aligned_alloc(64, sizeof(HashHasher));
+#ifdef _WIN32
+    HashHasher *hasher = _aligned_malloc(sizeof(HashHasher), alignof(HashHasher)); // Windows' C library has no aligned_alloc
+#else
+    HashHasher *hasher = aligned_alloc(alignof(HashHasher), sizeof(HashHasher));
+#endif
 
     if (hasher == nullptr)
     {
@@ -334,7 +345,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@return The hash as hexadecimal text; nothing if the hasher already gave it"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(functions); i++)
+    for (usz i = 0; i < COUNT(functions); i++)
     {
         SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description));
     }

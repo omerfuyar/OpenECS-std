@@ -5,11 +5,12 @@
 
 #include "Parse.h"
 
-#include "SDL3/SDL.h"
+#include <inttypes.h>
+#include <stdarg.h>
 #include "tomlc17.h"
 
 #define STB_DS_IMPLEMENTATION
-#include "stbSDL3.h"
+#include "stbDS.h"
 
 #pragma region Source Only
 
@@ -19,10 +20,10 @@ static struct
     char *text; // stb_ds array: what the last write gave, with a zero at its end
 } PARSE = {0};
 
-/// @brief Compares two field names, for SDL_qsort.
-static int SDLCALL ParseCompareNames(const void *first, const void *second)
+/// @brief Compares two field names, for qsort.
+static int ParseCompareNames(const void *first, const void *second)
 {
-    return SDL_strcmp(*(const char *const *)first, *(const char *const *)second);
+    return strcmp(*(const char *const *)first, *(const char *const *)second);
 }
 
 /// @brief Frees what the plugin keeps; the Destroy function of the plugin.
@@ -30,7 +31,7 @@ static void ParseFree(void *data)
 {
     (void)data;
     arrfree(PARSE.text);
-    SDL_zero(PARSE);
+    memset(&PARSE, 0, sizeof(PARSE));
 }
 
 /// @brief Registers a kind of file that the plugin reads with fs, so tools such as a files panel and a viewer know its files (OpenECS-std DESIGN 10).
@@ -79,13 +80,13 @@ const char *ParseFail(const char *format, ...)
     va_list arguments;
     va_start(arguments, format);
     char *message = nullptr;
-    bool formatted = SDL_vasprintf(&message, format, arguments) >= 0;
+    bool formatted = vasprintf(&message, format, arguments) >= 0;
     va_end(arguments);
 
     // a failure always says why, even when there was no memory for the reason
     const char *error = nullptr;
     ECS_Fail(PARSE.plugin, &error, "%s", formatted ? message : "out of memory");
-    SDL_free(message);
+    free(message);
     return error;
 }
 
@@ -107,13 +108,13 @@ void ParseAddText(char **text, const char *add, usz length)
 {
     if (length > 0)
     {
-        SDL_memcpy(arraddnptr(*text, length), add, length);
+        memcpy(arraddnptr(*text, length), add, length);
     }
 }
 
 void ParseAddString(char **text, const char *add)
 {
-    ParseAddText(text, add, SDL_strlen(add));
+    ParseAddText(text, add, strlen(add));
 }
 
 void ParseAddFormat(char **text, const char *format, ...)
@@ -121,7 +122,7 @@ void ParseAddFormat(char **text, const char *format, ...)
     char *formatted = nullptr;
     va_list arguments;
     va_start(arguments, format);
-    int length = SDL_vasprintf(&formatted, format, arguments);
+    int length = vasprintf(&formatted, format, arguments);
     va_end(arguments);
 
     if (length > 0)
@@ -129,7 +130,7 @@ void ParseAddFormat(char **text, const char *format, ...)
         ParseAddText(text, formatted, (usz)length);
     }
 
-    SDL_free(formatted);
+    free(formatted);
 }
 
 const char *ParseWriteNumber(char text[PARSE_NUMBER_SIZE], f64 number)
@@ -137,17 +138,18 @@ const char *ParseWriteNumber(char text[PARSE_NUMBER_SIZE], f64 number)
     // the fewest digits that read back as the same number
     for (int precision = 1; precision <= 17; precision++)
     {
-        SDL_snprintf(text, PARSE_NUMBER_SIZE, "%.*g", precision, number);
+        snprintf(text, PARSE_NUMBER_SIZE, "%.*g", precision, number);
 
-        if (SDL_strtod(text, nullptr) == number)
+        if (strtod(text, nullptr) == number)
         {
             break;
         }
     }
 
-    if (SDL_strpbrk(text, ".eEn") == nullptr)
+    if (strpbrk(text, ".eEn") == nullptr)
     {
-        SDL_strlcat(text, ".0", PARSE_NUMBER_SIZE);
+        usz length = strlen(text);
+        snprintf(text + length, PARSE_NUMBER_SIZE - length, ".0");
     }
 
     return text;
@@ -166,7 +168,7 @@ const char **ParseSortFields(const ECSValue *table)
 
     if (names != nullptr)
     {
-        SDL_qsort((void *)names, arrlenu(names), sizeof(*names), ParseCompareNames);
+        qsort((void *)names, arrlenu(names), sizeof(*names), ParseCompareNames);
     }
 
     return names;
@@ -199,20 +201,20 @@ SHUResult ParseSetText(ECSValue *value, const char *text, usz length)
 
     // a string ends with a zero; most texts are short enough for one on the stack
     char small[256];
-    char *copy = length < sizeof(small) ? small : SDL_malloc(length + 1);
+    char *copy = length < sizeof(small) ? small : malloc(length + 1);
 
     if (copy == nullptr)
     {
         return SHUResult_ErrAllocation;
     }
 
-    SDL_memcpy(copy, text, length);
+    memcpy(copy, text, length);
     copy[length] = '\0';
     SHUResult result = ECSValue_SetString(value, copy);
 
     if (copy != small)
     {
-        SDL_free(copy);
+        free(copy);
     }
 
     return result;
@@ -225,7 +227,7 @@ const char *ParseGetText(const ECSValue *value, usz *retLength)
     case ECSValueType_String:
     {
         const char *text = ECSValue_GetString(value, "");
-        *retLength = SDL_strlen(text);
+        *retLength = strlen(text);
         return text;
     }
     case ECSValueType_Buffer:
@@ -250,7 +252,7 @@ const char *ParseGetPlain(const ECSValue *value, char number[PARSE_NUMBER_SIZE],
         text = ECSValue_GetBool(value, false) ? "true" : "false";
         break;
     case ECSValueType_Integer:
-        SDL_snprintf(number, PARSE_NUMBER_SIZE, "%" SDL_PRIs64, ECSValue_GetInteger(value, 0));
+        snprintf(number, PARSE_NUMBER_SIZE, "%" PRId64, ECSValue_GetInteger(value, 0));
         text = number;
         break;
     case ECSValueType_Number:
@@ -260,7 +262,7 @@ const char *ParseGetPlain(const ECSValue *value, char number[PARSE_NUMBER_SIZE],
         return ParseGetText(value, retLength);
     }
 
-    *retLength = SDL_strlen(text);
+    *retLength = strlen(text);
     return text;
 }
 
@@ -272,13 +274,10 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 
     const char *const kind[][2] = {{"name", "parse"}, {"label", "Data"}, {"icon", "fileData"}, {"view", "text"}};
     const char *const extensions[] = {"csv", "toml", "ini", "env", "xml"};
-    SHU_ReturnResult(ParseRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, SDL_arraysize(extensions)));
+    SHU_ReturnResult(ParseRegisterKind(plugin, kind, COUNT(kind), extensions, COUNT(extensions)));
 
-    // tomlc17 takes SDL's allocator, as the plugin's other libraries do (DESIGN 1.3)
     toml_option_t option = toml_default_option();
     option.check_utf8 = true;
-    option.mem_realloc = SDL_realloc;
-    option.mem_free = SDL_free;
     toml_set_option(option);
 
     const struct
@@ -362,7 +361,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@return The text, kept until the plugin's next write"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(functions); i++)
+    for (usz i = 0; i < COUNT(functions); i++)
     {
         SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description));
     }

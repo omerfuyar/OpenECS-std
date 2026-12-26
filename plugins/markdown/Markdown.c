@@ -2,8 +2,9 @@
 // md4c's code is compiled into this file (DESIGN 1).
 
 #include "OpenECS.h"
+#include "Common.h"
 
-#include "SDL3/SDL.h"
+#include <inttypes.h>
 
 #include "md4c.c"
 
@@ -35,8 +36,8 @@ static void MarkdownAddText(MarkdownReader *reader, const char *text, usz size)
 {
     if (reader->length + size + 1 > reader->capacity)
     {
-        usz capacity = SDL_max(reader->capacity * 2, reader->length + size + 64);
-        char *grown = SDL_realloc(reader->text, capacity);
+        usz capacity = SHUMax(reader->capacity * 2, reader->length + size + 64);
+        char *grown = realloc(reader->text, capacity);
 
         if (grown == nullptr)
         {
@@ -48,7 +49,7 @@ static void MarkdownAddText(MarkdownReader *reader, const char *text, usz size)
         reader->capacity = capacity;
     }
 
-    SDL_memcpy(reader->text + reader->length, text, size);
+    memcpy(reader->text + reader->length, text, size);
     reader->length += size;
     reader->text[reader->length] = '\0';
 }
@@ -62,14 +63,14 @@ static void MarkdownSetText(MarkdownReader *reader, ECSValue *table, const char 
     }
 
     ECSValue *field = nullptr;
-    char *copy = SDL_strndup(text, size);
+    char *copy = CommonCopyText(text, size);
 
     if (copy == nullptr || ECSValue_SetTableField(table, name, &field) || ECSValue_SetString(field, copy))
     {
         reader->failed = true;
     }
 
-    SDL_free(copy);
+    free(copy);
 }
 
 /// @brief Adds a child node of a type to the current node.
@@ -85,7 +86,7 @@ static ECSValue *MarkdownAddNode(MarkdownReader *reader, const char *type)
         return nullptr;
     }
 
-    MarkdownSetText(reader, child, "type", type, SDL_strlen(type));
+    MarkdownSetText(reader, child, "type", type, strlen(type));
     return child;
 }
 
@@ -122,7 +123,7 @@ static ECSValue *MarkdownEnter(MarkdownReader *reader, const char *type, bool li
 {
     MarkdownFlush(reader);
 
-    if (reader->ignored > 0 || reader->depth + 1 >= (int)SDL_arraysize(reader->frames))
+    if (reader->ignored > 0 || reader->depth + 1 >= (int)COUNT(reader->frames))
     {
         reader->ignored++;
         return nullptr;
@@ -274,9 +275,9 @@ static int MarkdownEnterBlock(MD_BLOCKTYPE type, void *detail, void *data)
         MD_ALIGN align = ((MD_BLOCK_TD_DETAIL *)detail)->align;
         ECSValue *node = MarkdownEnter(reader, "cell", false);
 
-        if (node != nullptr && (usz)align < SDL_arraysize(ALIGNS))
+        if (node != nullptr && (usz)align < COUNT(ALIGNS))
         {
-            MarkdownSetText(reader, node, "align", ALIGNS[align], SDL_strlen(ALIGNS[align]));
+            MarkdownSetText(reader, node, "align", ALIGNS[align], strlen(ALIGNS[align]));
         }
 
         break;
@@ -369,11 +370,11 @@ static void MarkdownAddEntity(MarkdownReader *reader, const char *text, usz size
         const char *character;
     } NAMED[] = {{"&amp;", "&"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}, {"&nbsp;", "\xC2\xA0"}, {"&copy;", "\xC2\xA9"}, {"&mdash;", "\xE2\x80\x94"}, {"&ndash;", "\xE2\x80\x93"}, {"&hellip;", "\xE2\x80\xA6"}};
 
-    for (usz i = 0; i < SDL_arraysize(NAMED); i++)
+    for (usz i = 0; i < COUNT(NAMED); i++)
     {
-        if (SDL_strlen(NAMED[i].entity) == size && SDL_strncmp(NAMED[i].entity, text, size) == 0)
+        if (strlen(NAMED[i].entity) == size && strncmp(NAMED[i].entity, text, size) == 0)
         {
-            MarkdownAddText(reader, NAMED[i].character, SDL_strlen(NAMED[i].character));
+            MarkdownAddText(reader, NAMED[i].character, strlen(NAMED[i].character));
             return;
         }
     }
@@ -381,9 +382,9 @@ static void MarkdownAddEntity(MarkdownReader *reader, const char *text, usz size
     if (size > 3 && text[1] == '#')
     {
         bool hex = text[2] == 'x' || text[2] == 'X';
-        u32 code = (u32)SDL_strtoul(text + (hex ? 3 : 2), nullptr, hex ? 16 : 10);
+        u32 code = (u32)strtoul(text + (hex ? 3 : 2), nullptr, hex ? 16 : 10);
         char utf8[5] = {0};
-        char *end = SDL_UCS4ToUTF8(code == 0 || code > 0x10FFFF ? 0xFFFD : code, utf8);
+        char *end = CommonWriteUtf8(utf8, code == 0 || code > 0x10FFFF ? 0xFFFD : code);
         MarkdownAddText(reader, utf8, (usz)(end - utf8));
         return;
     }
@@ -457,7 +458,7 @@ static bool MarkdownRead(const char *text, usz size, ECSValue *document)
 
     int failed = md_parse(text, (MD_SIZE)size, &parser, &reader);
     MarkdownFlush(&reader);
-    SDL_free(reader.text);
+    free(reader.text);
 
     if (failed != 0 || reader.failed)
     {
@@ -479,13 +480,13 @@ static void MarkdownAddPlainText(MarkdownReader *buffer, const ECSValue *node)
     const char *type = MarkdownTypeOf(node);
     const char *text = ECSValue_GetString(ECSValue_GetTableField(node, "text"), nullptr);
 
-    if (SDL_strcmp(type, "break") == 0)
+    if (strcmp(type, "break") == 0)
     {
         MarkdownAddText(buffer, "\n", 1);
     }
     else if (text != nullptr)
     {
-        MarkdownAddText(buffer, text, SDL_strlen(text));
+        MarkdownAddText(buffer, text, strlen(text));
     }
 
     const ECSValue *children = ECSValue_GetTableField(node, "children");
@@ -502,7 +503,7 @@ static ECSValue *MarkdownDescribe(MarkdownReader *reader, ECSValue *description,
 {
     ECSValue *props = nullptr;
     ECSValue_SetTable(description);
-    MarkdownSetText(reader, description, "type", type, SDL_strlen(type));
+    MarkdownSetText(reader, description, "type", type, strlen(type));
 
     if (ECSValue_SetTableField(description, "props", &props))
     {
@@ -548,7 +549,7 @@ static void MarkdownDescribeText(MarkdownReader *reader, ECSValue *description, 
     }
 
     MarkdownSetBool(reader, props, "wrap", font == nullptr);
-    MarkdownSetText(reader, props, "color", color, SDL_strlen(color));
+    MarkdownSetText(reader, props, "color", color, strlen(color));
 
     if (size > 0)
     {
@@ -557,7 +558,7 @@ static void MarkdownDescribeText(MarkdownReader *reader, ECSValue *description, 
 
     if (font != nullptr)
     {
-        MarkdownSetText(reader, props, "font", font, SDL_strlen(font));
+        MarkdownSetText(reader, props, "font", font, strlen(font));
     }
 }
 
@@ -584,14 +585,14 @@ static void MarkdownAddSpan(MarkdownReader *reader, ECSValue *spans, const char 
     }
 
     ECSValue_SetTable(span);
-    MarkdownSetText(reader, span, "text", text, SDL_strlen(text));
+    MarkdownSetText(reader, span, "text", text, strlen(text));
     const struct
     {
         const char *name;
         bool on;
     } FLAGS[] = {{"bold", style.bold}, {"italic", style.italic}, {"strike", style.strike}, {"mono", mono}};
 
-    for (usz i = 0; i < SDL_arraysize(FLAGS); i++)
+    for (usz i = 0; i < COUNT(FLAGS); i++)
     {
         if (FLAGS[i].on)
         {
@@ -601,7 +602,7 @@ static void MarkdownAddSpan(MarkdownReader *reader, ECSValue *spans, const char 
 
     if (style.link != nullptr)
     {
-        MarkdownSetText(reader, span, "link", style.link, SDL_strlen(style.link));
+        MarkdownSetText(reader, span, "link", style.link, strlen(style.link));
     }
 }
 
@@ -611,7 +612,7 @@ static void MarkdownAddSpans(MarkdownReader *reader, ECSValue *spans, const ECSV
     const char *type = MarkdownTypeOf(node);
     const char *text = ECSValue_GetString(ECSValue_GetTableField(node, "text"), nullptr);
 
-    if (SDL_strcmp(type, "break") == 0)
+    if (strcmp(type, "break") == 0)
     {
         MarkdownAddSpan(reader, spans, "\n", style, false);
         return;
@@ -619,15 +620,15 @@ static void MarkdownAddSpans(MarkdownReader *reader, ECSValue *spans, const ECSV
 
     if (text != nullptr)
     {
-        MarkdownAddSpan(reader, spans, text, style, SDL_strcmp(type, "code") == 0);
+        MarkdownAddSpan(reader, spans, text, style, strcmp(type, "code") == 0);
         return;
     }
 
-    style.bold = style.bold || SDL_strcmp(type, "strong") == 0;
-    style.italic = style.italic || SDL_strcmp(type, "emphasis") == 0;
-    style.strike = style.strike || SDL_strcmp(type, "strike") == 0;
+    style.bold = style.bold || strcmp(type, "strong") == 0;
+    style.italic = style.italic || strcmp(type, "emphasis") == 0;
+    style.strike = style.strike || strcmp(type, "strike") == 0;
 
-    if (SDL_strcmp(type, "link") == 0)
+    if (strcmp(type, "link") == 0)
     {
         style.link = ECSValue_GetString(ECSValue_GetTableField(node, "url"), "");
     }
@@ -660,7 +661,7 @@ static void MarkdownDescribeSpans(MarkdownReader *reader, ECSValue *description,
     }
 
     MarkdownSetBool(reader, props, "wrap", true);
-    MarkdownSetText(reader, props, "color", color, SDL_strlen(color));
+    MarkdownSetText(reader, props, "color", color, strlen(color));
 
     if (size > 0)
     {
@@ -682,7 +683,7 @@ static void MarkdownDescribePlain(MarkdownReader *reader, ECSValue *description,
     MarkdownAddPlainText(&buffer, node);
     MarkdownDescribeText(reader, description, buffer.text, buffer.length, 0, color, font);
     reader->failed = reader->failed || buffer.failed;
-    SDL_free(buffer.text);
+    free(buffer.text);
 }
 
 /// @brief Tells whether a node is a block, which gets an element of its own, and not a part of a line, such as a link.
@@ -690,9 +691,9 @@ static bool MarkdownIsBlock(const char *type)
 {
     static const char *const BLOCKS[] = {"paragraph", "heading", "list", "quote", "codeBlock", "rule", "table", "html"};
 
-    for (usz i = 0; i < SDL_arraysize(BLOCKS); i++)
+    for (usz i = 0; i < COUNT(BLOCKS); i++)
     {
-        if (SDL_strcmp(type, BLOCKS[i]) == 0)
+        if (strcmp(type, BLOCKS[i]) == 0)
         {
             return true;
         }
@@ -764,15 +765,15 @@ static void MarkdownDescribeList(MarkdownReader *reader, ECSValue *description, 
 
         if (checked != nullptr)
         {
-            SDL_strlcpy(mark, ECSValue_GetBool(checked, false) ? "[x]" : "[ ]", sizeof(mark));
+            snprintf(mark, sizeof(mark), "%s", ECSValue_GetBool(checked, false) ? "[x]" : "[ ]");
         }
         else if (ordered)
         {
-            SDL_snprintf(mark, sizeof(mark), "%" SDL_PRIs64 ".", number);
+            snprintf(mark, sizeof(mark), "%" PRId64 ".", number);
         }
         else
         {
-            SDL_strlcpy(mark, "\xE2\x80\xA2", sizeof(mark));
+            snprintf(mark, sizeof(mark), "\xE2\x80\xA2");
         }
 
         ECSValue *row = MarkdownAddChild(reader, description);
@@ -782,8 +783,8 @@ static void MarkdownDescribeList(MarkdownReader *reader, ECSValue *description, 
 
         ECSValue *markText = rowProps == nullptr ? nullptr : MarkdownAddChild(reader, row);
         ECSValue *markProps = markText == nullptr ? nullptr : MarkdownDescribe(reader, markText, "text");
-        MarkdownSetText(reader, markText, "value", mark, SDL_strlen(mark));
-        MarkdownSetText(reader, markProps, "color", color, SDL_strlen(color));
+        MarkdownSetText(reader, markText, "value", mark, strlen(mark));
+        MarkdownSetText(reader, markProps, "color", color, strlen(color));
 
         ECSValue *blocks = markText == nullptr ? nullptr : MarkdownAddChild(reader, row);
 
@@ -840,22 +841,22 @@ static void MarkdownDescribeBlock(MarkdownReader *reader, ECSValue *description,
     static const i64 HEADING_SIZES[] = {26, 21, 18, 16, 15, 14};
     const char *type = MarkdownTypeOf(node);
 
-    if (SDL_strcmp(type, "heading") == 0)
+    if (strcmp(type, "heading") == 0)
     {
-        i64 level = SDL_clamp(ECSValue_GetInteger(ECSValue_GetTableField(node, "level"), 1), 1, 6);
+        i64 level = CLAMP(ECSValue_GetInteger(ECSValue_GetTableField(node, "level"), 1), 1, 6);
         MarkdownDescribeNode(reader, description, node, HEADING_SIZES[level - 1], "text");
     }
-    else if (SDL_strcmp(type, "list") == 0)
+    else if (strcmp(type, "list") == 0)
     {
         MarkdownDescribeList(reader, description, node, color);
     }
-    else if (SDL_strcmp(type, "quote") == 0)
+    else if (strcmp(type, "quote") == 0)
     {
         // a quote is its blocks, dimmed and indented
         MarkdownDescribeBlocks(reader, description, node, "textDim", 8);
         MarkdownSetInteger(reader, (ECSValue *)ECSValue_GetTableField(description, "props"), "padding", 12);
     }
-    else if (SDL_strcmp(type, "codeBlock") == 0)
+    else if (strcmp(type, "codeBlock") == 0)
     {
         // a code block keeps its lines, in the mono font on the colour of fields; its last new line ends it
         ECSValue *props = MarkdownDescribe(reader, description, "column");
@@ -864,7 +865,7 @@ static void MarkdownDescribeBlock(MarkdownReader *reader, ECSValue *description,
         MarkdownSetBool(reader, props, "stretch", true);
 
         const char *text = ECSValue_GetString(ECSValue_GetTableField(node, "text"), "");
-        usz length = SDL_strlen(text);
+        usz length = strlen(text);
         ECSValue *child = MarkdownAddChild(reader, description);
 
         if (child != nullptr)
@@ -872,15 +873,15 @@ static void MarkdownDescribeBlock(MarkdownReader *reader, ECSValue *description,
             MarkdownDescribeText(reader, child, text, length > 0 && text[length - 1] == '\n' ? length - 1 : length, 0, "text", "mono");
         }
     }
-    else if (SDL_strcmp(type, "rule") == 0)
+    else if (strcmp(type, "rule") == 0)
     {
         MarkdownDescribe(reader, description, "separator");
     }
-    else if (SDL_strcmp(type, "table") == 0)
+    else if (strcmp(type, "table") == 0)
     {
         MarkdownDescribeTable(reader, description, node);
     }
-    else if (SDL_strcmp(type, "html") == 0)
+    else if (strcmp(type, "html") == 0)
     {
         // HTML shows as it is written, dimmed
         MarkdownDescribePlain(reader, description, node, "textDim", "mono");
@@ -973,7 +974,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 
     const char *const kind[][2] = {{"name", "markdown"}, {"label", "Markdown"}, {"icon", "fileText"}, {"view", "text"}};
     const char *const extensions[] = {"md", "markdown"};
-    SHU_ReturnResult(MarkdownRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, SDL_arraysize(extensions)));
+    SHU_ReturnResult(MarkdownRegisterKind(plugin, kind, COUNT(kind), extensions, COUNT(extensions)));
     const struct
     {
         const char *name;
@@ -993,7 +994,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param error Why there is no description, as memory ran out; nothing if there is"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(functions); i++)
+    for (usz i = 0; i < COUNT(functions); i++)
     {
         SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description));
     }

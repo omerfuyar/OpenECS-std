@@ -8,7 +8,7 @@
 #include "SDL3/SDL.h"
 
 #define STB_DS_IMPLEMENTATION
-#include "stbSDL3.h"
+#include "stbDS.h"
 
 #define STBI_MALLOC SDL_malloc
 #define STBI_REALLOC SDL_realloc

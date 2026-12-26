@@ -3,11 +3,10 @@
 // long files such as music.
 
 #include "OpenECS.h"
-
-#include "SDL3/SDL.h"
+#include "Common.h"
 
 #define STB_DS_IMPLEMENTATION
-#include "stbSDL3.h"
+#include "stbDS.h"
 
 #define DR_WAV_IMPLEMENTATION
 #include "dr_wav.h"
@@ -79,34 +78,11 @@ static struct
     ECSTimer timer;        // feeds the streams while there are any
 } AUDIO = {0};
 
-// dr_libs allocate with SDL's allocator, as the plugin does
-static void *AudioAllocate(size_t size, void *data)
-{
-    (void)data;
-    return SDL_malloc(size);
-}
-
-static void *AudioReallocate(void *memory, size_t size, void *data)
-{
-    (void)data;
-    return SDL_realloc(memory, size);
-}
-
-static void AudioDeallocate(void *memory, void *data)
-{
-    (void)data;
-    SDL_free(memory);
-}
-
-static const drwav_allocation_callbacks AUDIO_WAV_ALLOCATION = {nullptr, AudioAllocate, AudioReallocate, AudioDeallocate};
-static const drmp3_allocation_callbacks AUDIO_MP3_ALLOCATION = {nullptr, AudioAllocate, AudioReallocate, AudioDeallocate};
-static const drflac_allocation_callbacks AUDIO_FLAC_ALLOCATION = {nullptr, AudioAllocate, AudioReallocate, AudioDeallocate};
-
 static bool AudioEndsWith(const char *text, const char *suffix)
 {
-    usz length = SDL_strlen(text);
-    usz suffixLength = SDL_strlen(suffix);
-    return length >= suffixLength && SDL_strcasecmp(text + length - suffixLength, suffix) == 0;
+    usz length = strlen(text);
+    usz suffixLength = strlen(suffix);
+    return length >= suffixLength && strcasecmp(text + length - suffixLength, suffix) == 0;
 }
 
 #pragma region Decoders
@@ -117,19 +93,19 @@ static bool AudioOpenDecoder(AudioDecoder *retDecoder, const char *path)
 {
     *retDecoder = (AudioDecoder){0};
 
-    if (AudioEndsWith(path, ".wav") && drwav_init_file(&retDecoder->file.wav, path, &AUDIO_WAV_ALLOCATION))
+    if (AudioEndsWith(path, ".wav") && drwav_init_file(&retDecoder->file.wav, path, nullptr))
     {
         retDecoder->format = AudioFormat_Wav;
         retDecoder->channels = retDecoder->file.wav.channels;
         retDecoder->rate = retDecoder->file.wav.sampleRate;
     }
-    else if (AudioEndsWith(path, ".mp3") && drmp3_init_file(&retDecoder->file.mp3, path, &AUDIO_MP3_ALLOCATION))
+    else if (AudioEndsWith(path, ".mp3") && drmp3_init_file(&retDecoder->file.mp3, path, nullptr))
     {
         retDecoder->format = AudioFormat_Mp3;
         retDecoder->channels = retDecoder->file.mp3.channels;
         retDecoder->rate = retDecoder->file.mp3.sampleRate;
     }
-    else if (AudioEndsWith(path, ".flac") && (retDecoder->file.flac = drflac_open_file(path, &AUDIO_FLAC_ALLOCATION)) != nullptr)
+    else if (AudioEndsWith(path, ".flac") && (retDecoder->file.flac = drflac_open_file(path, nullptr)) != nullptr)
     {
         retDecoder->format = AudioFormat_Flac;
         retDecoder->channels = retDecoder->file.flac->channels;
@@ -256,8 +232,8 @@ static void AudioFreeStream(AudioStream *stream)
         AUDIO.ReleaseSound(stream->sound);
     }
 
-    SDL_free(stream->piece);
-    SDL_free(stream);
+    free(stream->piece);
+    free(stream);
 }
 
 /// @brief Reads the next piece of a stream's file into its sound.
@@ -304,7 +280,7 @@ static void AudioFeed(void *data)
 static void *AudioStreamFile(const char *path, const char **retError)
 {
     *retError = nullptr;
-    AudioStream *stream = SDL_calloc(1, sizeof(AudioStream));
+    AudioStream *stream = calloc(1, sizeof(AudioStream));
 
     if (stream == nullptr)
     {
@@ -314,11 +290,11 @@ static void *AudioStreamFile(const char *path, const char **retError)
 
     if (!AudioOpenFile(&stream->decoder, path, retError))
     {
-        SDL_free(stream);
+        free(stream);
         return nullptr;
     }
 
-    stream->piece = SDL_malloc((usz)((f64)stream->decoder.rate * AUDIO_PIECE) * stream->decoder.channels * sizeof(f32));
+    stream->piece = malloc((usz)((f64)stream->decoder.rate * AUDIO_PIECE) * stream->decoder.channels * sizeof(f32));
     stream->sound = stream->piece == nullptr ? nullptr : AUDIO.NewStream((i32)stream->decoder.channels, (i32)stream->decoder.rate, retError);
 
     if (stream->sound == nullptr || (AUDIO.timer == nullptr && ECSTimer_Start(AUDIO.plugin, &AUDIO.timer, AUDIO_FEED_INTERVAL, true, AudioFeed, nullptr) != SHUResult_Ok))
@@ -356,7 +332,7 @@ static void AudioFree(void *data)
     }
 
     arrfree(AUDIO.streams);
-    SDL_zero(AUDIO);
+    memset(&AUDIO, 0, sizeof(AUDIO));
 }
 
 /// @brief Registers a kind of file that the plugin reads with fs, so tools such as a files panel and a viewer know its files (OpenECS-std DESIGN 10).
@@ -406,7 +382,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 
     const char *const kind[][2] = {{"name", "audio"}, {"label", "Sound"}, {"icon", "fileSound"}, {"view", "sound"}};
     const char *const extensions[] = {"wav", "mp3", "flac", "ogg"};
-    SHU_ReturnResult(AudioRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, SDL_arraysize(extensions)));
+    SHU_ReturnResult(AudioRegisterKind(plugin, kind, COUNT(kind), extensions, COUNT(extensions)));
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&AUDIO.NewSound, "mixer.newSound", "handle<mixer.sound>(int channels, int rate, buffer samples, out string error)"));
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&AUDIO.NewStream, "mixer.newStream", "handle<mixer.sound>(int channels, int rate, out string error)"));
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&AUDIO.Queue, "mixer.queue", "bool(handle<mixer.sound> stream, buffer samples, out string error)"));

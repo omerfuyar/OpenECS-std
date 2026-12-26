@@ -2,17 +2,19 @@
 // pl_mpeg's code is compiled into this file (DESIGN 1). A frame becomes an image of draw's, and the sound a stream of mixer's.
 
 #include "OpenECS.h"
+#include "Common.h"
 
-#include "SDL3/SDL.h"
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 #define STB_DS_IMPLEMENTATION
-#include "stbSDL3.h"
+#include "stbDS.h"
 
-// pl_mpeg's code is compiled into this file, with SDL's allocator
+// pl_mpeg's code is compiled into this file
 #define PL_MPEG_IMPLEMENTATION
-#define PLM_MALLOC(size) SDL_malloc(size)
-#define PLM_FREE(memory) SDL_free(memory)
-#define PLM_REALLOC(memory, size) SDL_realloc(memory, size)
 #include "pl_mpeg.h"
 
 #pragma region Source Only
@@ -39,7 +41,7 @@ static struct
     ECSPlugin plugin;
     VideoVideo **playing; // stb_ds array of the videos that play
     ECSTimer timer;       // decodes the playing videos while there are some
-    u64 lastTicks;
+    f64 lastTick;
 
     // draw's and mixer's functions
     void *(*NewImage)(i32 width, i32 height, SHUSlice pixels, const char **retError);
@@ -127,19 +129,35 @@ static void VideoRemovePlaying(VideoVideo *video)
     }
 }
 
+/// @brief Gives the time in seconds since some start, by a clock that never goes back.
+static f64 VideoGetTime(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER ticks;
+    LARGE_INTEGER frequency;
+    QueryPerformanceCounter(&ticks);
+    QueryPerformanceFrequency(&frequency);
+    return (f64)ticks.QuadPart / (f64)frequency.QuadPart;
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (f64)now.tv_sec + (f64)now.tv_nsec / 1e9;
+#endif
+}
+
 /// @brief Decodes each playing video by the time since the last tick; a video at its end stops, unless it loops.
 static void VideoTick(void *data)
 {
     (void)data;
-    u64 now = SDL_GetTicksNS();
-    f64 elapsed = (f64)(now - VIDEO.lastTicks) / 1e9;
-    VIDEO.lastTicks = now;
+    f64 now = VideoGetTime();
+    f64 elapsed = now - VIDEO.lastTick;
+    VIDEO.lastTick = now;
 
     // a video may stop while it decodes, so the list is read backwards
     for (usz i = arrlenu(VIDEO.playing); i > 0; i--)
     {
         VideoVideo *video = VIDEO.playing[i - 1];
-        plm_decode(video->decoder, SDL_min(elapsed, 0.25));
+        plm_decode(video->decoder, SHUMin(elapsed, 0.25));
 
         if (plm_has_ended(video->decoder))
         {
@@ -168,8 +186,8 @@ static void VideoVideoDestroy(void *data)
     }
 
     plm_destroy(video->decoder);
-    SDL_free(video->pixels);
-    SDL_free(video);
+    free(video->pixels);
+    free(video);
 }
 
 static VideoVideo *VideoOpen(const char *path, const char **retError)
@@ -177,7 +195,7 @@ static VideoVideo *VideoOpen(const char *path, const char **retError)
     *retError = nullptr;
     char *full = nullptr;
     plm_t *decoder = ECSPath_GetFull(&full, path) ? nullptr : plm_create_with_filename(full);
-    SDL_free(full);
+    free(full);
 
     if (decoder == nullptr || !plm_probe(decoder, (size_t)5000 * 1024) || plm_get_num_video_streams(decoder) == 0)
     {
@@ -188,13 +206,13 @@ static VideoVideo *VideoOpen(const char *path, const char **retError)
 
     i32 width = plm_get_width(decoder);
     i32 height = plm_get_height(decoder);
-    VideoVideo *video = SDL_calloc(1, sizeof(VideoVideo));
-    u8 *pixels = SDL_malloc((usz)width * (usz)height * 4U);
+    VideoVideo *video = calloc(1, sizeof(VideoVideo));
+    u8 *pixels = malloc((usz)width * (usz)height * 4U);
 
     // pl_mpeg writes only the colours of a pixel, so the frame is opaque from the start
     if (pixels != nullptr)
     {
-        SDL_memset(pixels, 0xFF, (usz)width * (usz)height * 4U);
+        memset(pixels, 0xFF, (usz)width * (usz)height * 4U);
     }
 
     const char *imageError = nullptr;
@@ -207,8 +225,8 @@ static VideoVideo *VideoOpen(const char *path, const char **retError)
             VIDEO.FreeImage(image);
         }
 
-        SDL_free(pixels);
-        SDL_free(video);
+        free(pixels);
+        free(video);
         plm_destroy(decoder);
         ECS_Fail(VIDEO.plugin, retError, "%s", imageError != nullptr ? imageError : "out of memory");
         return nullptr;
@@ -248,7 +266,7 @@ static void VideoPlay(VideoVideo *video)
 
     if (arrlenu(VIDEO.playing) == 0)
     {
-        VIDEO.lastTicks = SDL_GetTicksNS();
+        VIDEO.lastTick = VideoGetTime();
 
         if (ECSTimer_Start(VIDEO.plugin, &VIDEO.timer, VIDEO_TICK, true, VideoTick, nullptr))
         {
@@ -282,7 +300,7 @@ static bool VideoSeek(VideoVideo *video, f64 seconds, const char **retError)
     *retError = nullptr;
     bool playing = video->playing;
     VideoStopSound(video);
-    bool sought = plm_seek(video->decoder, SDL_clamp(seconds, 0.0, plm_get_duration(video->decoder)), true) != 0;
+    bool sought = plm_seek(video->decoder, CLAMP(seconds, 0.0, plm_get_duration(video->decoder)), true) != 0;
     video->ended = false;
 
     if (playing)
@@ -321,7 +339,7 @@ static void VideoSetLoop(VideoVideo *video, bool loop)
 
 static void VideoSetVolume(VideoVideo *video, f32 volume)
 {
-    video->volume = SDL_max(volume, 0.0f);
+    video->volume = SHUMax(volume, 0.0f);
 
     if (video->voice != 0)
     {
@@ -344,7 +362,7 @@ static void VideoFreePlugin(void *data)
     (void)data;
     ECSTimer_Stop(&VIDEO.timer);
     arrfree(VIDEO.playing);
-    SDL_zero(VIDEO);
+    memset(&VIDEO, 0, sizeof(VIDEO));
 }
 
 /// @brief Registers a kind of file that the plugin reads with fs, so tools such as a files panel and a viewer know its files (OpenECS-std DESIGN 10).
@@ -394,7 +412,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 
     const char *const kind[][2] = {{"name", "video"}, {"label", "Video"}, {"icon", "fileVideo"}};
     const char *const extensions[] = {"mpg", "mpeg"};
-    SHU_ReturnResult(VideoRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, SDL_arraysize(extensions)));
+    SHU_ReturnResult(VideoRegisterKind(plugin, kind, COUNT(kind), extensions, COUNT(extensions)));
 
     const struct
     {
@@ -415,7 +433,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {(ECSFunction *)&VIDEO.FreeSound, "mixer.freeSound", "void(handle<mixer.sound> sound)"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(needed); i++)
+    for (usz i = 0; i < COUNT(needed); i++)
     {
         SHU_ReturnResult(ECSService_GetFunction(plugin, needed[i].function, needed[i].name, needed[i].signature));
     }
@@ -486,7 +504,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param video The video"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(functions); i++)
+    for (usz i = 0; i < COUNT(functions); i++)
     {
         SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description));
     }
@@ -494,7 +512,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     // Lua calls these on a video, such as video:play(); C calls the functions themselves (OpenECS DESIGN 10.6)
     const char *methods[] = {"play", "pause", "playing", "seek", "time", "duration", "size", "setLoop", "setVolume", "draw", "free"};
 
-    for (usz i = 0; i < SDL_arraysize(methods); i++)
+    for (usz i = 0; i < COUNT(methods); i++)
     {
         SHU_ReturnResult(ECSHandle_AddMethod(plugin, "video", methods[i], methods[i]));
     }

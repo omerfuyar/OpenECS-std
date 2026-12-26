@@ -4,10 +4,9 @@
 // glm_mat4_mul is mat4Mul, and it gives what cglm writes into dest. C plugins call the same functions, through cglm.h; cglm itself stays inside the plugin.
 
 #include "OpenECS.h"
+#include "Common.h"
 
-#include "SDL3/SDL.h"
-
-// the depth of cglm's projections goes from 0 to 1, as SDL's GPU API takes it
+// the depth of cglm's projections goes from 0 to 1, as the GPU's pipelines take it
 #define CGLM_FORCE_DEPTH_ZERO_TO_ONE
 #include "cglm/cglm.h"
 
@@ -39,8 +38,8 @@ typedef struct
 // a struct's floats, copied into a local of cglm's type, and a local copied into a struct
 #define CGLM_IN(type, name, from) \
     type name;                    \
-    SDL_memcpy(name, from, sizeof(name))
-#define CGLM_OUT(target, from) SDL_memcpy(target, from, sizeof(*(target)))
+    memcpy(name, from, sizeof(name))
+#define CGLM_OUT(target, from) memcpy(target, from, sizeof(*(target)))
 
 // the functions of a vector of N floats, which call cglm's glm_vecN_ functions
 #define CGLM_VECTOR(N)                                                                                              \
@@ -441,7 +440,7 @@ static SHUResult CglmAddMethods(ECSPlugin plugin)
         {"quat", "rotatev", "quatRotatev"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(methods); i++)
+    for (usz i = 0; i < COUNT(methods); i++)
     {
         SHU_ReturnResult(ECSStruct_AddMethod(plugin, methods[i][0], methods[i][1], methods[i][2]));
     }
@@ -632,7 +631,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@return The noise"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(functions); i++)
+    for (usz i = 0; i < COUNT(functions); i++)
     {
         SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description));
     }

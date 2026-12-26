@@ -2,33 +2,12 @@
 
 #include "Parse.h"
 
-#include "SDL3/SDL.h"
-#include "stbSDL3.h"
+#include <math.h>
+
+#include "stbDS.h"
 #include "yyjson.h"
 
 #pragma region Source Only
-
-static void *ParseJsonMalloc(void *context, size_t size)
-{
-    (void)context;
-    return SDL_malloc(size);
-}
-
-static void *ParseJsonRealloc(void *context, void *pointer, size_t oldSize, size_t size)
-{
-    (void)context;
-    (void)oldSize;
-    return SDL_realloc(pointer, size);
-}
-
-static void ParseJsonFree(void *context, void *pointer)
-{
-    (void)context;
-    SDL_free(pointer);
-}
-
-/// @brief yyjson takes SDL's allocator, as the plugin's other libraries do (DESIGN 1.3).
-static const yyjson_alc PARSE_JSON_ALLOCATOR = {ParseJsonMalloc, ParseJsonRealloc, ParseJsonFree, nullptr};
 
 /// @brief Makes a value what a JSON value holds.
 /// @param depth How many lists and tables hold it.
@@ -160,7 +139,7 @@ static yyjson_mut_val *ParseToJson(yyjson_mut_doc *document, const ECSValue *val
     case ECSValueType_Integer:
         return yyjson_mut_sint(document, ECSValue_GetInteger(value, 0));
     case ECSValueType_Number:
-        if (!SDL_isinf(ECSValue_GetNumber(value, 0.0)) && !SDL_isnan(ECSValue_GetNumber(value, 0.0)))
+        if (!isinf(ECSValue_GetNumber(value, 0.0)) && !isnan(ECSValue_GetNumber(value, 0.0)))
         {
             return yyjson_mut_real(document, ECSValue_GetNumber(value, 0.0));
         }
@@ -190,7 +169,7 @@ void ParseReadJson(SHUSlice text, ECSValue *retData, const char **retError)
     yyjson_read_flag flags = YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS | YYJSON_READ_ALLOW_BOM;
 
     // yyjson reads the text without changing it, as it is not read in place
-    yyjson_doc *document = yyjson_read_opts((char *)text.data, text.size, flags, &PARSE_JSON_ALLOCATOR, &error);
+    yyjson_doc *document = yyjson_read_opts((char *)text.data, text.size, flags, nullptr, &error);
 
     if (document == nullptr)
     {
@@ -217,7 +196,7 @@ void ParseReadJson(SHUSlice text, ECSValue *retData, const char **retError)
 const char *ParseWriteJson(const ECSValue *data, bool pretty, const char **retError)
 {
     *retError = nullptr;
-    yyjson_mut_doc *document = yyjson_mut_doc_new(&PARSE_JSON_ALLOCATOR);
+    yyjson_mut_doc *document = yyjson_mut_doc_new(nullptr);
     yyjson_mut_val *root = document == nullptr ? nullptr : ParseToJson(document, data, 0, retError);
 
     if (root == nullptr)
@@ -230,7 +209,7 @@ const char *ParseWriteJson(const ECSValue *data, bool pretty, const char **retEr
     yyjson_mut_doc_set_root(document, root);
     yyjson_write_err error = {0};
     usz length = 0;
-    char *written = yyjson_mut_write_opts(document, pretty ? YYJSON_WRITE_PRETTY : YYJSON_WRITE_NOFLAG, &PARSE_JSON_ALLOCATOR, &length, &error);
+    char *written = yyjson_mut_write_opts(document, pretty ? YYJSON_WRITE_PRETTY : YYJSON_WRITE_NOFLAG, nullptr, &length, &error);
     yyjson_mut_doc_free(document);
 
     if (written == nullptr)
@@ -241,6 +220,6 @@ const char *ParseWriteJson(const ECSValue *data, bool pretty, const char **retEr
 
     char *text = nullptr;
     ParseAddText(&text, written, length);
-    SDL_free(written);
+    free(written);
     return ParseKeepText(&text);
 }

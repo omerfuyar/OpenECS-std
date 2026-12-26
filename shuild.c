@@ -588,12 +588,14 @@ static void BuildNative(const char *name, const char *root, const char *output)
             SHU_CompilerAddFlags(needs->flags);
         }
 
+        // the plugin interface, and what the standard plugins share, which each compiles into itself (DESIGN 1.3)
         char *include = SHU_UtilFormat("%s%sinclude/", up, CONFIG.output);
+        char *common = SHU_UtilFormat("%sinclude/", up);
         SHU_ModuleAddSourceFiles("./");
-        SHU_ModuleAddIncludeDirectories(include);
+        SHU_ModuleAddIncludeDirectories(include, common);
 
-        // a standard plugin shares only SDL with OpenECS, whose headers come from its built dependencies (OpenECS DESIGN 17.2); stb_ds is its own, through
-        // this repository's glue header stbSDL3.h, which sets it to use SDL's allocator. All of them are system headers, which keeps their warnings out
+        // SDL's headers come from OpenECS's built dependencies (OpenECS DESIGN 17.2), and stb_ds from this repository, through its glue header stbDS.h.
+        // All of them are system headers, which keeps their warnings out
         char *dependencies = SHU_UtilFormat("%s%sinclude", SHU_UtilGetScriptDirectory(), CONFIG.dependencies);
         SHU_CompilerAddFlags(SHU_UtilFormat("-isystem %s", dependencies));
 
