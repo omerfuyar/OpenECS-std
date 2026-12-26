@@ -99,8 +99,8 @@ local CALLBACKS = {
 }
 
 -- the callbacks that an element keeps only when its props have them as true, since they change how it behaves: a clicked column or row is
--- a button, a list with onClick or onOpen highlights the item under the pointer and gives Return to them, and a field with onCancel submits a
--- changed text also when the user leaves it
+-- a button, a list with onClick or onOpen highlights the item under the pointer and gives Return to them, a dropdown with onOpen opens no
+-- choices, and a field with onCancel submits a changed text also when the user leaves it
 local ASKED = {
   column = { "onClick" },
   row = { "onClick" },
@@ -108,6 +108,7 @@ local ASKED = {
   table = { "onClick", "onOpen", "onSort" },
   tree = { "onClick", "onOpen" },
   board = { "onOpen" },
+  dropdown = { "onOpen" },
   field = { "onCancel" },
 }
 
@@ -170,6 +171,8 @@ local function build(panel, description)
         elseif (elementType == "board" or elementType == "list") and callback == "onSelect" then
           -- a board's or a list's choice: a block's id or an item's number, how it chose, and those between
           taken[id .. "\0" .. callback] = { value = value, how = second, between = third }
+        elseif elementType == "dropdown" and callback == "onOpen" then
+          taken[id .. "\0" .. callback] = { x = value, y = second }
         elseif callback == "onChange" then
           taken[id .. "\0" .. callback] = { value = value, dragging = second == true }
         else
