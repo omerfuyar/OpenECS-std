@@ -4,7 +4,7 @@
 
 #include "OpenECS.h"
 
-#include "SDL3/SDL.h"
+#include "CommonSDL.h"
 
 #define STB_DS_IMPLEMENTATION
 #include "stbDS.h"
@@ -639,7 +639,13 @@ static bool MixerOpenOutput(const char **retError)
 
     if (!MIXER.audioStarted)
     {
-        MIXER.audioStarted = SDL_InitSubSystem(SDL_INIT_AUDIO);
+        // a test makes no sound, unless the environment names another driver
+        if (ECSApp_IsTest())
+        {
+            SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+        }
+
+        MIXER.audioStarted = CommonStartSDL(SDL_INIT_AUDIO);
     }
 
     MIXER.device = MIXER.audioStarted ? SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr) : 0;
@@ -1027,11 +1033,7 @@ static void MixerFree(void *data)
 
     MixerFreeReverb(MIXER.reverb);
 
-    if (MIXER.audioStarted)
-    {
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
-    }
-
+    SDL_Quit();
     arrfree(MIXER.voices);
     SDL_zero(MIXER);
 }

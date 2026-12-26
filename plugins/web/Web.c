@@ -8,7 +8,6 @@
 #include "SDL3/SDL.h"
 
 #include <curl/curl.h>
-#include <mbedtls/platform.h>
 
 // Windows keeps its trusted certificates in a store of its own, which crypt32 reads
 #if defined(SDL_PLATFORM_WINDOWS)
@@ -29,7 +28,7 @@
 
 struct WebRequest;
 
-/// @brief Bytes that arrive, which grow with SDL's allocator, as stb_ds would stop the program when memory runs out (std DESIGN 1.3).
+/// @brief Bytes that arrive, which grow with realloc, as stb_ds would stop the program when memory runs out (std DESIGN 1.3).
 typedef struct WebBytes
 {
     u8 *data;
@@ -932,6 +931,7 @@ static void WebFree(void *data)
     arrfree(WEB.forgotten);
     arrfree(WEB.waking);
     arrfree(WEB.storeCertificates);
+    SDL_Quit();
     SDL_zero(WEB);
 }
 
@@ -941,9 +941,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 {
     WEB.plugin = plugin;
 
-    // curl and mbedTLS take memory from SDL's allocator, as the core does
-    mbedtls_platform_set_calloc_free(SDL_calloc, SDL_free);
-    WEB.curlStarted = curl_global_init_mem(CURL_GLOBAL_DEFAULT, SDL_malloc, SDL_free, SDL_realloc, SDL_strdup, SDL_calloc) == CURLE_OK;
+    WEB.curlStarted = curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK;
     WEB.multi = WEB.curlStarted ? curl_multi_init() : nullptr;
     WEB.lock = SDL_CreateMutex();
 

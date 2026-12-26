@@ -6,7 +6,7 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 
 - The `draw` plugin is the executor of 2D drawing: it draws shapes, images and text into the pixels surface of another plugin's panel. A panel's `Draw` passes its surface handle (OpenECS DESIGN 10.6) to draw's functions.
 - Positions and sizes are in layout units; draw multiplies them by the surface's scale. Colours have the type `color` (OpenECS DESIGN 10.2), and draw blends them by their alpha.
-- It is a native plugin. It draws shapes with its own small rasterizer, and calls SDL3 and SDL3_ttf for images and text (OpenECS DESIGN 17.2): it wraps the surface's pixels in an SDL surface.
+- It is a native plugin. It draws shapes with its own small rasterizer, and images and text with an SDL and an SDL_ttf of its own (1.5): it wraps the surface's pixels in an SDL surface.
 - It draws each line of a text once, in a picture of its own and in its colour, which SDL blends many pixels at once, and keeps the lines it drew last, up to 8 MB, or as much as the surface takes if that is more, as on a screen of 4K, and as many of those before them. So a panel that draws itself again blends its texts, and lays out only those that changed. A line wider than 4096 pixels is not kept, but drawn each time as far as it shows.
 - Lines, circles and rounded rectangles have smooth edges: each pixel at an edge gets the part of the pixel the shape covers, from its distance to the edge. Rectangles keep sharp edges on whole pixels, and triangles fill each pixel whose centre is inside them, so the triangles of a mesh meet without seams.
 - `draw.clip(surface, x, y, width, height, body)` clips while `body` runs: drawing into the surface stays inside the rectangle, and inside a clip around it. The clip ends when `body` returns, also when it fails, whose error is reported (OpenECS DESIGN 10.4), so a failed draw never leaves a surface clipped. `body` takes no arguments: a plugin that clips on each draw, as ui does, passes functions it made once, which read what to draw from a stack it pushes before each clip, so a draw makes no closure.
@@ -37,7 +37,7 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 
 ## 3. mixer
 
-- The `mixer` plugin is the executor of sound: it plays sounds on the computer's default output, many at once. It is a native plugin, built on SDL's audio streams.
+- The `mixer` plugin is the executor of sound: it plays sounds on the computer's default output, many at once. It is a native plugin, built on the audio streams of an SDL of its own (1.5).
 - `mixer.newSound(channels, rate, samples)` makes a sound of type `mixer.sound` from 32-bit float samples, frame after frame. Loaders, such as audio (7), make sounds this way.
 - `mixer.play(sound, volume, loop)` plays a sound and gives a voice: a number above 0 that stands for this playing of it. A volume of 1 is the sound's own. A sound can play in many voices at once. It gives 0 and why when it cannot play, such as when there is no output.
 - `mixer.newStream(channels, rate)` makes a stream: a sound whose samples a plugin gives while it plays, such as a synthesizer's. `mixer.queue(stream, samples)` adds samples to its end, `mixer.queued(stream)` gives the seconds that wait to play, and `mixer.finish(stream)` tells that no more come, so its voice ends once it has played them. A voice that runs out of samples before then waits, silent, for more. A stream plays in one voice at a time, and does not loop; playing it in a second voice, or queueing to a finished stream or parts of frames, is a misuse.
@@ -49,7 +49,7 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 - `mixer.freeSound(sound)` frees a sound now; the voices that play it finish first, because each keeps the sound.
 - `mixer.keepSound(sound)` keeps a sound alive, even when no one uses its handle, until `mixer.releaseSound(sound)`; a `releaseSound` without a `keepSound` before it is a misuse. A plugin that uses a sound after giving its handle away keeps it, as audio keeps the streams it feeds (OpenECS DESIGN 10.6).
 - The output opens the first time a sound plays. Each voice is an SDL audio stream bound to it, which SDL converts to the output's format and mixes with the others; a voice gives its stream samples as the stream asks for them, and flushes the stream once it has given them all. A stream's samples wait in an SDL audio stream of their own, which the main thread fills and the voice empties.
-- Tests and definitions run with SDL's dummy audio driver (OpenECS DESIGN 17.5), so they make no sound.
+- Tests and definitions run with SDL's dummy audio driver (1.5), so they make no sound.
 
 ## 4. textgrid
 

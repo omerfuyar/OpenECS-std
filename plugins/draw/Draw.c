@@ -1,5 +1,5 @@
 // The draw standard plugin: draws shapes, images and text into the pixels surface of another plugin's panel (DESIGN 2).
-// It knows the primitives of 2D drawing; loaders, such as image, turn files into them. It calls SDL3 and SDL3_ttf itself, using the executable's copy.
+// It knows the primitives of 2D drawing; loaders, such as image, turn files into them. Its SDL and SDL_ttf are its own (DESIGN 1.5).
 
 #include "OpenECS.h"
 
@@ -776,7 +776,7 @@ static SHUSlice DrawImagePixels(void *imageHandle)
     DrawImage *image = imageHandle;
 
     // a surface of four bytes a pixel has no padding after its rows, so its pixels are row after row
-    SDL_assert(image->surface->pitch == image->surface->w * (i32)sizeof(u32));
+    assert(image->surface->pitch == image->surface->w * (i32)sizeof(u32));
     return cs(image->surface->pixels, (usz)image->surface->pitch * (usz)image->surface->h);
 }
 
@@ -1425,7 +1425,6 @@ static void DrawFree(void *data)
 
     ECSEvent_Unsubscribe(&DRAW.settingChanged);
 
-    // SDL_ttf counts its starts, so the core's own use goes on
     if (DRAW.ttfStarted)
     {
         TTF_Quit();
@@ -1436,6 +1435,7 @@ static void DrawFree(void *data)
     arrfree(DRAW.textKey);
     arrfree(DRAW.expanded);
     SDL_free(DRAW.fontProblem);
+    SDL_Quit();
     SDL_zero(DRAW);
 }
 

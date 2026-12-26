@@ -3089,6 +3089,7 @@ static void FsFree(void *data)
     arrfree(FILESYSTEM.kinds);
     arrfree(FILESYSTEM.extensions);
     SDL_free(FILESYSTEM.current);
+    SDL_Quit();
     SDL_zero(FILESYSTEM);
     FILESYSTEM.inotify = -1;
 }

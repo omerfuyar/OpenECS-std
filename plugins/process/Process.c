@@ -1248,6 +1248,7 @@ static void ProcessFree(void *data)
     (void)data;
     SDL_free(PROCESS.ran);
     ECSValue_Destroy(&PROCESS.words);
+    SDL_Quit();
     SDL_zero(PROCESS);
 }
 

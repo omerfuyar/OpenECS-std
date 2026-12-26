@@ -144,7 +144,6 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 - `compress.tar.pack(files)` gives a tar archive's bytes, in the ustar format that every tar reads, of a list of files, each a table of its `name`, its `data` and whether it is `executable`, with the current time. A name of up to 255 bytes goes into ustar's two fields when a slash splits it so; any other name goes whole into a pax header before its entry, as its record `path`, which every tar of the last twenty years reads. `compress.tar.unpack(data)` gives the files and folders of an archive, as the same tables, with the names that pax's `path` or GNU's long names give; it leaves out links, global pax headers and other kinds of entry. Both pass the archive in memory, so a `.tar.gz` is `compress.gzip.pack(compress.tar.pack(files))`. The plugin writes tar itself, as the format is a header of 512 bytes before each file.
 - A function that fails gives nothing, or false, and why: `local data, problem = compress.unpack(packed)`. The reason is kept until the plugin's next call.
 - Data passes whole, in memory: a call reads or writes all of it. Paths follow 1.3; minizip reads and writes files through SDL's streams, so paths are UTF-8 on every system.
-- The plugin gives zlib and zstd SDL's allocator; minizip allocates with the C library.
 
 ## 19. The plugin list
 

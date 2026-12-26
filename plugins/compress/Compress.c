@@ -58,7 +58,7 @@ static OPENECS_PRINTF(1, 2) const char *CompressFail(const char *format, ...)
     return error;
 }
 
-/// @brief Bytes whose size the data gives, which grow with SDL's allocator, as stb_ds would stop the program when memory runs out (DESIGN 1.3).
+/// @brief Bytes whose size the data gives, which grow with realloc, as stb_ds would stop the program when memory runs out (DESIGN 1.3).
 typedef struct CompressBytes
 {
     u8 *data;
@@ -148,18 +148,6 @@ static bool CompressDetect(SHUSlice data, CompressFormat *retFormat, const char 
 
 #pragma region zlib
 
-static voidpf CompressZlibAlloc(voidpf opaque, uInt items, uInt size)
-{
-    (void)opaque;
-    return SDL_calloc(items, size);
-}
-
-static void CompressZlibFree(voidpf opaque, voidpf address)
-{
-    (void)opaque;
-    SDL_free(address);
-}
-
 /// @brief zlib's window bits for a format: they choose gzip's or zlib's header, or none for deflate.
 static int CompressZlibBits(CompressFormat format)
 {
@@ -175,7 +163,7 @@ static bool CompressPackZlib(SHUSlice data, CompressFormat format, int level, u8
         return false;
     }
 
-    z_stream stream = {.zalloc = CompressZlibAlloc, .zfree = CompressZlibFree};
+    z_stream stream = {0};
 
     if (data.size > UINT_MAX || deflateInit2(&stream, level == 0 ? Z_DEFAULT_COMPRESSION : level, Z_DEFLATED, CompressZlibBits(format), 8, Z_DEFAULT_STRATEGY) != Z_OK)
     {
@@ -204,7 +192,7 @@ static bool CompressPackZlib(SHUSlice data, CompressFormat format, int level, u8
 
 static bool CompressUnpackZlib(SHUSlice data, CompressFormat format, CompressBytes *retData, const char **retError)
 {
-    z_stream stream = {.zalloc = CompressZlibAlloc, .zfree = CompressZlibFree};
+    z_stream stream = {0};
 
     if (data.size > UINT_MAX || inflateInit2(&stream, CompressZlibBits(format)) != Z_OK)
     {
@@ -256,21 +244,6 @@ static bool CompressUnpackZlib(SHUSlice data, CompressFormat format, CompressByt
 
 #pragma region zstd
 
-static void *CompressZstdAlloc(void *opaque, size_t size)
-{
-    (void)opaque;
-    return SDL_malloc(size);
-}
-
-static void CompressZstdFree(void *opaque, void *address)
-{
-    (void)opaque;
-    SDL_free(address);
-}
-
-/// @brief zstd takes SDL's allocator, as the plugin's other libraries do (DESIGN 1.3).
-static const ZSTD_customMem COMPRESS_ZSTD_MEMORY = {CompressZstdAlloc, CompressZstdFree, nullptr};
-
 static bool CompressPackZstd(SHUSlice data, int level, u8 **retPacked, const char **retError)
 {
     if (!ECS_Check(COMPRESS.plugin, level >= ZSTD_minCLevel() && level <= ZSTD_maxCLevel(), "zstd's levels are %d to %d, and 0 for its default", ZSTD_minCLevel(), ZSTD_maxCLevel()))
@@ -278,7 +251,7 @@ static bool CompressPackZstd(SHUSlice data, int level, u8 **retPacked, const cha
         return false;
     }
 
-    ZSTD_CCtx *context = ZSTD_createCCtx_advanced(COMPRESS_ZSTD_MEMORY);
+    ZSTD_CCtx *context = ZSTD_createCCtx();
 
     if (context == nullptr)
     {
@@ -302,7 +275,7 @@ static bool CompressPackZstd(SHUSlice data, int level, u8 **retPacked, const cha
 
 static bool CompressUnpackZstd(SHUSlice data, CompressBytes *retData, const char **retError)
 {
-    ZSTD_DCtx *context = ZSTD_createDCtx_advanced(COMPRESS_ZSTD_MEMORY);
+    ZSTD_DCtx *context = ZSTD_createDCtx();
 
     if (context == nullptr)
     {
@@ -1151,9 +1124,17 @@ static void CompressTarUnpack(SHUSlice data, ECSValue *retFiles, const char **re
 
 #pragma endregion tar
 
+static void CompressFree(void *data)
+{
+    (void)data;
+    SDL_Quit();
+}
+
 SHUResult ECSPlugin_Init(ECSPlugin plugin)
 {
     COMPRESS.plugin = plugin;
+    const ECSPluginDesc desc = {.Destroy = CompressFree};
+    SHU_ReturnResult(ECSPlugin_Register(plugin, &desc));
 
     const struct
     {

@@ -1,10 +1,14 @@
-// The gamepad standard plugin: game controllers through SDL's gamepad functions, for games, emulators and tools driven by a controller (DESIGN 21).
-// A plugin reads a gamepad's buttons and axes when it wants, or takes them as events. SDL tells the changes as it reads the devices, in the main loop,
-// and an event watch turns them into this plugin's events, so nothing polls.
+// The gamepad standard plugin: game controllers through the gamepad functions of an SDL of its own, for games, emulators and tools driven by a controller
+// (DESIGN 21). A plugin reads a gamepad's buttons and axes when it wants, or takes them as events. A timer lets SDL read the devices, and an event watch
+// turns the changes that SDL finds into this plugin's events.
 
 #include "OpenECS.h"
 
-#include "SDL3/SDL.h"
+#include "CommonSDL.h"
+
+// how often SDL reads the devices: as often as the fastest gamepads report while one is open, and else only to find a gamepad that is plugged in
+#define GAMEPAD_READ_SECONDS 0.001
+#define GAMEPAD_FIND_SECONDS 1.0
 
 #pragma region Source Only
 
@@ -24,7 +28,10 @@ typedef struct GamepadVirtual
 static struct
 {
     ECSPlugin plugin;
-    bool sdlStarted;
+    ECSTimer timer; // lets SDL read the devices
+    usz open;       // how many handles of gamepads there are
+    bool fast;      // the timer runs as for an open gamepad
+    bool heard;     // what gamepads do is meant for the tool, as of the last read
 } GAMEPAD = {0};
 
 /// @brief Fails a call, as ECS_Fail does, with SDL's error, and gives why.
@@ -96,19 +103,38 @@ static void GamepadEmit(const char *event, SDL_JoystickID id, const char *name, 
     ECSValue_Destroy(&value);
 }
 
-// SDL reads the devices in the main loop and pushes their events there; events from other threads, such as an application's own, are not gamepads'
+/// @brief Emits a button's change.
+static void GamepadEmitButton(SDL_JoystickID id, SDL_GamepadButton button, bool down)
+{
+    ECSValue *extra = nullptr;
+
+    if (ECSValue_Create(&extra) == SHUResult_Ok)
+    {
+        ECSValue_SetBool(extra, down);
+        GamepadEmit("gamepad.button", id, "button", SDL_GetGamepadStringForButton(button), extra);
+        ECSValue_Destroy(&extra);
+    }
+}
+
+/// @brief Emits an axis's change.
+static void GamepadEmitAxis(SDL_JoystickID id, SDL_GamepadAxis axis, i16 value)
+{
+    ECSValue *extra = nullptr;
+
+    if (ECSValue_Create(&extra) == SHUResult_Ok)
+    {
+        ECSValue_SetNumber(extra, GamepadAxisValue(value));
+        GamepadEmit("gamepad.axis", id, "axis", SDL_GetGamepadStringForAxis(axis), extra);
+        ECSValue_Destroy(&extra);
+    }
+}
+
+// SDL finds what a gamepad did as the plugin lets it read the devices, on the main thread; a device that comes or goes may be seen on another
 static bool GamepadWatch(void *data, SDL_Event *event)
 {
     (void)data;
 
     if (!SDL_IsMainThread())
-    {
-        return true;
-    }
-
-    ECSValue *extra = nullptr;
-
-    if (ECSValue_Create(&extra))
     {
         return true;
     }
@@ -123,25 +149,109 @@ static bool GamepadWatch(void *data, SDL_Event *event)
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        ECSValue_SetBool(extra, event->gbutton.down);
-        GamepadEmit("gamepad.button", event->gbutton.which, "button", SDL_GetGamepadStringForButton((SDL_GamepadButton)event->gbutton.button), extra);
+        if (GAMEPAD.heard)
+        {
+            GamepadEmitButton(event->gbutton.which, (SDL_GamepadButton)event->gbutton.button, event->gbutton.down);
+        }
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        ECSValue_SetNumber(extra, GamepadAxisValue(event->gaxis.value));
-        GamepadEmit("gamepad.axis", event->gaxis.which, "axis", SDL_GetGamepadStringForAxis((SDL_GamepadAxis)event->gaxis.axis), extra);
+        if (GAMEPAD.heard)
+        {
+            GamepadEmitAxis(event->gaxis.which, (SDL_GamepadAxis)event->gaxis.axis, event->gaxis.value);
+        }
         break;
     default:
         break;
     }
 
-    ECSValue_Destroy(&extra);
     return true;
+}
+
+/// @brief Tells whether what gamepads do is meant for the tool: every program hears them, and only the one that the user works in should act, unless the
+/// setting says otherwise. A headless run has no window that could have the focus.
+static bool GamepadIsHeard(void)
+{
+    return ECSApp_IsFocused() || ECSApp_IsHeadless() || ECSValue_GetBool(ECSSetting_Get("gamepad.background"), false);
+}
+
+/// @brief Emits what an open gamepad holds as pressed and moved, as the tool hears it again, or as let go, as it no longer does.
+static void GamepadEmitHeld(SDL_Gamepad *gamepad)
+{
+    SDL_JoystickID id = SDL_GetGamepadID(gamepad);
+
+    for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
+    {
+        if (SDL_GetGamepadButton(gamepad, (SDL_GamepadButton)i))
+        {
+            GamepadEmitButton(id, (SDL_GamepadButton)i, GAMEPAD.heard);
+        }
+    }
+
+    for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; i++)
+    {
+        i16 value = SDL_GetGamepadAxis(gamepad, (SDL_GamepadAxis)i);
+
+        if (value != 0)
+        {
+            GamepadEmitAxis(id, (SDL_GamepadAxis)i, GAMEPAD.heard ? value : 0);
+        }
+    }
+}
+
+static void GamepadRead(void *data);
+
+/// @brief Reads the devices often while a gamepad is open, and else now and then.
+static void GamepadSetTimer(void)
+{
+    bool fast = GAMEPAD.open > 0;
+
+    if (GAMEPAD.timer != nullptr && GAMEPAD.fast == fast)
+    {
+        return;
+    }
+
+    ECSTimer_Stop(&GAMEPAD.timer);
+    GAMEPAD.fast = fast;
+
+    if (ECSTimer_Start(GAMEPAD.plugin, &GAMEPAD.timer, fast ? GAMEPAD_READ_SECONDS : GAMEPAD_FIND_SECONDS, true, GamepadRead, nullptr))
+    {
+        ECS_LogError(GAMEPAD.plugin, "The gamepads are not read.");
+    }
+}
+
+// what the gamepads hold as the tool gets or loses the focus reaches the plugins as presses and releases, so none stays down
+static void GamepadRead(void *data)
+{
+    (void)data;
+    bool heard = GamepadIsHeard();
+
+    if (heard != GAMEPAD.heard)
+    {
+        GAMEPAD.heard = heard;
+        SDL_JoystickID *ids = SDL_GetGamepads(nullptr);
+
+        for (usz i = 0; ids != nullptr && ids[i] != 0; i++)
+        {
+            SDL_Gamepad *gamepad = SDL_GetGamepadFromID(ids[i]);
+
+            if (gamepad != nullptr)
+            {
+                GamepadEmitHeld(gamepad);
+            }
+        }
+
+        SDL_free(ids);
+    }
+
+    CommonPumpSDL();
+    GamepadSetTimer();
 }
 
 static void GamepadDestroy(void *object)
 {
     GamepadHandle *handle = object;
     SDL_CloseGamepad(handle->gamepad);
+    GAMEPAD.open--;
     SDL_free(handle);
 }
 
@@ -202,6 +312,8 @@ static GamepadHandle *GamepadOpen(i32 id, const char **retError)
         return nullptr;
     }
 
+    GAMEPAD.open++;
+    GamepadSetTimer();
     return handle;
 }
 
@@ -239,12 +351,13 @@ static SDL_GamepadAxis GamepadFindAxis(const char *axis)
 
 static bool GamepadButton(GamepadHandle *handle, const char *button)
 {
-    return SDL_GetGamepadButton(handle->gamepad, GamepadFindButton(button));
+    return SDL_GetGamepadButton(handle->gamepad, GamepadFindButton(button)) && GAMEPAD.heard;
 }
 
 static f32 GamepadAxis(GamepadHandle *handle, const char *axis)
 {
-    return GamepadAxisValue(SDL_GetGamepadAxis(handle->gamepad, GamepadFindAxis(axis)));
+    i16 value = SDL_GetGamepadAxis(handle->gamepad, GamepadFindAxis(axis));
+    return GAMEPAD.heard ? GamepadAxisValue(value) : 0.0F;
 }
 
 /// @brief A strength from 0 to 1 as SDL's rumble takes it.
@@ -301,8 +414,8 @@ static i32 GamepadVirtualId(GamepadVirtual *handle)
     return (i32)handle->id;
 }
 
-// a virtual gamepad's buttons and axes are in SDL's gamepad order, as it is a gamepad. SDL reads a virtual gamepad once in each pass of the main loop,
-// so a press and a release in one pass would give no event; it reads it at once instead, and each change gives its event
+// a virtual gamepad's buttons and axes are in SDL's gamepad order, as it is a gamepad. SDL reads it as it reads the other devices, so a press and a release
+// between two reads would give no event; it reads it at once instead, and each change gives its event
 static bool GamepadVirtualPress(GamepadVirtual *handle, const char *button, bool down, const char **retError)
 {
     *retError = nullptr;
@@ -343,25 +456,11 @@ static bool GamepadVirtualMove(GamepadVirtual *handle, const char *axis, f32 val
     return true;
 }
 
-// SDL ignores gamepads while none of the tool's windows has the keyboard's focus, as games want, unless this setting says otherwise
-static void GamepadBackgroundChanged(void *data)
-{
-    (void)data;
-    bool background = ECSValue_GetBool(ECSSetting_Get("gamepad.background"), false);
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, background ? "1" : "0");
-}
-
 static void GamepadFree(void *data)
 {
     (void)data;
     SDL_RemoveEventWatch(GamepadWatch, nullptr);
-    SDL_ResetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS);
-
-    if (GAMEPAD.sdlStarted)
-    {
-        SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
-    }
-
+    SDL_Quit();
     SDL_zero(GAMEPAD);
 }
 
@@ -473,27 +572,23 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     SHU_ReturnResult(ECSHandle_RegisterType(plugin, "virtual", GamepadVirtualDestroy));
     SHU_ReturnResult(GamepadRegister(plugin));
 
-    const ECSSettingDesc background = {.name = "background",
-                                       .type = ECSSettingType_Bool,
-                                       .description = "Read gamepads even when the window is not focused",
-                                       .Changed = GamepadBackgroundChanged};
+    const ECSSettingDesc background = {.name = "background", .type = ECSSettingType_Bool, .description = "Read gamepads even when the window is not focused"};
     SHU_ReturnResult(ECSSetting_Declare(plugin, &background));
-    GamepadBackgroundChanged(nullptr);
 
-    // the core starts only SDL's video; the gamepads are this plugin's, and SDL counts each start, so another plugin may start them too
-    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
+    if (ECSApp_IsTest())
+    {
+        // only devices with no vendor and product are allowed, which none has; virtual gamepads skip this list, so a test sees only its own
+        SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0x0000/0x0000");
+    }
+
+    if (!CommonStartSDL(SDL_INIT_GAMEPAD) || !SDL_AddEventWatch(GamepadWatch, nullptr))
     {
         ECS_LogError(plugin, "SDL's gamepads cannot start: %s", SDL_GetError());
+        SDL_Quit();
         return SHUResult_Err;
     }
 
-    GAMEPAD.sdlStarted = true;
-
-    if (!SDL_AddEventWatch(GamepadWatch, nullptr))
-    {
-        ECS_LogError(plugin, "The gamepads' events cannot be watched: %s", SDL_GetError());
-        return SHUResult_Err;
-    }
-
+    GAMEPAD.heard = GamepadIsHeard();
+    GamepadSetTimer();
     return SHUResult_Ok;
 }
