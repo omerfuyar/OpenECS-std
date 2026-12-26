@@ -296,6 +296,50 @@ static WCHAR *FsWide(const char *path)
 }
 #endif
 
+/// @brief Renames a file or a folder, over the file that has the name. Windows refuses it while another program has either open, as a virus scanner does for a
+/// moment with each new file, and a program that reads the old one, so there it is tried again for up to half a second (DESIGN 10).
+static bool FsRename(const char *source, const char *destination)
+{
+#ifdef _WIN32
+    WCHAR *from = FsWide(source);
+    WCHAR *to = FsWide(destination);
+
+    if (from == nullptr || to == nullptr)
+    {
+        SDL_free(from);
+        SDL_free(to);
+        return SDL_SetError("%s cannot take the name %s: out of memory, or a name that is no UTF-8", source, destination);
+    }
+
+    DWORD error = ERROR_SUCCESS;
+    bool inUse = false;
+    u32 wait = 0;
+
+    do
+    {
+        SDL_Delay(wait);
+        error = MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING) ? ERROR_SUCCESS : GetLastError();
+        // a file that is open denies the access, as one that is marked read-only and a folder do, which no wait changes
+        DWORD attributes = GetFileAttributesW(to);
+        bool replaceable = attributes == INVALID_FILE_ATTRIBUTES || (attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY)) == 0;
+        inUse = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || (error == ERROR_ACCESS_DENIED && replaceable);
+        wait = wait == 0 ? 1 : wait * 2;
+    } while (inUse && wait <= 256);
+
+    SDL_free(from);
+    SDL_free(to);
+
+    if (inUse)
+    {
+        return SDL_SetError("%s is open in another program", error == ERROR_SHARING_VIOLATION ? source : destination);
+    }
+
+    return error == ERROR_SUCCESS || SDL_SetError("%s cannot take the name %s (error %lu)", source, destination, error);
+#else
+    return SDL_RenamePath(source, destination);
+#endif
+}
+
 /// @brief Whether a path is a folder, and not a link to one, which a recursive watch would enter again through each link that leads back.
 static bool FsIsPlainFolder(const char *fullPath)
 {
@@ -639,7 +683,7 @@ static bool FsMoveFull(const char *source, const char *destination)
         return false;
     }
 
-    if (SDL_RenamePath(source, destination))
+    if (FsRename(source, destination))
     {
         return true;
     }
@@ -931,7 +975,7 @@ static bool FsWriteFull(const char *fullPath, SHUSlice data)
         return SDL_SetError("out of memory");
     }
 
-    bool written = FsSaveNew(temporary, data) && SDL_RenamePath(temporary, fullPath);
+    bool written = FsSaveNew(temporary, data) && FsRename(temporary, fullPath);
 
     if (!written)
     {
