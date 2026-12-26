@@ -1989,7 +1989,49 @@ static void FsTellChanges(FsWatch *watch, DWORD length)
     }
 }
 
-/// @brief Tells each watch the changes of its folder that its read gave, and starts its next read. A read that has not ended waits for the next call.
+/// @brief Tells a watch the changes of its folder that its read gave, and starts its next read.
+/// @return false if the read has not ended, which waits for the next call, or the watch stopped.
+static bool FsReadWatch(FsWatch *watch)
+{
+    if (watch->stopped || !watch->reading)
+    {
+        return false;
+    }
+
+    DWORD length = 0;
+    bool ended = GetOverlappedResult(watch->directory, &watch->overlapped, &length, FALSE) != 0;
+    DWORD error = ended ? ERROR_SUCCESS : GetLastError();
+
+    if (error == ERROR_IO_INCOMPLETE)
+    {
+        return false;
+    }
+
+    // more changes than the system keeps: they are lost, and the read ends as a success without any; the next read goes on
+    if (error == ERROR_NOTIFY_ENUM_DIR || (ended && length == 0))
+    {
+        FsTellLost(watch, "overflow", false);
+    }
+    else if (ended)
+    {
+        FsTellChanges(watch, length);
+    }
+    else
+    {
+        watch->reading = false;
+        FsTellLost(watch, "gone", true);
+        return false;
+    }
+
+    if (!watch->stopped && !FsStartRead(watch))
+    {
+        FsTellLost(watch, "gone", true);
+    }
+
+    return !watch->stopped && watch->reading;
+}
+
+/// @brief Tells each watch the changes of its folder.
 static void FsReadChanges(void *data)
 {
     (void)data;
@@ -1999,40 +2041,11 @@ static void FsReadChanges(void *data)
     for (usz i = 0; i < arrlenu(FILESYSTEM.watches); i++)
     {
         FsWatch *watch = FILESYSTEM.watches[i];
-        DWORD length = 0;
 
-        if (watch->stopped || !watch->reading)
+        // Windows ends a read with the first change, and gives those that came meanwhile to the next one, so what one write changes takes two reads.
+        // A folder that changes all the time cannot hold the main thread: the rest waits for the next call
+        for (usz reads = 0; reads < FS_WATCH_READS && FsReadWatch(watch); reads++)
         {
-            continue;
-        }
-
-        bool ended = GetOverlappedResult(watch->directory, &watch->overlapped, &length, FALSE) != 0;
-        DWORD error = ended ? ERROR_SUCCESS : GetLastError();
-
-        if (error == ERROR_IO_INCOMPLETE)
-        {
-            continue;
-        }
-
-        // more changes than the system keeps: they are lost, and the read ends as a success without any; the next read goes on
-        if (error == ERROR_NOTIFY_ENUM_DIR || (ended && length == 0))
-        {
-            FsTellLost(watch, "overflow", false);
-        }
-        else if (ended)
-        {
-            FsTellChanges(watch, length);
-        }
-        else
-        {
-            watch->reading = false;
-            FsTellLost(watch, "gone", true);
-            continue;
-        }
-
-        if (!watch->stopped && !FsStartRead(watch))
-        {
-            FsTellLost(watch, "gone", true);
         }
     }
 
