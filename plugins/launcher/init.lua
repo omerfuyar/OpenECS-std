@@ -72,7 +72,7 @@ local function readLinks()
   local links = { { link = "template", icon = "folderPackage", title = "The template on GitHub", detail = TEMPLATE } }
 
   if examples then
-    links[#links + 1] = { link = "examples", icon = "folder", title = "The folder of the examples", detail = examples }
+    links[#links + 1] = { link = "examples", icon = "folder", title = "The folder of the examples", detail = examples, tooltip = examples }
   end
 
   return links
@@ -86,7 +86,7 @@ local function readFolders()
     local path = ecs.path.known(folder.folder)
 
     if path then
-      folders[#folders + 1] = { folder = folder.folder, icon = folder.folder == "log" and "fileText" or "folder", title = folder.title, tooltip = folder.tooltip, detail = path }
+      folders[#folders + 1] = { folder = folder.folder, icon = folder.folder == "log" and "fileText" or "folder", title = folder.title, tooltip = (folder.tooltip and folder.tooltip .. "\n" or "") .. path, detail = path }
     end
   end
 
@@ -216,7 +216,8 @@ function Launcher:section(title, id, entries, props, note)
     rows[index] = ui.row({ style = STYLES.item, tooltip = entry.tooltip }, {
       ui.icon(entry.icon, { color = "accent" }),
       ui.text(entry.title),
-      ui.text(entry.detail, { style = STYLES.note }),
+      -- one line, which ends with an ellipsis where the row is too narrow; the tooltip has the whole path
+      ui.text(entry.detail, { style = STYLES.note, maxLines = 1 }),
     })
   end
 
@@ -329,7 +330,7 @@ function Launcher:testState()
     failure = self.failure,
     entries = read(self.entries),
     before = read(self.before),
-    rects = { tools = ui.rect(self.panel, "list:tools"), opened = ui.rect(self.panel, "list:opened") },
+    rects = { tools = ui.rect(self.panel, "list:tools"), opened = ui.rect(self.panel, "list:opened"), folders = ui.rect(self.panel, "list:folders") },
   }
 end
 
