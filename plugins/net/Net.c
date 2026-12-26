@@ -28,7 +28,6 @@
 #include <mbedtls/entropy.h>
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
-#include <mbedtls/platform.h>
 #include <mbedtls/ssl.h>
 #include <psa/crypto.h>
 
@@ -1310,6 +1309,7 @@ static void NetFree(void *data)
         NET_Quit();
     }
 
+    SDL_Quit();
     SDL_zero(NET);
 }
 
@@ -1319,8 +1319,6 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 {
     NET.plugin = plugin;
 
-    // mbedTLS takes memory from SDL's allocator, as the core does
-    mbedtls_platform_set_calloc_free(SDL_calloc, SDL_free);
     NET.netStarted = NET_Init();
 
     if (!NET.netStarted)

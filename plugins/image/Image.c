@@ -333,10 +333,9 @@ static void *ImageDecode(SHUSlice bytes, f32 scale, const char **retError)
     return ImageMake(surface, retError);
 }
 
-/// @brief Reads a thumbnail's file into its picture, on a worker thread.
-static void ImageReadThumbnail(void *data)
+/// @brief Reads a thumbnail's file into its picture, or why it cannot.
+static void ImageReadThumbnailFile(ImageThumbnail *thumbnail)
 {
-    ImageThumbnail *thumbnail = data;
     usz size = 0;
     void *file = SDL_LoadFile(thumbnail->path, &size);
 
@@ -355,6 +354,13 @@ static void ImageReadThumbnail(void *data)
     }
 
     SDL_free(file);
+}
+
+/// @brief Reads a thumbnail on one of the core's worker threads, where this plugin's SDL keeps its last error, which nothing else would free there.
+static void ImageReadThumbnail(void *data)
+{
+    ImageReadThumbnailFile(data);
+    SDL_CleanupTLS();
 }
 
 /// @brief Gives a thumbnail that was read to its function, on the main thread, and frees it.
@@ -706,6 +712,7 @@ static void ImageDestroy(void *data)
 {
     (void)data;
     arrfree(IMAGE.encoded);
+    SDL_Quit();
 }
 
 /// @brief Registers a kind of file that the plugin reads with fs, so tools such as a files panel and a viewer know its files (OpenECS-std DESIGN 10).

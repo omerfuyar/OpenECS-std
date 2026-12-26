@@ -27,11 +27,11 @@ static struct
 {
     int type;                 // a BuildType
     const char *output;       // OpenECS's build folder, such as ../build/Debug/, whose include/ holds the plugin interface
-    const char *dependencies; // OpenECS's built dependencies, such as ../.shu/Debug/dependencies/: SDL's and stb's headers in include/, SDL's import libraries in lib/
+    const char *dependencies; // OpenECS's built dependencies, such as ../.shu/Debug/dependencies/: SDL's headers in include/, its import libraries in lib/
     const char *compiler;     // OpenECS's compiler, such as gcc, or x86_64-w64-mingw32-clang for Windows
     bool windows;             // the compiler compiles for Windows
     char *cache;              // shuild's cache, such as .shu/Debug/
-    char *cmakeCache;         // the C++ libraries' builds, a folder for each compiler, as CMake keeps the compiler it configured with, such as .shu/Debug/cmake/gcc/
+    char *cmakeCache;         // the CMake libraries' builds, a folder for each compiler, as CMake keeps the compiler it configured with, such as .shu/Debug/cmake/gcc/
     bool help;                // print the help, and build nothing
 } CONFIG = {BuildType_Debug, NULL, NULL, "gcc", false, NULL, NULL};
 
@@ -47,15 +47,19 @@ typedef struct Library
     const char *windowsLinks[5];    // the Windows libraries it uses, ending with NULL
 } Library;
 
-/// @brief A C++ library of dependencies/, which CMake builds into static archives in the cache, as shuild compiles only C. A plugin that takes one
-/// also takes the C++ compiler's own library, so it still needs nothing but OpenECS (DESIGN 1).
+/// @brief A library of dependencies/ that its own CMake build makes into static archives in the cache: one in C++, as shuild compiles only C, or one that
+/// finds out about the system as it is configured, as SDL does. A plugin that takes one still needs nothing but OpenECS (DESIGN 1).
 typedef struct CMakeLibrary
 {
-    const char *name;        // its folder in dependencies/, and its build's folder in the cache
-    const char *options;     // CMake's options
-    const char *includes[3]; // the folders of dependencies/ of its interface, ending with NULL
-    const char *built[2];    // the folders of its build of its interface, such as of the headers it writes, ending with NULL
-    const char *archives[6]; // its archives in its build, in the order the linker takes them, ending with NULL
+    const char *name;                // its build's folder in the cache
+    const char *source;              // its folder in dependencies/
+    const char *options;             // CMake's options
+    const char *includes[3];         // the folders of dependencies/ of its interface, ending with NULL
+    const char *built[2];            // the folders of its build of its interface, such as of the headers it writes, ending with NULL
+    const char *archives[6];         // its archives in its build, in the order the linker takes them, ending with NULL
+    const struct CMakeLibrary *link; // the library it uses, which CMake finds in its build, or NULL; a plugin that takes this one names it too, after it
+    const char *windowsLinks;        // the linker's flags of the Windows libraries it uses, or NULL
+    bool cpp;                        // it is C++, so a plugin that takes it also takes the C++ compiler's own library
 } CMakeLibrary;
 
 /// @brief A plugin that compiles code of std's dependencies into itself: the folders of dependencies/ of the headers and sources its C files include, and the libraries it takes, whose headers it gets by linking them.
@@ -67,15 +71,13 @@ typedef struct PluginNeeds
     const Library *libraries[6];  // ending with NULL
     const char *windowsLinks[4];  // the Windows libraries it uses, ending with NULL
     bool analyze;                 // its C files hold only its own code and headers, so the static analyzer can afford them
-    const CMakeLibrary *cmake[3]; // the C++ libraries it takes, ending with NULL
+    const CMakeLibrary *cmake[3]; // the libraries it takes that CMake builds, ending with NULL
     const char *copies[9];        // files of dependencies/, each before the folder of the plugin's that it is copied into, ending with NULL
+    bool shared;                  // it calls the SDL that lies beside OpenECS, which OpenECS's build gives with -d
 } PluginNeeds;
 
-// mbedTLS's default configuration, with the changes that web needs; curl and web include its headers too, so all three see the same configuration
-#define MBEDTLS_FLAGS "'-DMBEDTLS_USER_CONFIG_FILE=<mbedtls_user_config.h>'"
-
 // curl is configured by a glue header, which HAVE_CONFIG_H names, in place of its configure script, for HTTP and HTTPS with mbedTLS
-static const Library MBEDTLS = {"mbedtls", {"mbedtls/library/", NULL}, {"mbedtls/library", NULL}, {"mbedtls/include", "other/mbedtls", NULL}, MBEDTLS_FLAGS, {NULL}, {"bcrypt", NULL}};
+static const Library MBEDTLS = {"mbedtls", {"mbedtls/library/", NULL}, {"mbedtls/library", NULL}, {"mbedtls/include", NULL}, "", {NULL}, {"bcrypt", NULL}};
 
 // zlib's own C files, without its tests, its examples and its gz* functions, which read and write files and need its configure script; minizip, from its contrib/, reads and writes zip archives with it
 static const Library ZLIB = {"zlib",
@@ -97,7 +99,7 @@ static const Library CURL = {"curl",
                              {"curl/lib/", NULL},
                              {"other/curl", "curl/lib", NULL},
                              {"curl/include", NULL},
-                             MBEDTLS_FLAGS " -DHAVE_CONFIG_H -DBUILDING_LIBCURL -DCURL_STATICLIB -DNGHTTP2_STATICLIB",
+                             "-DHAVE_CONFIG_H -DBUILDING_LIBCURL -DCURL_STATICLIB -DNGHTTP2_STATICLIB",
                              {&MBEDTLS, &ZLIB, &ZSTD, &NGHTTP2, NULL},
                              {"ws2_32", "iphlpapi", "crypt32", "bcrypt"}};
 
@@ -127,38 +129,81 @@ static const Library TREE_SITTER_GLSL = {"tree-sitter-glsl", {"tree-sitter-glsl/
 
 // glslang compiles GLSL to SPIR-V, without its optimizer, its HLSL and its tools; SPIRV-Cross turns SPIR-V into HLSL, for Direct3D 12 (DESIGN 15)
 static const CMakeLibrary GLSLANG = {"glslang",
+                                     "glslang",
                                      "-DENABLE_OPT=OFF -DENABLE_HLSL=OFF -DGLSLANG_TESTS=OFF -DENABLE_GLSLANG_BINARIES=OFF -DBUILD_SHARED_LIBS=OFF "
                                      "-DGLSLANG_ENABLE_INSTALL=OFF -DENABLE_SPVREMAPPER=OFF",
                                      {"glslang", NULL},
                                      {"include", NULL},
-                                     {"glslang/libglslang.a", "glslang/libglslang-default-resource-limits.a", NULL}};
+                                     {"glslang/libglslang.a", "glslang/libglslang-default-resource-limits.a", NULL},
+                                     NULL,
+                                     NULL,
+                                     true};
 static const CMakeLibrary SPIRV_CROSS = {"SPIRV-Cross",
+                                         "SPIRV-Cross",
                                          "-DSPIRV_CROSS_SHARED=OFF -DSPIRV_CROSS_STATIC=ON -DSPIRV_CROSS_CLI=OFF -DSPIRV_CROSS_ENABLE_TESTS=OFF "
                                          "-DSPIRV_CROSS_ENABLE_CPP=OFF -DSPIRV_CROSS_ENABLE_REFLECT=OFF -DSPIRV_CROSS_ENABLE_UTIL=OFF -DSPIRV_CROSS_ENABLE_MSL=OFF "
                                          "-DSPIRV_CROSS_SKIP_INSTALL=ON",
                                          {"SPIRV-Cross", NULL},
                                          {NULL},
-                                         {"libspirv-cross-c.a", "libspirv-cross-hlsl.a", "libspirv-cross-glsl.a", "libspirv-cross-core.a", NULL}};
+                                         {"libspirv-cross-c.a", "libspirv-cross-hlsl.a", "libspirv-cross-glsl.a", "libspirv-cross-core.a", NULL},
+                                         NULL,
+                                         NULL,
+                                         true};
+
+// each function in a section of its own, so the linker takes into a plugin only what it uses
+#define SECTION_FLAGS "-ffunction-sections -fdata-sections"
+
+// SDL, for the plugins that reach the system: each has a copy of its own, hidden in it, with only what it uses (DESIGN 1.5). SDL's windows and GPU, which are the
+// core's, are left out, and what would keep all of SDL in every plugin: its table of functions for another SDL to take its place, dynapi, and its
+// assertions, which open a window. The first build is for files, programs, threads and pictures, and the second has the devices too: sound, gamepads,
+// notifications and trays, which SDL_Quit would keep in every plugin
+#define SDL_FLAGS SECTION_FLAGS " -DSDL_dynapi_h_ -DSDL_DYNAMIC_API=0" // SDL has a file of C++ on Windows, for gamepads
+#define SDL_OPTIONS                                                                                                    \
+    "-DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF "                      \
+    "-DSDL_INSTALL=OFF -DSDL_VIDEO=OFF -DSDL_DUMMYVIDEO=OFF -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_GPU=OFF "                \
+    "-DSDL_RENDER=OFF -DSDL_CAMERA=OFF -DSDL_DIALOG=OFF -DSDL_HAPTIC=OFF -DSDL_SENSOR=OFF -DSDL_ASSERTIONS=disabled " \
+    "\"-DCMAKE_C_FLAGS=" SDL_FLAGS "\" \"-DCMAKE_CXX_FLAGS=" SDL_FLAGS "\" "
+#define SDL_WINDOWS_LINKS "-lgdi32 -lwinmm -limm32 -lole32 -loleaut32 -lversion -luuid -lsetupapi -lhid"
+static const CMakeLibrary SDL = {"SDL", "SDL", SDL_OPTIONS "-DSDL_AUDIO=OFF -DSDL_JOYSTICK=OFF -DSDL_HIDAPI=OFF -DSDL_NOTIFICATION=OFF -DSDL_TRAY=OFF", {"SDL/include", NULL}, {NULL}, {"libSDL3.a", NULL}, NULL, SDL_WINDOWS_LINKS, false};
+static const CMakeLibrary SDL_DEVICES = {"SDL-devices", "SDL", SDL_OPTIONS, {"SDL/include", NULL}, {NULL}, {"libSDL3.a", NULL}, NULL, SDL_WINDOWS_LINKS, false};
+
+// SDL_ttf with the libraries of its own submodules, for draw; HarfBuzz is C++, but takes nothing of its library
+static const CMakeLibrary SDL_TTF = {"SDL_ttf",
+                                     "SDL_ttf",
+                                     "-DBUILD_SHARED_LIBS=OFF -DSDLTTF_VENDORED=ON -DSDLTTF_SAMPLES=OFF -DSDLTTF_INSTALL=OFF "
+                                     "\"-DCMAKE_C_FLAGS=" SECTION_FLAGS "\" \"-DCMAKE_CXX_FLAGS=" SECTION_FLAGS "\"",
+                                     {"SDL_ttf/include", NULL},
+                                     {NULL},
+                                     {"libSDL3_ttf.a", "external/harfbuzz-build/libharfbuzz.a", "external/plutosvg-guild/libplutosvg.a", "external/plutovg-build/libplutovg.a", "external/freetype-build/libfreetype.a", NULL},
+                                     &SDL,
+                                     "-lusp10 -lrpcrt4",
+                                     false};
 
 // the folders of stb's headers and of the glue header for stb_ds, which every standard plugin includes from
 static const char *const STB_FOLDERS[] = {"stb", "other/stb"};
 
-// every standard plugin links nothing but OpenECS and the SDL libraries beside it, and on Windows the system's libraries it uses; the code of its other libraries is compiled into it
+// a standard plugin links nothing but OpenECS, and on Windows the system's libraries it uses; the code of its libraries is compiled into it. Only gpu still calls
+// the SDL beside OpenECS, for the GPU, which OpenECS and it share
 static const PluginNeeds PLUGIN_NEEDS[] = {
     // stb_image_resize2 copies two floats at once as one number of 8 bytes, also where only 4 bytes are aligned; each processor that OpenECS runs on allows it.
     // GCC 14 takes the last entry of its tables of functions for one past the end; the address sanitizer, which stays, sees it inside. stb_image_write shifts
     // bits out of a signed number as it writes a JPG file, which Clang and GCC define
-    {"image", {"nanosvg/src", NULL}, "-fno-sanitize=alignment,object-size,shift", {NULL}, {NULL}, false},
-    {"fs", {NULL}, NULL, {NULL}, {"shell32", NULL}, false},
+    {"image", {"nanosvg/src", NULL}, "-fno-sanitize=alignment,object-size,shift", {NULL}, {NULL}, false, {&SDL, NULL}},
+    {"fs", {NULL}, NULL, {NULL}, {"shell32", NULL}, true, {&SDL, NULL}},
+    {"process", {NULL}, NULL, {NULL}, {NULL}, true, {&SDL, NULL}},
+    {"mixer", {NULL}, NULL, {NULL}, {NULL}, true, {&SDL_DEVICES, NULL}},
+    {"gamepad", {NULL}, NULL, {NULL}, {NULL}, true, {&SDL_DEVICES, NULL}},
+    {"notify", {NULL}, NULL, {NULL}, {NULL}, true, {&SDL_DEVICES, NULL}},
+    {"draw", {NULL}, NULL, {NULL}, {NULL}, true, {&SDL_TTF, &SDL, NULL}},
     {"audio", {"dr_libs", NULL}, NULL, {NULL}, {NULL}, false},
-    {"net", {"SDL_net", "SDL_net/include", NULL}, MBEDTLS_FLAGS, {&MBEDTLS, NULL}, {"ws2_32", "iphlpapi", "crypt32", NULL}, false},
+    {"net", {"SDL_net", "SDL_net/include", NULL}, NULL, {&MBEDTLS, NULL}, {"ws2_32", "iphlpapi", "crypt32", NULL}, false, {&SDL, NULL}},
     {"gltf", {"cgltf", "cglm/include", NULL}, NULL, {NULL}, {NULL}, false},
     {"cglm", {"cglm/include", NULL}, NULL, {NULL}, {NULL}, false},
-    {"web", {NULL}, MBEDTLS_FLAGS " -DCURL_STATICLIB", {&CURL, &MBEDTLS, &ZLIB, &ZSTD, &NGHTTP2, NULL}, {"crypt32", NULL}, true},
-    {"gpu", {NULL}, NULL, {NULL}, {NULL}, true, {&GLSLANG, &SPIRV_CROSS, NULL}},
+    {"web", {NULL}, "-DCURL_STATICLIB", {&CURL, &MBEDTLS, &ZLIB, &ZSTD, &NGHTTP2, NULL}, {"crypt32", NULL}, true, {&SDL, NULL}},
+    {"gpu", {NULL}, NULL, {NULL}, {NULL}, true, {&GLSLANG, &SPIRV_CROSS, NULL}, {NULL}, true},
     {"parse", {NULL}, NULL, {&YYJSON, &TOMLC17, NULL}, {NULL}, true},
-    {"compress", {NULL}, NULL, {&MINIZIP, &ZLIB, &ZSTD, NULL}, {NULL}, true},
-    {"hash", {"xxHash", NULL}, MBEDTLS_FLAGS, {&MBEDTLS, &ZLIB, NULL}, {NULL}, false},
+    {"compress", {NULL}, NULL, {&MINIZIP, &ZLIB, &ZSTD, NULL}, {NULL}, true, {&SDL, NULL}},
+    {"hash", {"xxHash", NULL}, NULL, {&MBEDTLS, &ZLIB, NULL}, {NULL}, false},
     {"sqlite", {NULL}, NULL, {&SQLITE, NULL}, {NULL}, true},
     {"regex", {NULL}, NULL, {&PCRE2, NULL}, {NULL}, true},
     {"markdown", {"md4c/src", NULL}, NULL, {NULL}, {NULL}, false},
@@ -416,24 +461,29 @@ static void BuildLibrary(const Library *library, const char *folder)
     }
 }
 
-/// @brief The folder of a C++ library's build in the cache, from this folder, as shuild's functions take paths.
+/// @brief The folder of a CMake library's build in the cache, from this folder, as shuild's functions take paths.
 static char *CMakeFolder(const CMakeLibrary *library)
 {
     return SHU_UtilFormat("%s%s/", CONFIG.cmakeCache, library->name);
 }
 
-/// @brief The full path of a C++ library's build, as CMake and the compiler run in other folders.
+/// @brief The full path of a CMake library's build, as CMake and the compiler run in other folders.
 static char *CMakeFolderPath(const CMakeLibrary *library)
 {
     return SHU_UtilFormat("%s%s", SHU_UtilGetScriptDirectory(), CMakeFolder(library));
 }
 
-/// @brief Builds a C++ library of dependencies/ with CMake, with OpenECS's compiler and its C++ compiler, into static archives in the cache, unless they
+/// @brief Builds a library of dependencies/ with CMake, with OpenECS's compiler and its C++ compiler, into static archives in the cache, unless they
 /// are there. It is built for Release in every build type, as a shader takes long to compile in Debug, and like OpenECS's dependencies it gets neither
 /// the warnings, nor the analyzer, nor the sanitizers. Its symbols are hidden, so they stay inside the plugin. Each step's output goes to a log beside it.
 static void BuildCMakeLibrary(const CMakeLibrary *library)
 {
     bool built = true;
+
+    if (library->link != NULL)
+    {
+        BuildCMakeLibrary(library->link);
+    }
 
     for (usz i = 0; library->archives[i] != NULL; i++)
     {
@@ -451,15 +501,23 @@ static void BuildCMakeLibrary(const CMakeLibrary *library)
     // a cross compiler builds for its system
     if (!SHUM_PLATFORM_IS_HOST(SHU_CompilerGetTarget()))
     {
-        compilers = SHU_UtilFormat("%s -DCMAKE_SYSTEM_NAME=%s", compilers, SHUPlatform_GetString(SHU_CompilerGetTarget()));
+        compilers = SHU_UtilFormat("%s -DCMAKE_SYSTEM_NAME=%s -DCMAKE_RC_COMPILER=\"%s\"", compilers, SHUPlatform_GetString(SHU_CompilerGetTarget()), SHU_CompilerGetTool("windres", "windres"));
     }
+
+    // in Debug, C code keeps what tells a leak's functions and files, which the leaks to hide are named by (OpenECS DESIGN 17.3)
+    if (CONFIG.type == BuildType_Debug)
+    {
+        compilers = SHU_UtilFormat("%s \"-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG -g1 -fno-omit-frame-pointer\"", compilers);
+    }
+
+    char *links = library->link == NULL ? "" : SHU_UtilFormat("-DCMAKE_PREFIX_PATH=\"%s\"", CMakeFolderPath(library->link));
 
     char *folder = CMakeFolderPath(library);
     char *logs = CMakeFolder(library);
     SHU_UtilRunLogged(SHU_UtilFormat("%sconfigure.log", logs),
                       "cmake -S \"%sdependencies/%s\" -B \"%s\" -G Ninja -DCMAKE_BUILD_TYPE=Release %s -DCMAKE_POSITION_INDEPENDENT_CODE=ON "
-                      "-DCMAKE_C_VISIBILITY_PRESET=hidden -DCMAKE_CXX_VISIBILITY_PRESET=hidden -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON %s",
-                      SHU_UtilGetScriptDirectory(), library->name, folder, compilers, library->options);
+                      "-DCMAKE_C_VISIBILITY_PRESET=hidden -DCMAKE_CXX_VISIBILITY_PRESET=hidden -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON %s %s",
+                      SHU_UtilGetScriptDirectory(), library->source, folder, compilers, links, library->options);
     SHU_UtilRunLogged(SHU_UtilFormat("%sbuild.log", logs), "cmake --build \"%s\" --parallel", folder);
     SHU_UtilLog(SHUM_LOG_NAME("%s") " (" SHUM_COLOR_BLUE("CMake") "): built", library->name);
 }
@@ -522,7 +580,7 @@ static const char *PathBack(const char *folder)
 }
 
 /// @brief Compiles the C files of a plugin's folder, root, into the plugin's native library in output. Does nothing if the folder has no C file.
-/// The plugin sees OpenECS's plugin interface and SDL from the build's include/ folder, and, if it has needs, the folders of dependencies/ it compiles in, as system headers, so their warnings stay out.
+/// The plugin sees OpenECS's plugin interface from the build's include/ folder, and, if it has needs, the folders of dependencies/ it compiles in, as system headers, so their warnings stay out.
 static void BuildNative(const char *name, const char *root, const char *output)
 {
     if (!HasCode(root))
@@ -569,7 +627,7 @@ static void BuildNative(const char *name, const char *root, const char *output)
             SHU_ModuleAddIncludeDirectories(folder);
         }
 
-        // a C++ library's headers are system headers too, those its build writes among them
+        // a CMake library's headers are system headers too, those its build writes among them
         for (usz i = 0; needs->cmake[i] != NULL; i++)
         {
             for (usz j = 0; needs->cmake[i]->includes[j] != NULL; j++)
@@ -594,11 +652,13 @@ static void BuildNative(const char *name, const char *root, const char *output)
         SHU_ModuleAddSourceFiles("./");
         SHU_ModuleAddIncludeDirectories(include, common);
 
-        // SDL's headers come from OpenECS's built dependencies (OpenECS DESIGN 17.2), and stb_ds from this repository, through its glue header stbDS.h.
-        // All of them are system headers, which keeps their warnings out
-        char *dependencies = SHU_UtilFormat("%s%sinclude", SHU_UtilGetScriptDirectory(), CONFIG.dependencies);
-        SHU_CompilerAddFlags(SHU_UtilFormat("-isystem %s", dependencies));
+        // the headers of the SDL beside OpenECS come from OpenECS's built dependencies (OpenECS DESIGN 17.2)
+        if (needs->shared)
+        {
+            SHU_CompilerAddFlags(SHU_UtilFormat("-isystem %s%sinclude", SHU_UtilGetScriptDirectory(), CONFIG.dependencies));
+        }
 
+        // stb_ds comes through its glue header stbDS.h; both are system headers, which keeps their warnings out
         for (usz i = 0; i < COUNT(STB_FOLDERS); i++)
         {
             SHU_CompilerAddFlags(SHU_UtilFormat("-isystem %sdependencies/%s", SHU_UtilGetScriptDirectory(), STB_FOLDERS[i]));
@@ -616,12 +676,18 @@ static void BuildNative(const char *name, const char *root, const char *output)
             SHU_ModuleLinkLibraries(needs->libraries[i]->name);
         }
 
-        // a DLL calls OpenECS and SDL through their import libraries, in OpenECS's lib/ and its dependencies' (OpenECS DESIGN 17.2); elsewhere the calls are
-        // resolved when it is loaded
+        // a DLL calls OpenECS, and the SDL beside it, through their import libraries, in OpenECS's lib/ and its dependencies' (OpenECS DESIGN 17.2); elsewhere the
+        // calls are resolved when it is loaded
         if (CONFIG.windows)
         {
-            SHU_ModuleAddLibraryDirectories(SHU_UtilFormat("%slib/", CONFIG.output), SHU_UtilFormat("%slib/", CONFIG.dependencies));
-            SHU_ModuleLinkLibraries("OpenECS", "SDL3_ttf", "SDL3");
+            SHU_ModuleAddLibraryDirectories(SHU_UtilFormat("%slib/", CONFIG.output));
+            SHU_ModuleLinkLibraries("OpenECS");
+
+            if (needs->shared)
+            {
+                SHU_ModuleAddLibraryDirectories(SHU_UtilFormat("%slib/", CONFIG.dependencies));
+                SHU_ModuleLinkLibraries("SDL3_ttf", "SDL3");
+            }
 
             for (usz i = 0; needs->windowsLinks[i] != NULL; i++)
             {
@@ -629,19 +695,33 @@ static void BuildNative(const char *name, const char *root, const char *output)
             }
         }
 
-        // the archives of the C++ libraries go after the plugin's files, then the C++ compiler's own library and the C compiler's runtime, all compiled in;
-        // on Linux, what they define stays inside the plugin, so it meets no other plugin's copy
+        // the archives of the CMake libraries go after the plugin's files, then the C++ compiler's own library and the C compiler's runtime, all compiled in,
+        // without what the plugin does not use; on Linux, what they define stays inside the plugin, so it meets no other plugin's copy
         if (needs->cmake[0] != NULL)
         {
+            bool cpp = false;
+
             for (usz i = 0; needs->cmake[i] != NULL; i++)
             {
+                cpp = cpp || needs->cmake[i]->cpp;
+
                 for (usz j = 0; needs->cmake[i]->archives[j] != NULL; j++)
                 {
                     SHU_CompilerAddLinkerFlags(SHU_UtilFormat("\"%s%s\"", CMakeFolderPath(needs->cmake[i]), needs->cmake[i]->archives[j]));
                 }
+
+                if (CONFIG.windows && needs->cmake[i]->windowsLinks != NULL)
+                {
+                    SHU_CompilerAddLinkerFlags(needs->cmake[i]->windowsLinks);
+                }
             }
 
-            SHU_CompilerAddLinkerFlags(SHU_UtilFormat("\"%s\"", CppLibrary()), "-static-libgcc");
+            if (cpp)
+            {
+                SHU_CompilerAddLinkerFlags(SHU_UtilFormat("\"%s\"", CppLibrary()));
+            }
+
+            SHU_CompilerAddLinkerFlags("-static-libgcc", "-Wl,--gc-sections");
 
             if (!CONFIG.windows)
             {

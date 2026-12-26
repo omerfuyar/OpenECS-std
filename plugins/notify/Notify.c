@@ -1,9 +1,12 @@
-// The notify standard plugin: desktop notifications and tray icons, which OpenECS gives to plugins (DESIGN 18), through SDL's notification
-// and tray functions (DESIGN 24). What the user does with them comes back as this plugin's events.
+// The notify standard plugin: desktop notifications and tray icons, which OpenECS gives to plugins (DESIGN 18), through the notification
+// and tray functions of an SDL of its own (DESIGN 24). What the user does with them comes back as this plugin's events.
 
 #include "OpenECS.h"
 
-#include "SDL3/SDL.h"
+#include "CommonSDL.h"
+
+// how often SDL reads what the user does with a tray icon or a notification, on Linux, where both come over D-Bus: a click is answered at once to the eye
+#define NOTIFY_PUMP_SECONDS 0.05
 
 #pragma region Source Only
 
@@ -34,6 +37,9 @@ typedef struct NotifyAction
 static struct
 {
     ECSPlugin plugin;
+    ECSTimer pump; // reads what the user did, from the first tray icon or notification on
+    bool notified; // SDL's notifications were asked for something, so they may have started
+    bool trayed;   // SDL's trays were, too
 } NOTIFY = {0};
 
 /// @brief Fails a call, as ECS_Fail does, with SDL's error, and gives why.
@@ -150,6 +156,21 @@ static bool NotifyWatch(void *data, SDL_Event *event)
     return true;
 }
 
+static void NotifyPump(void *data)
+{
+    (void)data;
+    CommonPumpSDL();
+}
+
+/// @brief Reads what the user does from now on, once there is something to click.
+static void NotifyListen(void)
+{
+    if (NOTIFY.pump == nullptr && ECSTimer_Start(NOTIFY.plugin, &NOTIFY.pump, NOTIFY_PUMP_SECONDS, true, NotifyPump, nullptr))
+    {
+        ECS_LogWarn(NOTIFY.plugin, "The clicks on notifications and tray icons are not read.");
+    }
+}
+
 /// @brief Loads an image file into a surface; nullptr for an empty path. A relative path starts at the executable's folder.
 static SDL_Surface *NotifyLoadImage(const char *path, const char **retError)
 {
@@ -236,6 +257,7 @@ static i64 NotifySend(const ECSValue *notification, const char **retError)
     SDL_SetNumberProperty(properties, SDL_PROP_NOTIFICATION_REPLACES_NUMBER, ECSValue_GetInteger(ECSValue_GetTableField(notification, "replaces"), 0));
     SDL_SetBooleanProperty(properties, SDL_PROP_NOTIFICATION_TRANSIENT_BOOLEAN, ECSValue_GetBool(ECSValue_GetTableField(notification, "transient"), false));
 
+    NOTIFY.notified = true;
     SDL_NotificationID id = SDL_ShowNotificationWithProperties(properties);
     SDL_DestroyProperties(properties);
     SDL_DestroySurface(image);
@@ -244,14 +266,22 @@ static i64 NotifySend(const ECSValue *notification, const char **retError)
     if (id == 0)
     {
         *retError = NotifyFail("the notification cannot be shown");
+        return 0;
     }
 
+    NotifyListen();
     return id;
 }
 
 static bool NotifyRemove(i64 id)
 {
-    return id > 0 && SDL_RemoveNotification((SDL_NotificationID)id);
+    if (id <= 0)
+    {
+        return false;
+    }
+
+    NOTIFY.notified = true;
+    return SDL_RemoveNotification((SDL_NotificationID)id);
 }
 
 #pragma endregion Notifications
@@ -396,6 +426,7 @@ static NotifyTray *NotifyNewTray(const ECSValue *desc, const char **retError)
         void *pointer;
     } click = {.function = NotifyClickTray};
     SDL_SetPointerProperty(properties, SDL_PROP_TRAY_CREATE_LEFTCLICK_CALLBACK_POINTER, click.pointer);
+    NOTIFY.trayed = true;
     tray->tray = SDL_CreateTrayWithProperties(properties);
     SDL_DestroyProperties(properties);
     SDL_DestroySurface(icon);
@@ -415,6 +446,7 @@ static NotifyTray *NotifyNewTray(const ECSValue *desc, const char **retError)
         return nullptr;
     }
 
+    NotifyListen();
     return tray;
 }
 
@@ -453,10 +485,30 @@ static bool NotifyTraySetIcon(NotifyTray *tray, const char *path, const char **r
 
 #pragma endregion Trays
 
+/// @brief Ends SDL. On Linux, SDL closes the D-Bus connection with its last tray icon, and its notifications then remove a filter from a new connection, on
+/// which libdbus would abort; for this alone it only warns, unless the user chose with DBUS_FATAL_WARNINGS.
+static void NotifyQuitSDL(void)
+{
+    bool both = NOTIFY.notified && NOTIFY.trayed && SDL_getenv_unsafe("DBUS_FATAL_WARNINGS") == nullptr;
+
+    if (both)
+    {
+        (void)SDL_setenv_unsafe("DBUS_FATAL_WARNINGS", "0", 1);
+    }
+
+    SDL_Quit();
+
+    if (both)
+    {
+        (void)SDL_unsetenv_unsafe("DBUS_FATAL_WARNINGS");
+    }
+}
+
 static void NotifyFree(void *data)
 {
     (void)data;
     SDL_RemoveEventWatch(NotifyWatch, nullptr);
+    NotifyQuitSDL();
     SDL_zero(NOTIFY);
 }
 
@@ -528,9 +580,11 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     SHU_ReturnResult(ECSHandle_RegisterType(plugin, "tray", NotifyTrayDestroy));
     SHU_ReturnResult(NotifyRegister(plugin));
 
-    if (!SDL_AddEventWatch(NotifyWatch, nullptr))
+    // the events alone, as SDL starts its notifications and trays by itself
+    if (!CommonStartSDL(SDL_INIT_EVENTS) || !SDL_AddEventWatch(NotifyWatch, nullptr))
     {
         ECS_LogError(plugin, "The notifications' events cannot be watched: %s", SDL_GetError());
+        SDL_Quit();
         return SHUResult_Err;
     }
 

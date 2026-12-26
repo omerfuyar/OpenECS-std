@@ -73,3 +73,9 @@
 [submodule "dependencies/tree-sitter-glsl"]
 	path = dependencies/tree-sitter-glsl
 	url = https://github.com/theHamsta/tree-sitter-glsl.git
+[submodule "dependencies/SDL"]
+	path = dependencies/SDL
+	url = https://github.com/libsdl-org/SDL.git
+[submodule "dependencies/SDL_ttf"]
+	path = dependencies/SDL_ttf
+	url = https://github.com/libsdl-org/SDL_ttf.git
