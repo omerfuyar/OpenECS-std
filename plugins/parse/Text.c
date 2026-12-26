@@ -2,8 +2,8 @@
 
 #include "Parse.h"
 
-#include "SDL3/SDL.h"
-#include "stbSDL3.h"
+#include <ctype.h>
+#include "stbDS.h"
 
 #pragma region Source Only
 
@@ -93,10 +93,10 @@ static const char *ParseTrim(const char *text, usz *length)
 /// @brief Sets a table's field to a text, both given by their lengths.
 static SHUResult ParseSetTextField(ECSValue *table, const char *name, usz nameLength, const char *text, usz textLength)
 {
-    char *key = SDL_strndup(name, nameLength);
+    char *key = CommonCopyText(name, nameLength);
     ECSValue *field = nullptr;
     SHUResult result = key == nullptr ? SHUResult_ErrAllocation : ECSValue_SetTableField(table, key, &field);
-    SDL_free(key);
+    free(key);
     return result ? result : ParseSetText(field, text, textLength);
 }
 
@@ -115,11 +115,11 @@ static bool ParseReadIniSection(const char *line, usz length, int number, ECSVal
 
     usz nameLength = length - 2;
     const char *name = ParseTrim(line + 1, &nameLength);
-    char *key = SDL_strndup(name, nameLength);
+    char *key = CommonCopyText(name, nameLength);
 
     if (key == nullptr || ECSValue_SetTableField(data, key, retSection) != SHUResult_Ok)
     {
-        SDL_free(key);
+        free(key);
         *retError = ParseFail("out of memory");
         return false;
     }
@@ -130,7 +130,7 @@ static bool ParseReadIniSection(const char *line, usz length, int number, ECSVal
         ECSValue_SetTable(*retSection);
     }
 
-    SDL_free(key);
+    free(key);
     return true;
 }
 
@@ -215,7 +215,7 @@ static bool ParseAddIniKeys(char **text, const ECSValue *table, const char *sect
             continue;
         }
 
-        if (names[i][0] == '\0' || SDL_strpbrk(names[i], "=\r\n") != nullptr || SDL_strchr("[;#", names[i][0]) != nullptr || ParseIsBlank(names[i][0]))
+        if (names[i][0] == '\0' || strpbrk(names[i], "=\r\n") != nullptr || strchr("[;#", names[i][0]) != nullptr || ParseIsBlank(names[i][0]))
         {
             *retError = ParseFail("INI cannot hold the key '%s'", names[i]);
             written = false;
@@ -271,7 +271,7 @@ const char *ParseWriteIni(const ECSValue *data, const char **retError)
             continue;
         }
 
-        if (ECSValue_GetListCount(section) > 0 || SDL_strpbrk(names[i], "[]\r\n") != nullptr)
+        if (ECSValue_GetListCount(section) > 0 || strpbrk(names[i], "[]\r\n") != nullptr)
         {
             *retError = ParseFail("INI cannot hold the section '%s': a section is a table of named fields, and its name has no brackets", names[i]);
             written = false;
@@ -299,7 +299,7 @@ const char *ParseWriteIni(const ECSValue *data, const char **retError)
 
 static bool ParseIsEnvName(char character, bool first)
 {
-    return SDL_isalpha(character) || character == '_' || (!first && (SDL_isdigit(character) || character == '.' || character == '-'));
+    return isalpha((u8)character) || character == '_' || (!first && (isdigit((u8)character) || character == '.' || character == '-'));
 }
 
 /// @brief Reads a value in double quotes, which may span lines: \n, \r, \t, \\, \" and \$ are escapes.
@@ -319,7 +319,7 @@ static bool ParseReadEnvQuoted(ParseReader *reader, char **retValue)
                                                                : escaped;
 
             // an unknown escape keeps its backslash
-            if (SDL_strchr("nrt\\\"$", escaped) == nullptr)
+            if (strchr("nrt\\\"$", escaped) == nullptr)
             {
                 arrput(*retValue, '\\');
             }
@@ -398,7 +398,7 @@ static bool ParseReadEnvLine(ParseReader *reader, ECSValue *data, const char **r
 {
     int number = reader->line;
 
-    if (reader->length - reader->position > 7 && SDL_strncmp(reader->text + reader->position, "export", 6) == 0 && ParseIsBlank(reader->text[reader->position + 6]))
+    if (reader->length - reader->position > 7 && strncmp(reader->text + reader->position, "export", 6) == 0 && ParseIsBlank(reader->text[reader->position + 6]))
     {
         reader->position += 6;
         ParseSkipBlanks(reader);
@@ -490,7 +490,7 @@ static void ParseAddEnvValue(char **text, const char *value, usz length)
 
     for (usz i = 0; i < length && !quote; i++)
     {
-        quote = SDL_strchr("#\"'\\$\n\r \t", value[i]) != nullptr;
+        quote = strchr("#\"'\\$\n\r \t", value[i]) != nullptr;
     }
 
     if (!quote)
@@ -578,7 +578,7 @@ const char *ParseWriteEnv(const ECSValue *data, const char **retError)
 static bool ParseReadSeparator(const char *separator, char *retSeparator)
 {
     *retSeparator = separator[0] == '\0' ? ',' : separator[0];
-    return ECS_Check(ParseGetPlugin(), SDL_strlen(separator) <= 1 && SDL_strchr("\"\r\n", *retSeparator) == nullptr,
+    return ECS_Check(ParseGetPlugin(), strlen(separator) <= 1 && strchr("\"\r\n", *retSeparator) == nullptr,
                      "CSV's separator is one character, and not a quote or a line break");
 }
 
@@ -793,8 +793,21 @@ static int ParseReadBase64Character(char character)
         return character == '-' ? 62 : 63;
     }
 
-    const char *found = SDL_strchr(PARSE_BASE64, character);
+    const char *found = strchr(PARSE_BASE64, character);
     return found == nullptr ? -1 : (int)(found - PARSE_BASE64);
+}
+
+/// @brief Counts the UTF-8 characters of a text before a place in it: every byte but those that continue a character.
+static int ParseCountCharacters(const char *text, const char *place)
+{
+    int count = 0;
+
+    for (; text < place; text++)
+    {
+        count += ((u8)*text & 0xC0U) != 0x80U ? 1 : 0;
+    }
+
+    return count;
 }
 
 void ParseReadBase64(const char *text, ECSValue *retBytes, const char **retError)
@@ -809,7 +822,7 @@ void ParseReadBase64(const char *text, ECSValue *retBytes, const char **retError
 
     for (; *place != '\0'; place++)
     {
-        if (SDL_isspace(*place))
+        if (isspace((u8)*place))
         {
             continue;
         }
@@ -840,7 +853,7 @@ void ParseReadBase64(const char *text, ECSValue *retBytes, const char **retError
 
     if (*place != '\0')
     {
-        *retError = ParseFail("base64: character %d is not one of its own", (int)SDL_utf8strnlen(text, (usz)(place - text)) + 1);
+        *retError = ParseFail("base64: character %d is not one of its own", ParseCountCharacters(text, place) + 1);
     }
     else if (count % 4 == 1 || (padding > 0 && (count + padding) % 4 != 0) || padding > 2)
     {
@@ -862,7 +875,7 @@ const char *ParseWriteBase64(SHUSlice bytes)
 
     for (usz i = 0; i < bytes.size; i += 3)
     {
-        usz left = SDL_min(bytes.size - i, 3);
+        usz left = SHUMin(bytes.size - i, 3);
         u32 bits = (u32)data[i] << 16U | (left > 1 ? (u32)data[i + 1] << 8U : 0U) | (left > 2 ? (u32)data[i + 2] : 0U);
         arrput(text, PARSE_BASE64[bits >> 18U & 63U]);
         arrput(text, PARSE_BASE64[bits >> 12U & 63U]);

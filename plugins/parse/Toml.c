@@ -2,8 +2,10 @@
 
 #include "Parse.h"
 
-#include "SDL3/SDL.h"
-#include "stbSDL3.h"
+#include <ctype.h>
+#include <inttypes.h>
+#include <math.h>
+#include "stbDS.h"
 #include "tomlc17.h"
 
 #pragma region Source Only
@@ -87,10 +89,10 @@ static SHUResult ParseFromToml(const toml_datum_t *datum, ECSValue *retValue, us
 
         for (int32_t i = 0; i < datum->u.tab.size; i++)
         {
-            char *name = SDL_strndup(datum->u.tab.key[i], (usz)datum->u.tab.len[i]);
+            char *name = CommonCopyText(datum->u.tab.key[i], (usz)datum->u.tab.len[i]);
             ECSValue *field = nullptr;
             SHUResult result = name == nullptr ? SHUResult_ErrAllocation : ECSValue_SetTableField(retValue, name, &field);
-            SDL_free(name);
+            free(name);
             SHU_ReturnResult(result);
             SHU_ReturnResult(ParseFromToml(&datum->u.tab.value[i], field, depth + 1));
         }
@@ -112,7 +114,7 @@ static bool ParseIsBareKey(const char *key)
 
     for (const char *character = key; *character != '\0'; character++)
     {
-        if (!SDL_isalnum(*character) && *character != '_' && *character != '-')
+        if (!isalnum((u8)*character) && *character != '_' && *character != '-')
         {
             return false;
         }
@@ -170,7 +172,7 @@ static void ParseAddTomlKey(char **text, const char *key)
     }
     else
     {
-        ParseAddTomlString(text, key, SDL_strlen(key));
+        ParseAddTomlString(text, key, strlen(key));
     }
 }
 
@@ -274,13 +276,13 @@ static bool ParseAddTomlValue(char **text, const ECSValue *value, usz depth, con
         ParseAddString(text, ECSValue_GetBool(value, false) ? "true" : "false");
         return true;
     case ECSValueType_Integer:
-        ParseAddFormat(text, "%" SDL_PRIs64, ECSValue_GetInteger(value, 0));
+        ParseAddFormat(text, "%" PRId64, ECSValue_GetInteger(value, 0));
         return true;
     case ECSValueType_Number:
-        if (SDL_isnan(number) || SDL_isinf(number))
+        if (isnan(number) || isinf(number))
         {
-            ParseAddString(text, SDL_isnan(number) ? "nan" : number > 0.0 ? "inf"
-                                                                          : "-inf");
+            ParseAddString(text, isnan(number) ? "nan" : number > 0.0 ? "inf"
+                                                                      : "-inf");
         }
         else
         {

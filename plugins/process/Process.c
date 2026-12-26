@@ -18,7 +18,7 @@
 #endif
 
 #define STB_DS_IMPLEMENTATION
-#include "stbSDL3.h"
+#include "stbDS.h"
 
 #pragma region Source Only
 

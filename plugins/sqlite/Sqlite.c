@@ -1,9 +1,8 @@
 // The sqlite standard plugin: SQLite databases, for tools that keep many records, such as notes, logs, caches and catalogues (DESIGN 23).
-// SQLite is compiled into the plugin as an archive (DESIGN 1), with SDL's allocator. A database is a handle; a query gives its rows as a list of tables.
+// SQLite is compiled into the plugin as an archive (DESIGN 1). A database is a handle; a query gives its rows as a list of tables.
 
 #include "OpenECS.h"
-
-#include "SDL3/SDL.h"
+#include "Common.h"
 
 #include "sqlite3.h"
 
@@ -18,7 +17,7 @@ typedef struct SqliteDatabase
 static struct
 {
     ECSPlugin plugin;
-    bool sqliteStarted; // SQLite took SDL's allocator and started
+    bool sqliteStarted;
 } SQLITE = {0};
 
 /// @brief Fails a call, as ECS_Fail does, and gives why.
@@ -28,68 +27,6 @@ static const char *SqliteFail(const char *what, const char *why)
     ECS_Fail(SQLITE.plugin, &error, "%s: %s", what, why);
     return error;
 }
-
-#pragma region Allocator
-
-// SQLite asks for an allocation's size, which SDL does not keep, so each allocation starts with its size; 16 bytes keep SQLite's 8-byte alignment
-#define SQLITE_HEADER 16
-
-static void *SqliteAllocate(int size)
-{
-    u8 *memory = SDL_malloc((usz)size + SQLITE_HEADER);
-
-    if (memory == nullptr)
-    {
-        return nullptr;
-    }
-
-    *(int *)memory = size;
-    return memory + SQLITE_HEADER;
-}
-
-static void SqliteDeallocate(void *memory)
-{
-    if (memory != nullptr)
-    {
-        SDL_free((u8 *)memory - SQLITE_HEADER);
-    }
-}
-
-static void *SqliteReallocate(void *memory, int size)
-{
-    u8 *moved = SDL_realloc((u8 *)memory - SQLITE_HEADER, (usz)size + SQLITE_HEADER);
-
-    if (moved == nullptr)
-    {
-        return nullptr;
-    }
-
-    *(int *)moved = size;
-    return moved + SQLITE_HEADER;
-}
-
-static int SqliteSize(void *memory)
-{
-    return memory == nullptr ? 0 : *(int *)((u8 *)memory - SQLITE_HEADER);
-}
-
-static int SqliteRoundUp(int size)
-{
-    return (int)(((unsigned)size + 7U) & ~7U);
-}
-
-static int SqliteInitMemory(void *data)
-{
-    (void)data;
-    return SQLITE_OK;
-}
-
-static void SqliteShutdownMemory(void *data)
-{
-    (void)data;
-}
-
-#pragma endregion Allocator
 
 #pragma region Values
 
@@ -124,9 +61,9 @@ static int SqliteFindParameter(sqlite3_stmt *statement, const char *name)
     char prefixed[256];
     const char prefixes[] = {':', '@', '$'};
 
-    for (usz i = 0; i < SDL_arraysize(prefixes); i++)
+    for (usz i = 0; i < COUNT(prefixes); i++)
     {
-        SDL_snprintf(prefixed, sizeof(prefixed), "%c%s", prefixes[i], name);
+        snprintf(prefixed, sizeof(prefixed), "%c%s", prefixes[i], name);
         int index = sqlite3_bind_parameter_index(statement, prefixed);
 
         if (index > 0)
@@ -244,14 +181,14 @@ static void SqliteDatabaseDestroy(void *object)
 
     // close_v2 waits for statements that are still open; the plugin finalizes each before it returns, so it closes at once
     sqlite3_close_v2(database->connection);
-    SDL_free(database);
+    free(database);
 }
 
 static SqliteDatabase *SqliteOpen(const char *path, const char **retError)
 {
     *retError = nullptr;
     char *fullPath = nullptr;
-    bool memory = SDL_strcmp(path, ":memory:") == 0;
+    bool memory = strcmp(path, ":memory:") == 0;
 
     if (!memory && ECSPath_GetFull(&fullPath, path))
     {
@@ -259,7 +196,7 @@ static SqliteDatabase *SqliteOpen(const char *path, const char **retError)
         return nullptr;
     }
 
-    SqliteDatabase *database = SDL_calloc(1, sizeof(SqliteDatabase));
+    SqliteDatabase *database = calloc(1, sizeof(SqliteDatabase));
     int status = database == nullptr ? SQLITE_NOMEM : sqlite3_open_v2(memory ? path : fullPath, &database->connection, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
     ECSPath_Free(fullPath);
 
@@ -272,7 +209,7 @@ static SqliteDatabase *SqliteOpen(const char *path, const char **retError)
             sqlite3_close_v2(database->connection);
         }
 
-        SDL_free(database);
+        free(database);
         return nullptr;
     }
 
@@ -356,15 +293,13 @@ static void SqliteFree(void *data)
         sqlite3_shutdown();
     }
 
-    SDL_zero(SQLITE);
+    memset(&SQLITE, 0, sizeof(SQLITE));
 }
 
-/// @brief Gives SQLite SDL's allocator, which it takes only before it starts, and starts it.
+/// @brief Starts SQLite.
 static SHUResult SqliteStart(void)
 {
-    static const sqlite3_mem_methods ALLOCATOR = {SqliteAllocate, SqliteDeallocate, SqliteReallocate, SqliteSize, SqliteRoundUp, SqliteInitMemory, SqliteShutdownMemory, nullptr};
-
-    if (sqlite3_config(SQLITE_CONFIG_MALLOC, &ALLOCATOR) != SQLITE_OK || sqlite3_initialize() != SQLITE_OK)
+    if (sqlite3_initialize() != SQLITE_OK)
     {
         ECS_LogError(SQLITE.plugin, "SQLite cannot start.");
         return SHUResult_Err;
@@ -422,7 +357,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param database The database"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(functions); i++)
+    for (usz i = 0; i < COUNT(functions); i++)
     {
         SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description));
     }
@@ -430,7 +365,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     // Lua calls these on a handle, such as database:query(sql); C calls the functions themselves (OpenECS DESIGN 10.6)
     const char *methods[] = {"exec", "query", "changes", "lastId", "close"};
 
-    for (usz i = 0; i < SDL_arraysize(methods); i++)
+    for (usz i = 0; i < COUNT(methods); i++)
     {
         SHU_ReturnResult(ECSHandle_AddMethod(plugin, "database", methods[i], methods[i]));
     }

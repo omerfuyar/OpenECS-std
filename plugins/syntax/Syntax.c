@@ -2,8 +2,9 @@
 // tree-sitter and its grammars of C, Lua, JSON and GLSL are compiled into the plugin (DESIGN 1); the grammars' highlight queries are in its queries/ folder.
 
 #include "OpenECS.h"
+#include "Common.h"
 
-#include "SDL3/SDL.h"
+#include <ctype.h>
 
 #include "tree_sitter/api.h"
 
@@ -60,9 +61,9 @@ static struct
 
 static SyntaxLanguage *SyntaxFindLanguage(const char *name)
 {
-    for (usz i = 0; i < SDL_arraysize(SYNTAX_LANGUAGES); i++)
+    for (usz i = 0; i < COUNT(SYNTAX_LANGUAGES); i++)
     {
-        if (SDL_strcmp(SYNTAX_LANGUAGES[i].name, name) == 0)
+        if (strcmp(SYNTAX_LANGUAGES[i].name, name) == 0)
         {
             return &SYNTAX_LANGUAGES[i];
         }
@@ -74,13 +75,13 @@ static SyntaxLanguage *SyntaxFindLanguage(const char *name)
 /// @brief The kind of a capture's name, such as "keyword.function"; 0 for none, else the kind's index and one.
 static u8 SyntaxKindOf(const char *capture, u32 length)
 {
-    for (usz i = 0; i < SDL_arraysize(SYNTAX_KINDS); i++)
+    for (usz i = 0; i < COUNT(SYNTAX_KINDS); i++)
     {
         for (usz j = 0; SYNTAX_KINDS[i].captures[j] != nullptr; j++)
         {
-            usz word = SDL_strlen(SYNTAX_KINDS[i].captures[j]);
+            usz word = strlen(SYNTAX_KINDS[i].captures[j]);
 
-            if (word <= length && SDL_strncmp(capture, SYNTAX_KINDS[i].captures[j], word) == 0 && (word == length || capture[word] == '.'))
+            if (word <= length && strncmp(capture, SYNTAX_KINDS[i].captures[j], word) == 0 && (word == length || capture[word] == '.'))
             {
                 return (u8)(i + 1);
             }
@@ -101,7 +102,7 @@ static TSQuery *SyntaxQueryOf(SyntaxLanguage *language)
 
     char *path = nullptr;
     usz size = 0;
-    char *source = SDL_asprintf(&path, "%squeries/%s/highlights.scm", ECSPlugin_GetFolder(SYNTAX.plugin), language->name) < 0 ? nullptr : SDL_LoadFile(path, &size);
+    char *source = asprintf(&path, "%squeries/%s/highlights.scm", ECSPlugin_GetFolder(SYNTAX.plugin), language->name) < 0 ? nullptr : CommonReadFile(path, &size);
     u32 offset = 0;
     TSQueryError error = TSQueryErrorNone;
 
@@ -116,8 +117,8 @@ static TSQuery *SyntaxQueryOf(SyntaxLanguage *language)
         language->failed = true;
     }
 
-    SDL_free(source);
-    SDL_free(path);
+    free(source);
+    free(path);
     return language->query;
 }
 
@@ -131,11 +132,11 @@ static bool SyntaxEscapeMatches(char escape, char letter)
     switch (escape)
     {
     case 'd':
-        return SDL_isdigit((unsigned char)letter);
+        return isdigit((unsigned char)letter);
     case 'w':
-        return SDL_isalnum((unsigned char)letter) || letter == '_';
+        return isalnum((unsigned char)letter) || letter == '_';
     case 's':
-        return SDL_isspace((unsigned char)letter);
+        return isspace((unsigned char)letter);
     default:
         return letter == escape;
     }
@@ -289,13 +290,13 @@ static bool SyntaxPredicatePasses(const TSQuery *query, const TSQueryMatch *matc
 {
     u32 length = 0;
     const char *name = steps[first].type == TSQueryPredicateStepTypeString ? ts_query_string_value_for_id(query, steps[first].value_id, &length) : "";
-    bool negated = SDL_strncmp(name, "not-", 4) == 0;
+    bool negated = strncmp(name, "not-", 4) == 0;
     const char *test = negated ? name + 4 : name;
-    bool matching = SDL_strcmp(test, "match?") == 0;
+    bool matching = strcmp(test, "match?") == 0;
     usz captured = 0;
     const char *subject = last > first + 1 && steps[first + 1].type == TSQueryPredicateStepTypeCapture ? SyntaxCaptureText(match, steps[first + 1].value_id, text, &captured) : nullptr;
 
-    if (subject == nullptr || !(matching || SDL_strcmp(test, "eq?") == 0 || SDL_strcmp(test, "any-of?") == 0))
+    if (subject == nullptr || !(matching || strcmp(test, "eq?") == 0 || strcmp(test, "any-of?") == 0))
     {
         return true;
     }
@@ -311,7 +312,7 @@ static bool SyntaxPredicatePasses(const TSQuery *query, const TSQueryMatch *matc
 
         if (value != nullptr)
         {
-            passes = matching ? SyntaxMatch(value, subject, captured) : otherLength == captured && SDL_strncmp(value, subject, captured) == 0;
+            passes = matching ? SyntaxMatch(value, subject, captured) : otherLength == captured && strncmp(value, subject, captured) == 0;
         }
     }
 
@@ -345,11 +346,11 @@ static bool SyntaxPasses(const TSQuery *query, const TSQueryMatch *match, const 
 }
 
 /// @brief Gives each byte of a text the kind of its highlight, 0 for none: the first capture that covers a byte names it.
-/// @return The kinds, one per byte, to free with SDL_free, or nullptr if the language has no query or memory runs out.
+/// @return The kinds, one per byte, to free with free, or nullptr if the language has no query or memory runs out.
 static u8 *SyntaxKinds(SyntaxLanguage *language, const char *text, usz length, const char **retError)
 {
     TSQuery *query = SyntaxQueryOf(language);
-    u8 *kinds = query == nullptr ? nullptr : SDL_calloc(length + 1, 1);
+    u8 *kinds = query == nullptr ? nullptr : calloc(length + 1, 1);
 
     if (kinds == nullptr)
     {
@@ -364,7 +365,7 @@ static u8 *SyntaxKinds(SyntaxLanguage *language, const char *text, usz length, c
     {
         ECS_Fail(SYNTAX.plugin, retError, "the text cannot be parsed");
         ts_tree_delete(tree);
-        SDL_free(kinds);
+        free(kinds);
         return nullptr;
     }
 
@@ -406,9 +407,9 @@ static SyntaxLanguage *SyntaxCheckLanguage(const char *name, const char **retErr
 static bool SyntaxSetText(ECSValue *table, const char *name, const char *text, usz length)
 {
     ECSValue *field = nullptr;
-    char *copy = SDL_strndup(text, length);
+    char *copy = CommonCopyText(text, length);
     bool written = copy != nullptr && !ECSValue_SetTableField(table, name, &field) && !ECSValue_SetString(field, copy);
-    SDL_free(copy);
+    free(copy);
     return written;
 }
 
@@ -442,7 +443,7 @@ static void SyntaxHighlight(const char *name, SHUSlice text, ECSValue *retRanges
             const char *kind = SYNTAX_KINDS[kinds[byte] - 1].name;
             written = !ECSValue_AddListItem(retRanges, &range) && !ECSValue_SetTableField(range, "start", &field);
             written = written && (ECSValue_SetInteger(field, (i64)byte + 1), !ECSValue_SetTableField(range, "stop", &field));
-            written = written && (ECSValue_SetInteger(field, (i64)end), SyntaxSetText(range, "kind", kind, SDL_strlen(kind)));
+            written = written && (ECSValue_SetInteger(field, (i64)end), SyntaxSetText(range, "kind", kind, strlen(kind)));
         }
 
         byte = end;
@@ -454,7 +455,7 @@ static void SyntaxHighlight(const char *name, SHUSlice text, ECSValue *retRanges
         ECSValue_SetNil(retRanges);
     }
 
-    SDL_free(kinds);
+    free(kinds);
 }
 
 static void SyntaxSpans(const char *name, SHUSlice text, ECSValue *retLines, const char **retError)
@@ -504,7 +505,7 @@ static void SyntaxSpans(const char *name, SHUSlice text, ECSValue *retLines, con
         if (written && kinds[byte] != 0)
         {
             const char *color = ECSValue_GetString(ECSSetting_Get(SYNTAX_KINDS[kinds[byte] - 1].setting), "text");
-            written = SyntaxSetText(span, "color", color, SDL_strlen(color));
+            written = SyntaxSetText(span, "color", color, strlen(color));
         }
 
         byte = end;
@@ -516,14 +517,14 @@ static void SyntaxSpans(const char *name, SHUSlice text, ECSValue *retLines, con
         ECSValue_SetNil(retLines);
     }
 
-    SDL_free(kinds);
+    free(kinds);
 }
 
 static void SyntaxLanguages(ECSValue *retNames)
 {
     ECSValue_SetTable(retNames);
 
-    for (usz i = 0; i < SDL_arraysize(SYNTAX_LANGUAGES); i++)
+    for (usz i = 0; i < COUNT(SYNTAX_LANGUAGES); i++)
     {
         ECSValue *name = nullptr;
 
@@ -537,13 +538,13 @@ static void SyntaxLanguages(ECSValue *retNames)
 
 static const char *SyntaxLanguageOf(const char *path)
 {
-    const char *dot = SDL_strrchr(path, '.');
+    const char *dot = strrchr(path, '.');
 
-    for (usz i = 0; dot != nullptr && i < SDL_arraysize(SYNTAX_LANGUAGES); i++)
+    for (usz i = 0; dot != nullptr && i < COUNT(SYNTAX_LANGUAGES); i++)
     {
         for (usz j = 0; SYNTAX_LANGUAGES[i].extensions[j] != nullptr; j++)
         {
-            if (SDL_strcasecmp(dot, SYNTAX_LANGUAGES[i].extensions[j]) == 0)
+            if (strcasecmp(dot, SYNTAX_LANGUAGES[i].extensions[j]) == 0)
             {
                 return SYNTAX_LANGUAGES[i].name;
             }
@@ -557,7 +558,7 @@ static void SyntaxFree(void *data)
 {
     (void)data;
 
-    for (usz i = 0; i < SDL_arraysize(SYNTAX_LANGUAGES); i++)
+    for (usz i = 0; i < COUNT(SYNTAX_LANGUAGES); i++)
     {
         ts_query_delete(SYNTAX_LANGUAGES[i].query);
         SYNTAX_LANGUAGES[i].query = nullptr;
@@ -565,7 +566,7 @@ static void SyntaxFree(void *data)
     }
 
     ts_parser_delete(SYNTAX.parser);
-    SDL_zero(SYNTAX);
+    memset(&SYNTAX, 0, sizeof(SYNTAX));
 }
 
 /// @brief Registers a kind of file that the plugin reads with fs, so tools such as a files panel and a viewer know its files (OpenECS-std DESIGN 10).
@@ -614,13 +615,13 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     SYNTAX.plugin = plugin;
 
     // a kind of file for each language, syntax.c and on, whose files a viewer shows as text
-    for (usz i = 0; i < SDL_arraysize(SYNTAX_LANGUAGES); i++)
+    for (usz i = 0; i < COUNT(SYNTAX_LANGUAGES); i++)
     {
         const SyntaxLanguage *language = &SYNTAX_LANGUAGES[i];
         char name[32];
-        const char *extensions[SDL_arraysize(language->extensions)];
+        const char *extensions[COUNT(language->extensions)];
         usz count = 0;
-        (void)SDL_snprintf(name, sizeof(name), "syntax.%s", language->name);
+        (void)snprintf(name, sizeof(name), "syntax.%s", language->name);
 
         for (; language->extensions[count] != nullptr; count++)
         {
@@ -628,9 +629,9 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         }
 
         const char *const kind[][2] = {{"name", name}, {"label", language->label}, {"icon", language->icon}, {"view", "text"}};
-        SHU_ReturnResult(SyntaxRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, count));
+        SHU_ReturnResult(SyntaxRegisterKind(plugin, kind, COUNT(kind), extensions, count));
     }
-    ts_set_allocator(SDL_malloc, SDL_calloc, SDL_realloc, SDL_free);
+
     SYNTAX.parser = ts_parser_new();
 
     if (SYNTAX.parser == nullptr)
@@ -658,7 +659,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"colorPunctuation", "Colour of operators and punctuation", "#8A8F98"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(colors); i++)
+    for (usz i = 0; i < COUNT(colors); i++)
     {
         const ECSSettingDesc setting = {.name = colors[i].name, .type = ECSSettingType_Color, .description = colors[i].description, .defaultString = colors[i].color};
         SHU_ReturnResult(ECSSetting_Declare(plugin, &setting));
@@ -692,7 +693,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param error Why it cannot highlight; nothing if it highlighted"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(functions); i++)
+    for (usz i = 0; i < COUNT(functions); i++)
     {
         SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description));
     }

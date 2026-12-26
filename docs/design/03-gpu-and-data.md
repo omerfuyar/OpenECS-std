@@ -113,7 +113,7 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
   | `quatIdentity`, `quat`, `quatv`, `quatMul`, `quatNormalize`, `quatSlerp`, `quatMat4`, `quatRotatev` | Quaternions; `quatNormalize` is `normalize_to`.                                                       |
   | `perlinVec2`, `perlinVec3`, `perlinVec4`                                           | Perlin noise at a point.                                                                             |
 
-- The projections give a depth from 0, near, to 1, far, as SDL's GPU API takes it: the plugin defines `CGLM_FORCE_DEPTH_ZERO_TO_ONE` before cglm's header. They see down -z, as cglm's do.
+- The projections give a depth from 0, near, to 1, far, as the GPU's pipelines take it: the plugin defines `CGLM_FORCE_DEPTH_ZERO_TO_ONE` before cglm's header. They see down -z, as cglm's do.
 - `mat4Inv` gives zeros for a matrix whose determinant is 0, which cglm would invert anyway.
 - cglm is a submodule in `dependencies/`, at a release tag. Its functions are inline, in its headers, so the plugin compiles the ones it uses into itself.
 - A C plugin calls the plugin's functions through `cglm.h` (OpenECS DESIGN 10.10), which declares the struct types, such as `CglmVec3` and `CglmMat4`: `CglmFunctions_Get(plugin, &cglm)`, then `cglm.mat4Mul(&m1, &m2, &product)`. Neither cglm's headers nor its types reach other plugins.
@@ -135,7 +135,6 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 - A text that holds a zero byte is read as a buffer, a string in Lua.
 - Lists and tables, and XML's elements, nest at most 512 deep, in what is read and what is written: deeper data fails, so the plugin's recursion cannot overflow the stack.
 - It registers the files of the formats that it reads as fs's kind `parse` (10), labelled Data, with ui's icon `fileData` and the view `text`: `csv`, `toml`, `ini`, `env` and `xml`. JSON files are syntax's (27), which colours them.
-- The plugin gives yyjson and tomlc17 SDL's allocator.
 
 ## 18. compress
 

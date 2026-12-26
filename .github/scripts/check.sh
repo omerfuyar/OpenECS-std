@@ -1,7 +1,7 @@
 #!/bin/sh
 # Formats the plugins' C files with clang-format and checks them with clang-tidy (.clang-format, .clang-tidy), and checks the Lua files with
 # the Lua language server when it is installed, for agents before they commit.
-# With no files named, it takes the C files of plugins/ and the Lua files that differ from dev, committed or not.
+# With no files named, it takes the C files of plugins/ and include/ and the Lua files that differ from dev, committed or not.
 # Of the files named, it takes only C files and Lua files, so a document named with them is left as it is.
 # CLANG_FORMAT names clang-format, as format.sh's does, clang-format if it is not set.
 # It prints only the problems, and fails when clang-tidy or the Lua language server finds one.
@@ -15,7 +15,7 @@ if [ $# -eq 0 ]; then
     set -- $({
         git diff --name-only "$base"
         git ls-files --others --exclude-standard
-    } | grep -E '(^plugins/.*\.[ch]$|^.*\.lua$)' | sort -u)
+    } | grep -E '(^(plugins|include)/.*\.[ch]$|^.*\.lua$)' | sort -u)
 fi
 
 files=

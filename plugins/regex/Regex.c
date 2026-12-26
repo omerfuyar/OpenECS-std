@@ -1,9 +1,8 @@
 // The regex standard plugin: regular expressions on UTF-8 text, for searching and filtering text, such as a log's lines (DESIGN 25).
-// PCRE2 is compiled into the plugin (DESIGN 1), with SDL's allocator.
+// PCRE2 is compiled into the plugin (DESIGN 1).
 
 #include "OpenECS.h"
-
-#include "SDL3/SDL.h"
+#include "Common.h"
 
 #define PCRE2_CODE_UNIT_WIDTH 8
 #define PCRE2_STATIC
@@ -23,22 +22,9 @@ typedef struct RegexPattern
 static struct
 {
     ECSPlugin plugin;
-    pcre2_general_context *context; // gives PCRE2 SDL's allocator
-    char *result;                   // the last text a function gave, kept until the next one
+    char *result; // the last text a function gave, kept until the next one
     usz resultSize;
 } REGEX = {0};
-
-static void *RegexAllocate(PCRE2_SIZE size, void *data)
-{
-    (void)data;
-    return SDL_malloc(size);
-}
-
-static void RegexRelease(void *memory, void *data)
-{
-    (void)data;
-    SDL_free(memory);
-}
 
 /// @brief Fails a call, as ECS_Fail does, with PCRE2's message for a code, and gives why.
 static const char *RegexFail(const char *what, int code)
@@ -47,7 +33,7 @@ static const char *RegexFail(const char *what, int code)
 
     if (pcre2_get_error_message(code, message, sizeof(message)) < 0)
     {
-        SDL_strlcpy((char *)message, "unknown error", sizeof(message));
+        memcpy(message, "unknown error", sizeof("unknown error"));
     }
 
     const char *error = nullptr;
@@ -60,7 +46,7 @@ static void RegexPatternDestroy(void *data)
     RegexPattern *pattern = data;
     pcre2_match_data_free(pattern->match);
     pcre2_code_free(pattern->code);
-    SDL_free(pattern);
+    free(pattern);
 }
 
 /// @brief Reads the options' letters: i ignores case, m makes ^ and $ match at each line, s makes . match a newline, and x ignores spaces and # comments.
@@ -104,7 +90,7 @@ static RegexPattern *RegexCompile(const char *source, const ECSValue *options, c
         return nullptr;
     }
 
-    pcre2_compile_context *compile = pcre2_compile_context_create(REGEX.context);
+    pcre2_compile_context *compile = pcre2_compile_context_create(nullptr);
     int code = 0;
     PCRE2_SIZE offset = 0;
     pcre2_code *compiled = pcre2_compile((PCRE2_SPTR)source, PCRE2_ZERO_TERMINATED, flags, &code, &offset, compile);
@@ -118,12 +104,12 @@ static RegexPattern *RegexCompile(const char *source, const ECSValue *options, c
         return nullptr;
     }
 
-    RegexPattern *pattern = SDL_calloc(1, sizeof(RegexPattern));
-    pcre2_match_data *match = pcre2_match_data_create_from_pattern(compiled, REGEX.context);
+    RegexPattern *pattern = calloc(1, sizeof(RegexPattern));
+    pcre2_match_data *match = pcre2_match_data_create_from_pattern(compiled, nullptr);
 
     if (pattern == nullptr || match == nullptr)
     {
-        SDL_free(pattern);
+        free(pattern);
         pcre2_match_data_free(match);
         pcre2_code_free(compiled);
         ECS_Fail(REGEX.plugin, retError, "out of memory");
@@ -198,7 +184,7 @@ static bool RegexWriteMatch(const RegexPattern *pattern, SHUSlice text, int foun
 
     // a lookahead such as (?=a\K) can end a match before it starts
     PCRE2_SIZE start = bounds[0];
-    PCRE2_SIZE stop = SDL_max(bounds[1], bounds[0]);
+    PCRE2_SIZE stop = SHUMax(bounds[1], bounds[0]);
 
     bool written = !ECSValue_SetTableField(retMatch, "start", &field);
     written = written && (ECSValue_SetInteger(field, (i64)start + 1), !ECSValue_SetTableField(retMatch, "stop", &field));
@@ -376,7 +362,7 @@ static SHUSlice RegexSubstitute(RegexPattern *pattern, SHUSlice text, const char
     {
         if (size > REGEX.resultSize)
         {
-            char *grown = SDL_realloc(REGEX.result, size);
+            char *grown = realloc(REGEX.result, size);
 
             if (grown == nullptr)
             {
@@ -421,12 +407,12 @@ static SHUSlice RegexReplaceFirst(RegexPattern *pattern, SHUSlice text, const ch
 
 static const char *RegexEscape(const char *text)
 {
-    usz length = SDL_strlen(text);
+    usz length = strlen(text);
     usz size = length * 2 + 1;
 
     if (size > REGEX.resultSize)
     {
-        char *grown = SDL_realloc(REGEX.result, size);
+        char *grown = realloc(REGEX.result, size);
 
         if (grown == nullptr)
         {
@@ -441,7 +427,7 @@ static const char *RegexEscape(const char *text)
 
     for (const char *letter = text; *letter != '\0'; letter++)
     {
-        if (SDL_strchr("\\^$.|?*+()[]{}-#/ ", *letter) != nullptr)
+        if (strchr("\\^$.|?*+()[]{}-#/ ", *letter) != nullptr)
         {
             *out++ = '\\';
         }
@@ -456,9 +442,8 @@ static const char *RegexEscape(const char *text)
 static void RegexFree(void *data)
 {
     (void)data;
-    pcre2_general_context_free(REGEX.context);
-    SDL_free(REGEX.result);
-    SDL_zero(REGEX);
+    free(REGEX.result);
+    memset(&REGEX, 0, sizeof(REGEX));
 }
 
 #pragma endregion Source Only
@@ -466,13 +451,6 @@ static void RegexFree(void *data)
 SHUResult ECSPlugin_Init(ECSPlugin plugin)
 {
     REGEX.plugin = plugin;
-    REGEX.context = pcre2_general_context_create(RegexAllocate, RegexRelease, nullptr);
-
-    if (REGEX.context == nullptr)
-    {
-        return SHUResult_ErrAllocation;
-    }
-
     ECSPluginDesc desc = {.Destroy = RegexFree};
     SHU_ReturnResult(ECSPlugin_Register(plugin, &desc), RegexFree(nullptr););
     SHU_ReturnResult(ECSHandle_RegisterType(plugin, "pattern", RegexPatternDestroy));
@@ -536,7 +514,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@return The pattern"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(functions); i++)
+    for (usz i = 0; i < COUNT(functions); i++)
     {
         SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description));
     }
@@ -544,7 +522,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     // Lua calls these on a pattern, such as pattern:match(text); C calls the functions themselves (OpenECS DESIGN 10.6)
     const char *methods[] = {"test", "match", "matchAll", "replace", "replaceFirst", "split"};
 
-    for (usz i = 0; i < SDL_arraysize(methods); i++)
+    for (usz i = 0; i < COUNT(methods); i++)
     {
         SHU_ReturnResult(ECSHandle_AddMethod(plugin, "pattern", methods[i], methods[i]));
     }

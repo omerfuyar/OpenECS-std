@@ -2,8 +2,9 @@
 
 #include "Parse.h"
 
-#include "SDL3/SDL.h"
-#include "stbSDL3.h"
+#include <ctype.h>
+#include <stdarg.h>
+#include "stbDS.h"
 
 #pragma region Source Only
 
@@ -39,10 +40,10 @@ static const char *ParseXmlFail(const ParseXmlReader *reader, usz position, cons
     char *message = nullptr;
     va_list arguments;
     va_start(arguments, format);
-    bool formatted = SDL_vasprintf(&message, format, arguments) >= 0;
+    bool formatted = vasprintf(&message, format, arguments) >= 0;
     va_end(arguments);
     const char *error = ParseFail("XML, at line %d, column %d: %s", line, column, formatted ? message : "out of memory");
-    SDL_free(message);
+    free(message);
     return error;
 }
 
@@ -59,8 +60,8 @@ static char ParseXmlPeek(const ParseXmlReader *reader)
 /// @brief Tells whether the text goes on with a word, such as "<!--".
 static bool ParseXmlAt(const ParseXmlReader *reader, const char *word)
 {
-    usz length = SDL_strlen(word);
-    return reader->length - reader->position >= length && SDL_memcmp(reader->text + reader->position, word, length) == 0;
+    usz length = strlen(word);
+    return reader->length - reader->position >= length && memcmp(reader->text + reader->position, word, length) == 0;
 }
 
 static bool ParseXmlIsSpace(char character)
@@ -79,8 +80,8 @@ static void ParseXmlSkipSpaces(ParseXmlReader *reader)
 /// @brief Tells whether a character may be in a name; letters, '_', ':' and every byte of a character past ASCII may start one too.
 static bool ParseXmlIsName(char character, bool first)
 {
-    bool start = SDL_isalpha(character) || character == '_' || character == ':' || (u8)character >= 0x80;
-    return start || (!first && (SDL_isdigit(character) || character == '-' || character == '.'));
+    bool start = isalpha((u8)character) || character == '_' || character == ':' || (u8)character >= 0x80;
+    return start || (!first && (isdigit((u8)character) || character == '-' || character == '.'));
 }
 
 /// @brief Passes the text up to the end of a word, such as the "-->" of a comment, and the word.
@@ -99,11 +100,11 @@ static bool ParseXmlSkipPast(ParseXmlReader *reader, const char *end, const char
         return false;
     }
 
-    reader->position += SDL_strlen(end);
+    reader->position += strlen(end);
     return true;
 }
 
-/// @brief Reads a name, as a new text that the caller frees with SDL_free.
+/// @brief Reads a name, as a new text that the caller frees with free.
 static char *ParseXmlReadName(ParseXmlReader *reader, const char **retError)
 {
     usz start = reader->position;
@@ -119,7 +120,7 @@ static char *ParseXmlReadName(ParseXmlReader *reader, const char **retError)
         return nullptr;
     }
 
-    char *name = SDL_strndup(reader->text + start, reader->position - start);
+    char *name = CommonCopyText(reader->text + start, reader->position - start);
     *retError = name == nullptr ? ParseFail("out of memory") : nullptr;
     return name;
 }
@@ -142,9 +143,9 @@ static bool ParseXmlReadReference(ParseXmlReader *reader, char **text, const cha
 
     const char *const entities[][2] = {{"lt", "<"}, {"gt", ">"}, {"amp", "&"}, {"apos", "'"}, {"quot", "\""}};
 
-    for (usz i = 0; i < SDL_arraysize(entities); i++)
+    for (usz i = 0; i < COUNT(entities); i++)
     {
-        if (SDL_strlen(entities[i][0]) == length && SDL_memcmp(name, entities[i][0], length) == 0)
+        if (strlen(entities[i][0]) == length && memcmp(name, entities[i][0], length) == 0)
         {
             ParseAddString(text, entities[i][1]);
             return true;
@@ -153,7 +154,7 @@ static bool ParseXmlReadReference(ParseXmlReader *reader, char **text, const cha
 
     if (length < 2 || name[0] != '#')
     {
-        *retError = ParseXmlFail(reader, start, "&%.*s; is not one of XML's entities", (int)SDL_min(length, (usz)32), name);
+        *retError = ParseXmlFail(reader, start, "&%.*s; is not one of XML's entities", (int)SHUMin(length, (usz)32), name);
         return false;
     }
 
@@ -164,19 +165,19 @@ static bool ParseXmlReadReference(ParseXmlReader *reader, char **text, const cha
 
     for (usz i = hexadecimal ? 2 : 1; i < length && valid; i++)
     {
-        int digit = SDL_isdigit(name[i]) ? name[i] - '0' : (hexadecimal && SDL_isxdigit(name[i]) ? SDL_tolower(name[i]) - 'a' + 10 : -1);
+        int digit = isdigit((u8)name[i]) ? name[i] - '0' : (hexadecimal && isxdigit((u8)name[i]) ? tolower((u8)name[i]) - 'a' + 10 : -1);
         valid = digit >= 0 && code <= 0x10FFFF;
         code = code * (hexadecimal ? 16 : 10) + (u32)digit;
     }
 
     if (!valid || code == 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF))
     {
-        *retError = ParseXmlFail(reader, start, "&%.*s; is not a character", (int)SDL_min(length, (usz)32), name);
+        *retError = ParseXmlFail(reader, start, "&%.*s; is not a character", (int)SHUMin(length, (usz)32), name);
         return false;
     }
 
     char bytes[4] = {0};
-    ParseAddText(text, bytes, (usz)(SDL_UCS4ToUTF8(code, bytes) - bytes));
+    ParseAddText(text, bytes, (usz)(CommonWriteUtf8(bytes, code) - bytes));
     return true;
 }
 
@@ -262,7 +263,7 @@ static bool ParseXmlReadAttribute(ParseXmlReader *reader, ECSValue *attributes, 
         read = false;
     }
 
-    SDL_free(name);
+    free(name);
     arrfree(value);
     return read;
 }
@@ -314,6 +315,25 @@ static bool ParseXmlAddText(ECSValue *children, char **text, bool kept, const ch
 }
 
 static bool ParseXmlReadElement(ParseXmlReader *reader, ECSValue *element, usz depth, const char **retError);
+
+/// @brief Reads the end tag of an element, from its <, which names the element, and may have blanks before its >.
+static bool ParseXmlReadEndTag(ParseXmlReader *reader, const char *name, const char **retError)
+{
+    usz closing = reader->position;
+    reader->position += 2;
+    char *end = ParseXmlReadName(reader, retError);
+    ParseXmlSkipSpaces(reader);
+    bool read = end != nullptr && strcmp(end, name) == 0 && ParseXmlPeek(reader) == '>';
+
+    if (!read && end != nullptr)
+    {
+        *retError = strcmp(end, name) != 0 ? ParseXmlFail(reader, closing, "</%s> closes <%s>", end, name) : ParseXmlFail(reader, reader->position, "> ends the end tag");
+    }
+
+    reader->position++;
+    free(end);
+    return read;
+}
 
 /// @brief Reads what an element holds, up to and with its end tag: elements and runs of text, which references and CDATA sections are part of.
 static bool ParseXmlReadContent(ParseXmlReader *reader, const char *name, usz start, ECSValue *children, usz depth, const char **retError)
@@ -370,26 +390,7 @@ static bool ParseXmlReadContent(ParseXmlReader *reader, const char *name, usz st
     read = read && ParseXmlAddText(children, &text, cdata, retError);
     arrfree(text);
 
-    if (!read)
-    {
-        return false;
-    }
-
-    // the end tag names the element, and may have blanks before its >
-    usz closing = reader->position;
-    reader->position += 2;
-    char *end = ParseXmlReadName(reader, retError);
-    ParseXmlSkipSpaces(reader);
-    read = end != nullptr && SDL_strcmp(end, name) == 0 && ParseXmlPeek(reader) == '>';
-
-    if (!read && end != nullptr)
-    {
-        *retError = SDL_strcmp(end, name) != 0 ? ParseXmlFail(reader, closing, "</%s> closes <%s>", end, name) : ParseXmlFail(reader, reader->position, "> ends the end tag");
-    }
-
-    reader->position++;
-    SDL_free(end);
-    return read;
+    return read && ParseXmlReadEndTag(reader, name, retError);
 }
 
 /// @brief Reads an element, from its <: its name, its attributes and its children.
@@ -441,7 +442,7 @@ static bool ParseXmlReadElement(ParseXmlReader *reader, ECSValue *element, usz d
         read = ParseXmlReadContent(reader, name, start, children, depth, retError);
     }
 
-    SDL_free(name);
+    free(name);
     return read;
 }
 

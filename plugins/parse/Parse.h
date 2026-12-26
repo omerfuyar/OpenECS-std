@@ -4,6 +4,7 @@
 // plugin's next call.
 
 #include "OpenECS.h"
+#include "Common.h"
 
 #pragma region Declarations
 

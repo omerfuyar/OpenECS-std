@@ -3,11 +3,12 @@
 // Cells can be bold and underlined, and a wide character, such as a Chinese one, takes two cells.
 
 #include "OpenECS.h"
+#include "Common.h"
 
-#include "SDL3/SDL.h"
+#include <math.h>
 
 #define STB_DS_IMPLEMENTATION
-#include "stbSDL3.h"
+#include "stbDS.h"
 
 #pragma region Source Only
 
@@ -71,7 +72,7 @@ static TextGridCell *TextGridCellAt(const TextGrid *grid, i32 column, i32 row)
 /// @brief Adds a character in UTF-8 at the end of a text, whose length it moves on.
 static void TextGridAppendUtf8(char *text, usz *length, u32 character)
 {
-    char *end = SDL_UCS4ToUTF8(character, text + *length);
+    char *end = CommonWriteUtf8(text + *length, character);
     *length = (usz)(end - text);
     text[*length] = '\0';
 }
@@ -120,7 +121,7 @@ static i32 TextGridCharacterWidth(u32 character)
     };
     // clang-format on
 
-    for (usz i = 0; i < (usz)SDL_arraysize(wide) && character >= wide[i][0]; i++)
+    for (usz i = 0; i < (usz)COUNT(wide) && character >= wide[i][0]; i++)
     {
         if (character <= wide[i][1])
         {
@@ -168,7 +169,7 @@ static void TextGridScroll(TextGrid *grid)
 {
     // the cells of the first row become the last row's
     grid->top = (grid->top + 1) % grid->rows;
-    SDL_memmove(grid->wrapped, grid->wrapped + 1, (usz)(grid->rows - 1) * sizeof(bool));
+    memmove(grid->wrapped, grid->wrapped + 1, (usz)(grid->rows - 1) * sizeof(bool));
     TextGridClearRow(grid, grid->rows - 1);
 }
 
@@ -176,9 +177,9 @@ static void TextGridScroll(TextGrid *grid)
 static void TextGridDestroy(void *object)
 {
     TextGrid *grid = object;
-    SDL_free(grid->cells);
-    SDL_free(grid->wrapped);
-    SDL_free(grid);
+    free(grid->cells);
+    free(grid->wrapped);
+    free(grid);
 }
 
 /// @brief Whether a cell is empty as a blank one is: a space on the grid's background, without a style.
@@ -270,7 +271,7 @@ static void TextGridReflowLine(const TextGrid *grid, TextGridLayout *layout, i32
 
     bool cursorHere = grid->cursorRow >= first && grid->cursorRow <= end;
     usz cursor = cursorHere ? (usz)(grid->cursorRow - first) * (usz)grid->columns + (usz)grid->cursorColumn : 0;
-    length = cursorHere ? SDL_max(length, SDL_min(cursor, size)) : length;
+    length = cursorHere ? SHUMax(length, SHUMin(cursor, size)) : length;
     TextGridStartRow(layout);
 
     for (usz i = 0; i < length;)
@@ -331,21 +332,21 @@ static void TextGridReflow(const TextGrid *grid, TextGridLayout *layout)
 /// @return false if out of memory; the grid is unchanged.
 static bool TextGridResizeCells(TextGrid *grid, i32 columns, i32 rows)
 {
-    columns = SDL_max(1, columns);
-    rows = SDL_max(1, rows);
+    columns = SHUMax(1, columns);
+    rows = SHUMax(1, rows);
 
     if (grid->cells != nullptr && columns == grid->columns && rows == grid->rows)
     {
         return true;
     }
 
-    TextGridCell *cells = SDL_malloc((usz)columns * (usz)rows * sizeof(TextGridCell));
-    bool *wrapped = SDL_calloc((usz)rows, sizeof(bool));
+    TextGridCell *cells = malloc((usz)columns * (usz)rows * sizeof(TextGridCell));
+    bool *wrapped = calloc((usz)rows, sizeof(bool));
 
     if (cells == nullptr || wrapped == nullptr)
     {
-        SDL_free(cells);
-        SDL_free(wrapped);
+        free(cells);
+        free(wrapped);
         return false;
     }
 
@@ -358,12 +359,12 @@ static bool TextGridResizeCells(TextGrid *grid, i32 columns, i32 rows)
 
     // the last rows of the layout are kept, and the rows after them are blank
     i32 used = (i32)arrlen(layout.wrapped);
-    i32 skip = SDL_max(0, used - rows);
+    i32 skip = SHUMax(0, used - rows);
     i32 kept = used - skip;
     if (kept > 0)
     {
-        SDL_memcpy(cells, layout.cells + (usz)skip * (usz)columns, (usz)kept * (usz)columns * sizeof(TextGridCell));
-        SDL_memcpy(wrapped, layout.wrapped + skip, (usz)kept * sizeof(bool));
+        memcpy(cells, layout.cells + (usz)skip * (usz)columns, (usz)kept * (usz)columns * sizeof(TextGridCell));
+        memcpy(wrapped, layout.wrapped + skip, (usz)kept * sizeof(bool));
     }
 
     for (usz i = (usz)kept * (usz)columns; i < (usz)rows * (usz)columns; i++)
@@ -373,22 +374,22 @@ static bool TextGridResizeCells(TextGrid *grid, i32 columns, i32 rows)
 
     arrfree(layout.cells);
     arrfree(layout.wrapped);
-    SDL_free(grid->cells);
-    SDL_free(grid->wrapped);
+    free(grid->cells);
+    free(grid->wrapped);
     grid->cells = cells;
     grid->top = 0;
     grid->wrapped = wrapped;
     grid->columns = columns;
     grid->rows = rows;
-    grid->cursorColumn = SDL_min(layout.cursorColumn, columns);
-    grid->cursorRow = SDL_clamp(layout.cursorRow - skip, 0, rows - 1);
+    grid->cursorColumn = SHUMin(layout.cursorColumn, columns);
+    grid->cursorRow = CLAMP(layout.cursorRow - skip, 0, rows - 1);
     return true;
 }
 
 static void *TextGridNew(i32 columns, i32 rows, const char **retError)
 {
     *retError = nullptr;
-    TextGrid *grid = SDL_calloc(1, sizeof(TextGrid));
+    TextGrid *grid = calloc(1, sizeof(TextGrid));
 
     if (grid == nullptr)
     {
@@ -405,7 +406,7 @@ static void *TextGridNew(i32 columns, i32 rows, const char **retError)
     if (!TextGridResizeCells(grid, columns, rows))
     {
         ECS_Fail(TEXTGRID.plugin, retError, "out of memory");
-        SDL_free(grid);
+        free(grid);
         return nullptr;
     }
 
@@ -470,11 +471,11 @@ static void TextGridSetStyle(void *gridHandle, const char *style)
             length++;
         }
 
-        if (length == 4 && SDL_strncmp(word, "bold", 4) == 0)
+        if (length == 4 && strncmp(word, "bold", 4) == 0)
         {
             flags |= TEXTGRID_BOLD;
         }
-        else if (length == 9 && SDL_strncmp(word, "underline", 9) == 0)
+        else if (length == 9 && strncmp(word, "underline", 9) == 0)
         {
             flags |= TEXTGRID_UNDERLINE;
         }
@@ -519,15 +520,15 @@ static void TextGridSetCursor(void *gridHandle, i32 column, i32 row)
 {
     TextGrid *grid = gridHandle;
 
-    grid->cursorColumn = SDL_clamp(column, 0, grid->columns - 1);
-    grid->cursorRow = SDL_clamp(row, 0, grid->rows - 1);
+    grid->cursorColumn = CLAMP(column, 0, grid->columns - 1);
+    grid->cursorRow = CLAMP(row, 0, grid->rows - 1);
 }
 
 /// @brief Gives the column the cursor shows at: after a row is filled to its end, the cursor waits past it for the next character, which goes on
 /// the next row, and shows on the row's last column.
 static i32 TextGridShownColumn(const TextGrid *grid)
 {
-    return SDL_min(grid->cursorColumn, grid->columns - 1);
+    return SHUMin(grid->cursorColumn, grid->columns - 1);
 }
 
 static void TextGridGetCursor(void *gridHandle, i32 *retColumn, i32 *retRow)
@@ -542,10 +543,10 @@ static void TextGridPut(void *gridHandle, i32 column, i32 row, const char *text)
 {
     TextGrid *grid = gridHandle;
 
-    usz length = SDL_strlen(text);
+    usz length = strlen(text);
 
     // a wide character that does not fit at the edge is left out; the text stops at the edge, so the column never overflows
-    for (u32 character = SDL_StepUTF8(&text, &length); character != 0 && column < grid->columns; character = SDL_StepUTF8(&text, &length))
+    for (u32 character = CommonReadUtf8(&text, &length); character != 0 && column < grid->columns; character = CommonReadUtf8(&text, &length))
     {
         // control characters, new lines and tabs among them, are left out
         if (TextGridIsControl(character))
@@ -568,9 +569,9 @@ static void TextGridPrint(void *gridHandle, const char *text)
 {
     TextGrid *grid = gridHandle;
 
-    usz length = SDL_strlen(text);
+    usz length = strlen(text);
 
-    for (u32 character = SDL_StepUTF8(&text, &length); character != 0; character = SDL_StepUTF8(&text, &length))
+    for (u32 character = CommonReadUtf8(&text, &length); character != 0; character = CommonReadUtf8(&text, &length))
     {
         if (character == '\r')
         {
@@ -613,7 +614,7 @@ static void TextGridPrint(void *gridHandle, const char *text)
 
         if (character == '\t')
         {
-            grid->cursorColumn = SDL_min(grid->columns, (grid->cursorColumn / TEXTGRID_TAB + 1) * TEXTGRID_TAB);
+            grid->cursorColumn = SHUMin(grid->columns, (grid->cursorColumn / TEXTGRID_TAB + 1) * TEXTGRID_TAB);
             continue;
         }
 
@@ -633,8 +634,8 @@ static void TextGridFit(f32 width, f32 height, f32 size, f32 scale, i32 *retColu
     f32 cellWidth = 0.0f;
     f32 cellHeight = 0.0f;
     TextGridCellSize(size, scale, &cellWidth, &cellHeight);
-    *retColumns = cellWidth <= 0.0f ? 0 : (i32)SDL_max(0.0f, SDL_floorf(width / cellWidth));
-    *retRows = cellHeight <= 0.0f ? 0 : (i32)SDL_max(0.0f, SDL_floorf(height / cellHeight));
+    *retColumns = cellWidth <= 0.0f ? 0 : (i32)SHUMax(0.0f, floorf(width / cellWidth));
+    *retRows = cellHeight <= 0.0f ? 0 : (i32)SHUMax(0.0f, floorf(height / cellHeight));
 }
 
 /// @brief Reads a run of a row's cells in one colour and style, from a column, into a text of the run's characters.
@@ -683,8 +684,8 @@ static void TextGridDraw(ECSSurface *surface, void *gridHandle, f32 x, f32 y, f3
     TEXTGRID.Measure(TEXTGRID.font, "M", size, scale, &cellWidth, &cellHeight);
 
     // a run of a row's cells in one colour and style is drawn at once: its backgrounds in one fill, and its characters in one text
-    char *text = SDL_malloc((usz)grid->columns * 4 + 1);
-    f32 underline = SDL_max(1.0f / scale, cellHeight / 16.0f);
+    char *text = malloc((usz)grid->columns * 4 + 1);
+    f32 underline = SHUMax(1.0f / scale, cellHeight / 16.0f);
 
     for (i32 row = 0; text != nullptr && row < grid->rows; row++)
     {
@@ -715,12 +716,12 @@ static void TextGridDraw(ECSSurface *surface, void *gridHandle, f32 x, f32 y, f3
         }
     }
 
-    SDL_free(text);
+    free(text);
 
     // the cursor is a line under its cell
     if (cursor)
     {
-        f32 line = SDL_max(2.0f / scale, cellHeight / 8.0f);
+        f32 line = SHUMax(2.0f / scale, cellHeight / 8.0f);
         TEXTGRID.Fill(surface, x + (f32)TextGridShownColumn(grid) * cellWidth, y + (f32)(grid->cursorRow + 1) * cellHeight - line, cellWidth, line, grid->foreground);
     }
 }
@@ -844,7 +845,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param cursor Whether to show the cursor, as a line under its cell in the grid's foreground colour"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(functions); i++)
+    for (usz i = 0; i < COUNT(functions); i++)
     {
         SHU_ReturnResult(ECSService_RegisterFunction(plugin, functions[i].name, functions[i].function, functions[i].signature, functions[i].description));
     }
@@ -869,7 +870,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"grid", "free", "free"},
     };
 
-    for (usz i = 0; i < SDL_arraysize(methods); i++)
+    for (usz i = 0; i < COUNT(methods); i++)
     {
         SHU_ReturnResult(ECSHandle_AddMethod(plugin, methods[i].type, methods[i].method, methods[i].function));
     }

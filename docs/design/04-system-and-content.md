@@ -43,7 +43,6 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 - SQLite's integers are integers, its reals numbers, its texts texts and its blobs buffers. A NULL is nil, so a row leaves its field out, and a nil parameter is NULL; a bool parameter is 0 or 1.
 - A function that fails gives nothing, or false, and why, with SQLite's message. A database that another program writes makes a call wait up to five seconds before it fails.
 - Each call runs to its end on the main thread, so a tool keeps its queries short; many changes are fast inside one transaction, `BEGIN` to `COMMIT`.
-- The plugin gives SQLite SDL's allocator.
 
 ## 24. notify
 
@@ -55,7 +54,7 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 
 ## 25. regex
 
-- The `regex` plugin matches regular expressions in UTF-8 text, for searching and filtering, such as a log's lines. It is a native plugin: PCRE2 is compiled into it (1), for 8-bit text with Unicode and without its JIT, with SDL's allocator.
+- The `regex` plugin matches regular expressions in UTF-8 text, for searching and filtering, such as a log's lines. It is a native plugin: PCRE2 is compiled into it (1), for 8-bit text with Unicode and without its JIT.
 - `regex.compile(pattern, options)` reads a pattern in Perl's syntax once, and gives a handle of type `regex.pattern`, or nothing and why, with the byte where it went wrong. The options are letters: `i` ignores case, `m` makes `^` and `$` match at each line, `s` makes `.` match a newline, and `x` ignores spaces and `#` comments. Text that is not valid UTF-8 can still be searched; a match never starts inside a character.
 - `regex.escape(text)` gives a pattern that matches a text exactly, such as what the user typed in a search field.
 - The other functions take the pattern first, and are methods of the handle too: `pattern:test(text)` tells whether it matches anywhere, the fastest way to filter; `pattern:match(text, start)` gives the first match from a byte; `pattern:matchAll(text)` every match, each after the last; `pattern:replace(text, replacement)` replaces every match, and `pattern:replaceFirst` the first, giving the new text and how many it replaced; and `pattern:split(text)` the parts between the matches.
@@ -72,7 +71,7 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 
 ## 27. syntax
 
-- The `syntax` plugin highlights source code with tree-sitter, for code editors and viewers. It is a native plugin: tree-sitter and its grammars of C, Lua, JSON and GLSL are compiled into it (1), with SDL's allocator. The grammars' highlight queries, `queries/<language>/highlights.scm`, are copied from their repositories into its folder, and read the first time a language is used.
+- The `syntax` plugin highlights source code with tree-sitter, for code editors and viewers. It is a native plugin: tree-sitter and its grammars of C, Lua, JSON and GLSL are compiled into it (1). The grammars' highlight queries, `queries/<language>/highlights.scm`, are copied from their repositories into its folder, and read the first time a language is used.
 - `syntax.languages()` gives the languages, and `syntax.languageOf(path)` the language of a file by its extension, or nothing.
 - `syntax.highlight(language, text)` parses a text and gives its highlighted ranges, in order: each a table of `start` and `stop`, its first and last byte from 1, and its `kind`: `keyword`, `string`, `comment`, `number`, `function`, `type`, `constant` or `punctuation`. Text of no kind is in no range. The first capture of the query that covers a byte names its kind; the query's names map to the kinds by their first word, such as `keyword.function` and `repeat` to `keyword`.
 - `syntax.spans(language, text)` gives a list for each line of the text, of ui's spans (5), each a run of one kind in its colour, for `ui.text` in the mono font.
@@ -84,7 +83,7 @@ Part of [OpenECS-std design](../DESIGN.md). Conventions and core design: [OpenEC
 
 ## 28. video
 
-- The `video` plugin plays video files, for intros, tutorials and previews in a tool. It is a native plugin: pl_mpeg is compiled into it (1), with SDL's allocator. It reads MPEG-1 video, with MP2 sound or none, in an MPEG program stream, such as a `.mpg` file that `ffmpeg -c:v mpeg1video -c:a mp2 -f mpeg` writes.
+- The `video` plugin plays video files, for intros, tutorials and previews in a tool. It is a native plugin: pl_mpeg is compiled into it (1). It reads MPEG-1 video, with MP2 sound or none, in an MPEG program stream, such as a `.mpg` file that `ffmpeg -c:v mpeg1video -c:a mp2 -f mpeg` writes.
 - `video.open(path)` opens a file and gives a handle of type `video.video`, paused at its start with its first frame, or nothing and why. The path follows 1.3.
 - The other functions take the video first, and are methods of the handle too: `play` and `pause`, `playing`, `seek(seconds)`, `time`, `duration`, `size`, `setLoop(loop)` and `setVolume(volume)`. A video at its end stops, unless it loops, and `play` starts it again.
 - `video:draw(surface, x, y, width, height)` draws its frame stretched to a rectangle in layout units, with draw (2): video keeps its frame in an image of draw's, whose pixels it replaces with each new frame, and no handle of it reaches Lua. A panel that shows a playing video draws every frame, as a continuous panel does.
