@@ -4,6 +4,7 @@
 #include "OpenECS.h"
 
 #include "SDL3/SDL.h"
+#include "SDL3_ttf/SDL_textengine.h"
 #include "SDL3_ttf/SDL_ttf.h"
 
 #include <float.h>
@@ -20,14 +21,25 @@
 /// @brief The widest line of text that is kept, in pixels. A wider one is drawn again each time, as far as it shows.
 #define DRAW_KEPT_WIDTH 4096
 
-/// @brief How many letters a kept line's key has before its words: two for each byte of its open font's pointer, and of its colour in as many bytes.
-#define DRAW_KEY_LETTERS (4 * sizeof(uintptr_t))
+/// @brief How many letters a kept text's key has before its words: one for what is kept of it, and two for each byte of its open font's pointer, and of its colour in as many bytes.
+#define DRAW_KEY_LETTERS (1 + 4 * sizeof(uintptr_t))
+
+/// @brief How far SDL_ttf slants an italic glyph to the right for each pixel up, its GLYPH_ITALICS as a part of 1.
+#define DRAW_SLANT ((f32)0x0366A / 65536.0f)
+
+/// @brief The number of a glyph, by its index in its font.
+typedef struct DrawGlyphNumber
+{
+    u32 key;
+    i32 value;
+} DrawGlyphNumber;
 
 /// @brief A font file opened at one size, in pixels.
 typedef struct DrawFontSize
 {
     i32 pixels;
-    TTF_Font *font; // or nullptr if it cannot be opened, which is tried and said once
+    TTF_Font *font;           // or nullptr if it cannot be opened, which is tried and said once
+    DrawGlyphNumber *numbers; // stb_ds map of the numbers of its glyphs that were given
 } DrawFontSize;
 
 /// @brief A font: a TrueType file, opened at each size asked for. Its handle, draw.font, lives as long as the plugin.
@@ -53,12 +65,36 @@ typedef struct DrawClip
     SDL_Rect rect;
 } DrawClip;
 
-/// @brief A line of text that was drawn, kept for its next draws.
+/// @brief A glyph of a font at a size, for a plugin that draws glyphs itself. Its number is its place in DRAW.glyphs, from 1, which no other glyph ever has.
+typedef struct DrawGlyph
+{
+    TTF_Font *font; // or nullptr once the font is closed
+    u32 index;      // the glyph in the font
+    i32 width;      // of its picture, in pixels
+    i32 height;
+    i32 shift;    // how far right of the place that SDL_ttf gives it its picture goes
+    bool colored; // it has colours of its own, as an emoji does
+} DrawGlyph;
+
+/// @brief Where a glyph of a text goes, as draw.glyphs gives it to other plugins.
+typedef struct DrawPlace
+{
+    i32 glyph; // its number, or 0 for a filled rectangle, such as an underline
+    i32 x;     // in pixels, from the first line's top left
+    i32 y;
+    i32 width;
+    i32 height;
+    i32 colored; // 1 for a glyph with colours of its own
+} DrawPlace;
+
+/// @brief A line of text that was drawn, or a text whose glyphs were given, kept for the next time.
 typedef struct DrawKeptText
 {
     char *key;            // as DrawWriteTextKey writes it
     SDL_Surface *picture; // the line in its colour, or nullptr when nothing of it shows, as of spaces
+    DrawPlace *places;    // stb_ds array: where the text's glyphs go
     f32 width;            // in pixels, as DrawMeasure gives it
+    f32 height;           // of the text whose glyphs were given
 } DrawKeptText;
 
 /// @brief A point in pixels.
@@ -71,13 +107,15 @@ typedef struct DrawPoint
 static struct
 {
     ECSPlugin plugin;
-    DrawFont **fonts;     // stb_ds array of every font asked for so far
-    DrawClip *clips;      // stb_ds array of the surfaces that have a clip rectangle
-    DrawKeptText *texts;  // stb_ds string map of the lines of text drawn last
-    DrawKeptText *before; // stb_ds string map of those drawn before them
-    usz textBytes;        // what the lines drawn last take
-    char *textKey;        // stb_ds array: the key of the line being drawn, kept between draws
-    char *expanded;       // stb_ds array: the last text that DrawExpandTabs copied
+    DrawFont **fonts;          // stb_ds array of every font asked for so far
+    DrawClip *clips;           // stb_ds array of the surfaces that have a clip rectangle
+    DrawKeptText *texts;       // stb_ds string map of the texts drawn last
+    DrawKeptText *before;      // stb_ds string map of those drawn before them
+    usz textBytes;             // what the texts drawn last take
+    char *textKey;             // stb_ds array: the key of the text being drawn, kept between draws
+    DrawGlyph *glyphs;         // stb_ds array of the glyphs that were given, by their numbers
+    SDL_Surface *glyphPicture; // the picture that draw.glyph gave last
+    char *expanded;            // stb_ds array: the last text that DrawExpandTabs copied
     bool ttfStarted;
     char *fontProblem;              // why draw.monoFont last did not take a file, or nullptr
     ECSSubscription settingChanged; // hears ecs.font change, the core's setting that the "ui" font follows
@@ -886,18 +924,19 @@ static char *DrawFontPath(const char *name)
     return path;
 }
 
-/// @brief Frees a map of kept lines of text.
+/// @brief Frees a map of kept texts.
 static void DrawFreeTexts(DrawKeptText **texts)
 {
     for (i64 i = 0; i < shlen(*texts); i++)
     {
         SDL_DestroySurface((*texts)[i].picture);
+        arrfree((*texts)[i].places);
     }
 
     shfree(*texts);
 }
 
-/// @brief Closes the sizes a font has open, such as when its file changes, and forgets every kept line of text, as the font may have drawn it.
+/// @brief Closes the sizes a font has open, such as when its file changes, and forgets every kept text, as the font may have drawn it. The numbers of its glyphs are not used again.
 static void DrawCloseSizes(DrawFont *font)
 {
     DrawFreeTexts(&DRAW.texts);
@@ -906,6 +945,12 @@ static void DrawCloseSizes(DrawFont *font)
 
     for (usz i = 0; i < arrlenu(font->sizes); i++)
     {
+        for (usz j = 0; j < hmlenu(font->sizes[i].numbers); j++)
+        {
+            DRAW.glyphs[font->sizes[i].numbers[j].value - 1].font = nullptr;
+        }
+
+        hmfree(font->sizes[i].numbers);
         TTF_CloseFont(font->sizes[i].font);
     }
 
@@ -1019,8 +1064,8 @@ static void *DrawStyledFont(const char *name, const char *style, const char **re
 }
 
 /// @brief Finds a font at a size in pixels, and opens it the first time.
-/// @return The font, or nullptr if it cannot be opened, as when its file is gone since; the reason is logged once.
-static TTF_Font *DrawFindOrOpenSize(DrawFont *font, f32 pixels)
+/// @return The size, valid until the font is opened at another, or nullptr if it cannot be opened, as when its file is gone since; the reason is logged once.
+static DrawFontSize *DrawFindOrOpenSize(DrawFont *font, f32 pixels)
 {
     i32 size = (i32)SDL_max(1.0f, SDL_roundf(pixels));
 
@@ -1028,7 +1073,7 @@ static TTF_Font *DrawFindOrOpenSize(DrawFont *font, f32 pixels)
     {
         if (font->sizes[i].pixels == size)
         {
-            return font->sizes[i].font;
+            return font->sizes[i].font == nullptr ? nullptr : &font->sizes[i];
         }
     }
 
@@ -1044,7 +1089,7 @@ static TTF_Font *DrawFindOrOpenSize(DrawFont *font, f32 pixels)
     }
 
     arrput(font->sizes, ((DrawFontSize){.pixels = size, .font = opened}));
-    return opened;
+    return opened == nullptr ? nullptr : &arrlast(font->sizes);
 }
 
 /// @brief Opens the fonts again when a setting that names a font file changes.
@@ -1076,48 +1121,9 @@ static void DrawSettingChanged(void *data, const char *name, const ECSValue *val
     }
 }
 
-/// @brief Gives the file a font is read from, for plugins that draw text in other ways, such as gpu. A setting that names another file changes it.
-static const char *DrawFontFile(void *fontHandle)
-{
-    DrawFont *font = fontHandle;
-
-    return font->path;
-}
-
-// the words in the order that styledFont takes them, so a style read back is one that styledFont takes again
-static const char *DrawFontStyle(void *fontHandle)
-{
-    DrawFont *font = fontHandle;
-    static const struct
-    {
-        TTF_FontStyleFlags flag;
-        const char *word;
-    } WORDS[] = {{TTF_STYLE_BOLD, "bold"}, {TTF_STYLE_ITALIC, "italic"}, {TTF_STYLE_UNDERLINE, "underline"}, {TTF_STYLE_STRIKETHROUGH, "strike"}};
-    static const char *STYLES[16] = {0};
-    static char texts[16][32];
-    usz index = (usz)(font->style & 0xFU);
-
-    if (STYLES[index] == nullptr)
-    {
-        texts[index][0] = '\0';
-
-        for (usz i = 0; i < SDL_arraysize(WORDS); i++)
-        {
-            if ((font->style & WORDS[i].flag) != 0)
-            {
-                SDL_strlcat(texts[index], texts[index][0] == '\0' ? "" : " ", sizeof(texts[index]));
-                SDL_strlcat(texts[index], WORDS[i].word, sizeof(texts[index]));
-            }
-        }
-
-        STYLES[index] = texts[index];
-    }
-
-    return STYLES[index];
-}
-
-// a font has no tab, and draws a box for one, such as at the start of a traceback's lines. Two spaces stand for it, and not the way to a
-// column, since a text's words measured one by one add up to the whole
+/// @brief Gives a text as it is drawn. A font has no tab, and draws a box for one, such as at the start of a traceback's lines. Two spaces stand for it, and not the way to a
+/// column, since a text's words measured one by one add up to the whole.
+/// @return The text, or a copy that stays valid until the next one.
 static const char *DrawExpandTabs(const char *text)
 {
     if (SDL_strchr(text, '\t') == nullptr)
@@ -1167,7 +1173,8 @@ static void DrawMeasure(void *font, const char *text, f32 size, f32 scale, f32 *
 
     // the text is measured at the size it is drawn at, as a font's glyphs do not grow evenly with its size
     scale = scale > 0.0f ? scale : 1.0f;
-    TTF_Font *opened = DrawFindOrOpenSize(measured, size * scale);
+    const DrawFontSize *found = DrawFindOrOpenSize(measured, size * scale);
+    TTF_Font *opened = found == nullptr ? nullptr : found->font;
     int widest = 0;
 
     for (const char *rest = opened == nullptr ? nullptr : DrawExpandTabs(text); rest != nullptr;)
@@ -1189,33 +1196,36 @@ static void DrawMeasure(void *font, const char *text, f32 size, f32 scale, f32 *
     *retLineHeight = opened == nullptr ? 0.0f : (f32)TTF_GetFontHeight(opened) / scale;
 }
 
-/// @brief Writes the key of a line of text: its open font's pointer and its colour, each byte as two letters, since a zero byte would end the key, then its words.
-static void DrawWriteTextKey(const TTF_Font *opened, ECSColor color, const char *line, usz length)
+/// @brief Writes the key of a text: a letter for what is kept of it, its open font's pointer and its colour, each byte as two letters, since a zero byte would end the key, then its words.
+/// @param kept 'p' for the picture of a line in its colour, or 'g' for where a text's glyphs go.
+static void DrawWriteTextKey(char kept, const TTF_Font *opened, ECSColor color, const char *line, usz length)
 {
     const uintptr_t look[] = {(uintptr_t)opened, color};
     u8 bytes[sizeof(look)];
     SDL_memcpy(bytes, look, sizeof(look));
     arrsetlen(DRAW.textKey, DRAW_KEY_LETTERS + length + 1);
+    DRAW.textKey[0] = kept;
 
     for (usz i = 0; i < SDL_arraysize(bytes); i++)
     {
-        DRAW.textKey[2 * i] = (char)('a' + ((unsigned)bytes[i] >> 4U));
-        DRAW.textKey[2 * i + 1] = (char)('a' + ((unsigned)bytes[i] & 15U));
+        DRAW.textKey[1 + 2 * i] = (char)('a' + ((unsigned)bytes[i] >> 4U));
+        DRAW.textKey[2 + 2 * i] = (char)('a' + ((unsigned)bytes[i] & 15U));
     }
 
     SDL_memcpy(DRAW.textKey + DRAW_KEY_LETTERS, line, length);
     DRAW.textKey[DRAW_KEY_LETTERS + length] = '\0';
 }
 
-/// @brief Keeps a line of text by the key that was written last. Once the lines drawn last take DRAW_KEPT_BYTES, those before them are forgotten, so a panel's words are drawn
-/// once, and a counter that changes in each frame does not fill the memory.
-/// @param target What the line is drawn into: a large one, as on a screen of 4K, keeps all the lines that fill it.
-/// @return The line, which the kept ones own, until the next one is kept.
+/// @brief Keeps a text by the key that was written last. Once the texts drawn last take DRAW_KEPT_BYTES, those before them are forgotten, so a panel's words are drawn once, and a
+/// counter that changes in each frame does not fill the memory.
+/// @param target What a line is drawn into, or nullptr: a large one, as on a screen of 4K, keeps all the lines that fill it.
+/// @return The text, which the kept ones own, until the next one is kept.
 static const DrawKeptText *DrawKeepText(const SDL_Surface *target, DrawKeptText text)
 {
-    usz bytes = arrlenu(DRAW.textKey) + (text.picture == nullptr ? 0 : (usz)text.picture->pitch * (usz)text.picture->h);
+    usz bytes = arrlenu(DRAW.textKey) + arrlenu(text.places) * sizeof(DrawPlace) + (text.picture == nullptr ? 0 : (usz)text.picture->pitch * (usz)text.picture->h);
+    usz room = target == nullptr ? 0 : (usz)target->pitch * (usz)target->h;
 
-    if (DRAW.textBytes + bytes > SDL_max(DRAW_KEPT_BYTES, (usz)target->pitch * (usz)target->h))
+    if (DRAW.textBytes + bytes > SDL_max(DRAW_KEPT_BYTES, room))
     {
         DrawFreeTexts(&DRAW.before);
         DRAW.before = DRAW.texts;
@@ -1234,8 +1244,8 @@ static const DrawKeptText *DrawKeepText(const SDL_Surface *target, DrawKeptText 
     return &DRAW.texts[shgeti(DRAW.texts, DRAW.textKey)];
 }
 
-/// @brief Finds a kept line of text by the key that was written last. One of those drawn before is one of the last then.
-/// @return The line, as DrawKeepText gives it, or nullptr if it is not kept.
+/// @brief Finds a kept text by the key that was written last. One of those drawn before is one of the last then.
+/// @return The text, as DrawKeepText gives it, or nullptr if it is not kept.
 static const DrawKeptText *DrawFindKeptText(const SDL_Surface *target)
 {
     i64 found = DRAW.texts == nullptr ? -1 : shgeti(DRAW.texts, DRAW.textKey);
@@ -1254,6 +1264,7 @@ static const DrawKeptText *DrawFindKeptText(const SDL_Surface *target)
 
     DrawKeptText text = DRAW.before[found];
     DRAW.before[found].picture = nullptr;
+    DRAW.before[found].places = nullptr;
     return DrawKeepText(target, text);
 }
 
@@ -1320,7 +1331,8 @@ static f32 DrawText(ECSSurface *surface, void *font, const char *text, f32 x, f3
     }
 
     f32 pixels = size * surface->scale;
-    TTF_Font *opened = DrawFindOrOpenSize(font, pixels);
+    const DrawFontSize *found = DrawFindOrOpenSize(font, pixels);
+    TTF_Font *opened = found == nullptr ? nullptr : found->font;
     SDL_Surface *target = opened == nullptr ? nullptr : DrawWrapSurface(surface);
 
     if (target == nullptr)
@@ -1336,7 +1348,7 @@ static f32 DrawText(ECSSurface *surface, void *font, const char *text, f32 x, f3
     {
         usz length = 0;
         const char *line = DrawTakeLine(&rest, &length);
-        DrawWriteTextKey(opened, color, line, length);
+        DrawWriteTextKey('p', opened, color, line, length);
         f32 width = DrawTextLine(target, font, opened, pixels, color, place);
         widest = SDL_max(widest, width);
         place.y += TTF_GetFontLineSkip(opened);
@@ -1344,6 +1356,214 @@ static f32 DrawText(ECSSurface *surface, void *font, const char *text, f32 x, f3
 
     SDL_DestroySurface(target);
     return widest / surface->scale;
+}
+
+/// @brief The function of SDL_ttf's text engine that takes a text that was laid out. draw reads what is laid out from the text itself, so there is nothing to do.
+static bool SDLCALL DrawTakeText(void *data, TTF_Text *text)
+{
+    text->internal->engine_text = data;
+    return true;
+}
+
+/// @brief The function of SDL_ttf's text engine that lets go of a text.
+static void SDLCALL DrawDropText(void *data, TTF_Text *text)
+{
+    (void)data;
+    (void)text;
+}
+
+/// @brief Finds the middle of a picture's ink, each pixel counted by its alpha.
+/// @return false for a picture without ink.
+static bool DrawFindInk(const SDL_Surface *picture, f32 *retX, f32 *retY)
+{
+    f64 total = 0.0;
+    f64 sumX = 0.0;
+    f64 sumY = 0.0;
+
+    for (i32 y = 0; y < picture->h; y++)
+    {
+        const u32 *row = (const u32 *)((const u8 *)picture->pixels + (usz)y * (usz)picture->pitch);
+
+        for (i32 x = 0; x < picture->w; x++)
+        {
+            f64 alpha = (f64)(row[x] >> 24U);
+            total += alpha;
+            sumX += alpha * ((f64)x + 0.5);
+            sumY += alpha * ((f64)y + 0.5);
+        }
+    }
+
+    *retX = total > 0.0 ? (f32)(sumX / total) : 0.0f;
+    *retY = total > 0.0 ? (f32)(sumY / total) : 0.0f;
+    return total > 0.0;
+}
+
+/// @brief Finds how far right of its place an italic glyph's picture goes. SDL_ttf places it where the upright glyph starts, but slanted, the ink of a letter starts farther right, and
+/// that below the line farther left. The slant moves the middle of the upright glyph's ink right by its height above the line, so where that comes to in the slanted picture tells.
+/// @param pixels The font's size in pixels.
+/// @param top How far the picture's top is above the line, in pixels.
+static i32 DrawFindSlantShift(const DrawFont *font, f32 pixels, u32 index, const SDL_Surface *slanted, i32 top)
+{
+    DrawFont *upright = DrawFindOrAddStyledFont(font->name, font->style & ~(TTF_FontStyleFlags)TTF_STYLE_ITALIC);
+    const DrawFontSize *opened = upright == nullptr ? nullptr : DrawFindOrOpenSize(upright, pixels);
+    SDL_Surface *picture = opened == nullptr ? nullptr : TTF_GetGlyphImageForIndex(opened->font, index, nullptr);
+    f32 uprightX = 0.0f;
+    f32 uprightY = 0.0f;
+    f32 slantedX = 0.0f;
+    f32 slantedY = 0.0f;
+    bool found = picture != nullptr && DrawFindInk(picture, &uprightX, &uprightY) && DrawFindInk(slanted, &slantedX, &slantedY);
+    SDL_DestroySurface(picture);
+    return found ? (i32)SDL_roundf(uprightX + DRAW_SLANT * ((f32)top - uprightY) - slantedX) : 0;
+}
+
+/// @brief Finds the number of a glyph of a font at a size, and gives it one the first time.
+/// @param top How far the glyph's picture is above the line, in pixels.
+/// @return The number, or 0 if the glyph has no picture.
+static i32 DrawFindOrAddGlyph(const DrawFont *font, DrawFontSize *size, u32 index, i32 top)
+{
+    i64 found = size->numbers == nullptr ? -1 : hmgeti(size->numbers, index);
+
+    if (found >= 0)
+    {
+        return size->numbers[found].value;
+    }
+
+    TTF_ImageType type = TTF_IMAGE_INVALID;
+    SDL_Surface *picture = TTF_GetGlyphImageForIndex(size->font, index, &type);
+
+    if (picture == nullptr)
+    {
+        return 0;
+    }
+
+    DrawGlyph glyph = {.font = size->font, .index = index, .width = picture->w, .height = picture->h, .colored = type == TTF_IMAGE_COLOR};
+    glyph.shift = (font->style & TTF_STYLE_ITALIC) != 0 ? DrawFindSlantShift(font, (f32)size->pixels, index, picture, top) : 0;
+    SDL_DestroySurface(picture);
+    arrput(DRAW.glyphs, glyph);
+    hmput(size->numbers, index, (i32)arrlen(DRAW.glyphs));
+    return (i32)arrlen(DRAW.glyphs);
+}
+
+/// @brief Adds where the glyphs of a line of text go to a text's places.
+/// @param y The line's top, in pixels from the text's.
+static void DrawPlaceLine(DrawPlace **places, const DrawFont *font, DrawFontSize *size, const char *line, usz length, i32 y)
+{
+    // SDL_ttf lays out no line without a width, such as one of a glyph that the font does not have at this size
+    int width = 0;
+
+    if (!TTF_GetStringSize(size->font, line, length, &width, nullptr) || width == 0)
+    {
+        return;
+    }
+
+    TTF_TextEngine engine = {.userdata = &DRAW, .CreateText = DrawTakeText, .DestroyText = DrawDropText};
+    SDL_INIT_INTERFACE(&engine);
+    TTF_Text *text = TTF_CreateText(&engine, size->font, line, length);
+
+    if (text == nullptr || !TTF_UpdateText(text))
+    {
+        ECS_LogError(DRAW.plugin, "Cannot lay out a text: %s", SDL_GetError());
+        TTF_DestroyText(text);
+        return;
+    }
+
+    // SDL_ttf lowers a line whose ink reaches above it, which its height then holds
+    const TTF_TextData *laid = text->internal;
+    i32 baseline = SDL_max(0, laid->h - TTF_GetFontHeight(size->font)) + TTF_GetFontAscent(size->font);
+
+    for (i32 i = 0; i < laid->num_ops; i++)
+    {
+        const TTF_DrawOperation *operation = &laid->ops[i];
+
+        if (operation->cmd == TTF_DRAW_COMMAND_FILL)
+        {
+            const SDL_Rect rect = operation->fill.rect;
+            arrput(*places, ((DrawPlace){.x = rect.x, .y = y + rect.y, .width = rect.w, .height = rect.h}));
+        }
+        else if (operation->cmd == TTF_DRAW_COMMAND_COPY)
+        {
+            // SDL_ttf cuts a glyph at the text's edges, and its whole picture goes to where that would be
+            i32 left = operation->copy.dst.x - operation->copy.src.x;
+            i32 top = operation->copy.dst.y - operation->copy.src.y;
+            i32 number = DrawFindOrAddGlyph(font, size, operation->copy.glyph_index, baseline - top);
+
+            if (number > 0)
+            {
+                const DrawGlyph *glyph = &DRAW.glyphs[number - 1];
+                arrput(*places, ((DrawPlace){.glyph = number, .x = left + glyph->shift, .y = y + top, .width = glyph->width, .height = glyph->height, .colored = glyph->colored}));
+            }
+        }
+    }
+
+    TTF_DestroyText(text);
+}
+
+static SHUSlice DrawGlyphs(void *font, const char *text, f32 pixels, f32 *retWidth, f32 *retHeight)
+{
+    *retWidth = 0.0f;
+    *retHeight = 0.0f;
+    DrawFontSize *opened = text[0] == '\0' ? nullptr : DrawFindOrOpenSize(font, pixels);
+
+    if (opened == nullptr)
+    {
+        return (SHUSlice){0};
+    }
+
+    DrawWriteTextKey('g', opened->font, 0, text, SDL_strlen(text));
+    const DrawKeptText *kept = DrawFindKeptText(nullptr);
+
+    if (kept == nullptr)
+    {
+        DrawKeptText made = {0};
+        i32 y = 0;
+        DrawMeasure(font, text, pixels, 1.0f, &made.width, &made.height);
+
+        for (const char *rest = DrawExpandTabs(text); rest != nullptr;)
+        {
+            usz length = 0;
+            const char *line = DrawTakeLine(&rest, &length);
+
+            // SDL_ttf takes a length of 0 as the whole text
+            if (length > 0)
+            {
+                DrawPlaceLine(&made.places, font, opened, line, length, y);
+            }
+
+            y += rest != nullptr ? TTF_GetFontLineSkip(opened->font) : 0;
+        }
+
+        made.height += (f32)y;
+        kept = DrawKeepText(nullptr, made);
+    }
+
+    *retWidth = kept->width;
+    *retHeight = kept->height;
+    return cs(kept->places, arrlenu(kept->places) * sizeof(DrawPlace));
+}
+
+static SHUSlice DrawGlyphPicture(i32 number, i32 *retWidth, i32 *retHeight)
+{
+    *retWidth = 0;
+    *retHeight = 0;
+
+    if (!ECS_Check(DRAW.plugin, number > 0 && (usz)number <= arrlenu(DRAW.glyphs), "No glyph has the number %d; draw.glyphs gives the numbers.", number))
+    {
+        return (SHUSlice){0};
+    }
+
+    const DrawGlyph *glyph = &DRAW.glyphs[number - 1];
+    SDL_DestroySurface(DRAW.glyphPicture);
+    DRAW.glyphPicture = glyph->font == nullptr ? nullptr : TTF_GetGlyphImageForIndex(glyph->font, glyph->index, nullptr);
+
+    if (DRAW.glyphPicture == nullptr)
+    {
+        return (SHUSlice){0};
+    }
+
+    // its rows are one after another, 4 bytes for each pixel, as SDL aligns rows to that
+    *retWidth = glyph->width;
+    *retHeight = glyph->height;
+    return cs(DRAW.glyphPicture->pixels, (usz)glyph->width * (usz)glyph->height * 4);
 }
 
 #pragma endregion Text
@@ -1434,6 +1654,8 @@ static void DrawFree(void *data)
     arrfree(DRAW.clips);
     arrfree(DRAW.textKey);
     arrfree(DRAW.expanded);
+    arrfree(DRAW.glyphs);
+    SDL_DestroySurface(DRAW.glyphPicture);
     SDL_free(DRAW.fontProblem);
     SDL_Quit();
     SDL_zero(DRAW);
@@ -1614,18 +1836,6 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param style Words separated by spaces: bold, italic, underline and strike, such as \"bold italic\"; empty for the font itself\n"
          "@param error Why there is no font, such as a file that is gone or holds none; nothing if there is one\n"
          "@return The font, the same handle for the same name and style, or nothing if the file cannot be opened"},
-        {"fontStyle", (ECSFunction)DrawFontStyle, "string(handle<draw.font> font)",
-         "Give the style of a font, as styledFont takes it, for plugins that draw text in other ways, such as gpu\n"
-         "@param font The font\n"
-         "@return Words separated by spaces, of bold, italic, underline and strike in that order; empty for the font itself"},
-        {"fontFile", (ECSFunction)DrawFontFile, "string(handle<draw.font> font)",
-         "Give the file a font is read from; a setting that names another file changes it\n"
-         "@param font The font\n"
-         "@return The file's path; it stays the font's, so C reads it only until a font setting changes"},
-        {"expandTabs", (ECSFunction)DrawExpandTabs, "string(string text)",
-         "Give a text as it is drawn, with two spaces for each tab, for plugins that draw text in other ways, such as gpu\n"
-         "@param text The text, in UTF-8\n"
-         "@return The text without tabs; C reads it only until the next call"},
         {"text", (ECSFunction)DrawText, "float(handle<ecs.surface> surface, handle<draw.font> font, string text, float x, float y, float size, color color)",
          "Draw text with its first line's top left at a position, and give its width; a new line in it starts a line below\n"
          "@param surface The panel's surface, as its Draw gives it; draw draws only into pixels surfaces\n"
@@ -1644,6 +1854,20 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "@param scale The scale of the surface the text is drawn into, as the text is measured at the size it is drawn at; 1 without a surface\n"
          "@param width Gets the text's width, in layout units, which is its widest line's; 0 if the font cannot be opened\n"
          "@param lineHeight Gets the font's line height, in layout units, or 0 if the font cannot be opened"},
+        {"glyphs", (ECSFunction)DrawGlyphs, "buffer(handle<draw.font> font, string text, float pixels, out float width, out float height)",
+         "Give where the glyphs of a text go, for a plugin that draws text itself, such as gpu: six 32-bit integers for each, which are its number, its left and its top in pixels from the text's top left, its width and its height, and 1 if it has colours of its own, as an emoji does, else 0\n"
+         "@param font The font\n"
+         "@param text The text, in UTF-8; a new line in it starts a line below\n"
+         "@param pixels The font size in pixels, rounded to a whole one\n"
+         "@param width Gets the text's width in pixels, as measure gives it\n"
+         "@param height Gets the height of its lines in pixels\n"
+         "@return The glyphs, in the order they are drawn in; a number of 0 is a filled rectangle, such as an underline. C reads them only until the next call"},
+        {"glyph", (ECSFunction)DrawGlyphPicture, "buffer(int number, out int width, out int height)",
+         "Give the picture of a glyph that glyphs gave, right after it: once the font's file or size is gone, there is none. No other glyph ever has its number, so a plugin asks for each glyph once and keeps the picture\n"
+         "@param number The glyph's number\n"
+         "@param width Gets the picture's width in pixels, or 0 if there is none\n"
+         "@param height Gets the picture's height in pixels, or 0 if there is none\n"
+         "@return The pixels, row after row, ARGB in native byte order, 4 bytes each, not premultiplied: white, with how much of each pixel the glyph covers as its alpha, or a glyph's own colours. C reads them only until the next call"},
         {"clip", (ECSFunction)DrawClipTo, "void(handle<ecs.surface> surface, float x, float y, float width, float height, fn<void()> body)",
          "Draw only inside a rectangle while a function runs\n"
          "@param surface The panel's surface, as its Draw gives it\n"
