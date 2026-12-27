@@ -21,6 +21,8 @@ local panels = {} ---@type table<ecs.Panel, table>
 -- what the tool does with the files, each a function or nil (setHandlers), and what takes each other type of dropped data (acceptDrops)
 local handlers = {} ---@type { choose?: fun(path: string, paths: string[]), open?: fun(path: string), rename?: (fun(from: string, to: string): boolean?, string?), deleteNote?: fun(path: string): string? }
 local drops = {} ---@type table<string, fun(data: any, folder: string): boolean?, string?>
+-- the entries that tools add to the menu of a file or a folder, in the order that they came (setMenuEntry)
+local added = {} ---@type { label: string, tooltip: string, run: fun(path: string, panel: ecs.Panel) }[]
 local menu
 local given = nil -- the history that the tool gives (setHistory), or nil for the tool's default one
 
@@ -807,7 +809,8 @@ function Files:nameField(asking)
 end
 
 -- the menu of a right click: about the file or folder under it, id, or beside the files about the folder; New's submenu makes a folder, a
--- file of each kind of fs's that a plugin makes, or a file, in the folder into, which ends with a slash or is empty for the top
+-- file of each kind of fs's that a plugin makes, or a file, in the folder into, which ends with a slash or is empty for the top; the tools'
+-- entries (setMenuEntry) stand between those that show a file and those that change it
 menu = function(state, id, into)
   local made = {
     { label = "Folder", onClick = function() state:ask({ kind = "folder", folder = into, label = "New folder" }) end },
@@ -826,6 +829,11 @@ menu = function(state, id, into)
     entries[#entries + 1] = { line = true }
     entries[#entries + 1] = { label = "Open", enabled = count == 1, onClick = function() state:openEntry(id) end }
     entries[#entries + 1] = { label = "Show in file manager", enabled = count == 1, onClick = function() state:reveal(id) end }
+    for _, entry in ipairs(added) do
+      entries[#entries + 1] = { label = entry.label, tooltip = entry.tooltip ~= "" and entry.tooltip or nil, enabled = count == 1, onClick = function()
+        entry.run(id, state.panel)
+      end }
+    end
     -- Rename and Delete run the functions that their keys run, on what the right click chose, so the menu shows the keys (keys below)
     entries[#entries + 1] = { label = "Rename", enabled = count == 1, run = "files.rename" }
     entries[#entries + 1] = { label = count > 1 and ("Delete (%d)"):format(count) or "Delete", run = "files.delete" }
@@ -1582,6 +1590,23 @@ local function withPanel(fn)
   end
 end
 
+-- adds a tool's entry to the menu of a file or a folder, or puts it in the place of the one that its label had, or takes that one out
+local function setMenuEntry(label, tooltip, run)
+  ecs.check(type(label) == "string" and label ~= "", "files.setMenuEntry takes the entry's label.")
+  ecs.check(run == nil or type(run) == "function", "files.setMenuEntry takes the function that the entry runs.")
+  local at = #added + 1
+  for i, entry in ipairs(added) do
+    if entry.label == label then
+      at = i
+    end
+  end
+  if run then
+    added[at] = { label = label, tooltip = tooltip or "", run = run }
+  elseif added[at] then
+    table.remove(added, at)
+  end
+end
+
 ecs.service.register({
   reveal = { sig = "void(string path)", doc = "Show a file in each files panel that is shown and not locked: choose it in the grid, show its folder there and in the tree, and scroll to it\n@param path The file's path in the folder", fn = show },
   lock = { sig = "void(handle<ecs.panel> panel)", doc = "Lock a files panel, so it stays where it is when the tool shows another file, or unlock it\n@param panel The files panel", fn = withPanel(function(state)
@@ -1623,6 +1648,14 @@ ecs.service.register({
         panel:acceptDrops(dropTypes())
       end
     end,
+  },
+  setMenuEntry = {
+    sig = "void(string label, string tooltip, keep fn<void(string path, handle<ecs.panel> panel)> run)",
+    doc = "Add an entry of the tool's to the menu of a right click on a file or a folder, in place of the one that its label had\n"
+      .. "@param label What the entry says, such as Show uses\n"
+      .. "@param tooltip What it does, which shows when the pointer rests on it; an empty text shows none\n"
+      .. "@param run Gets the path of the file or folder, in the shown folder, and the files panel, on which it may open a menu; nil takes the entry out",
+    fn = setMenuEntry,
   },
   setMarks = {
     sig = "void(string source, value<files.Marks> marks)",
