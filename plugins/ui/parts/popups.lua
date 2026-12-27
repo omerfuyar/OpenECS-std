@@ -14,14 +14,23 @@ local function call(callback, ...)
   end
 end
 
+-- asks the core for the next key press, for a key element that waits for one, before the prefix and the bindings (OpenECS DESIGN 7.4), or says that
+-- the panel waits no more. A popup has the keys as it is
+function inside.waitForKey(panel, state, waits)
+  if not state.popup then
+    panel:takeNextKey(waits)
+  end
+end
+
 -- ends the editing of a field or key element
 local function stopEditing(panel, state)
   if state.editing then
     -- a field with more lines than it shows starts at its first one again
     state.scroll[state.editing] = nil
     state.editing, state.typed, state.cursorPosition, state.anchor, state.selecting = nil, nil, nil, nil, nil
-    state.typedAcross, state.cursorMoved, state.textBefore = nil, nil, nil
+    state.typedAcross, state.cursorMoved, state.textBefore, state.asked = nil, nil, nil, nil
     panel:setTextInput(false)
+    inside.waitForKey(panel, state, false)
     panel:redraw()
   end
 end
@@ -63,7 +72,8 @@ local function combination(event)
   return table.concat(parts, "+")
 end
 
-local MODIFIER_KEYS = { ["Left Ctrl"] = true, ["Right Ctrl"] = true, ["Left Shift"] = true, ["Right Shift"] = true, ["Left Alt"] = true, ["Right Alt"] = true, ["Left GUI"] = true, ["Right GUI"] = true }
+-- the keys that are only modifiers, by SDL's names; ModeSwitch is AltGr
+local MODIFIER_KEYS = { ["Left Ctrl"] = true, ["Right Ctrl"] = true, ["Left Shift"] = true, ["Right Shift"] = true, ["Left Alt"] = true, ["Right Alt"] = true, ["Left GUI"] = true, ["Right GUI"] = true, ModeSwitch = true }
 
 -- the text that a key adds to a dropdown's search: a key of one character, or Space; Shift gives - as _
 local function searchCharacter(event)

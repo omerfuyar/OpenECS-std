@@ -616,7 +616,7 @@ local function handlePointerDown(panel, state, event, x, y)
     state.itemDrag = { element = source.id, x = x, y = y }
   end
 
-  if not node or not TAKES_TYPING[node.type] then
+  if not node or not (TAKES_TYPING[node.type] or node.answers) then
     leaveField(panel, state)
   end
 

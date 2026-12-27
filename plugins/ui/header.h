@@ -172,6 +172,8 @@ struct UiProps
     f64 digits;                    // the most digits after the point that a number shows while it is not typed in, without zeros at the end; UI_ZERO for whole numbers
     UiFlag valid;                  // UI_FALSE marks a field's text as wrong, and keeps Return from giving it
     UiFlag alpha;                  // a colour element whose picker has an alpha bar, and gives "#RRGGBBAA"
+    UiFlag asks;                   // a key element that binds the key: one that runs something already is asked about first, in a line under the element's row
+    const char *scope;             // where a key element's key works, for asks, as ECSKey_Set takes it: "prefix", a plugin or a panel type; the whole tool if nullptr
     UiFlag smooth;                 // the way between a curve's points that have no blend: smooth with UI_TRUE, else straight
     i32 columns;                   // how many items a list shows beside each other, which share its width; or how many equal parts a curve's lines divide
                                    // its field into across, 4 if 0
@@ -515,6 +517,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetString(table, "location", props->location);
     Ui_SetString(table, "results", props->results);
     Ui_SetString(table, "folders", props->folders);
+    Ui_SetString(table, "scope", props->scope);
     Ui_SetString(table, "side", props->side);
     Ui_SetString(table, "shape", props->shape);
     Ui_SetString(table, "wrapMark", props->wrapMark);
@@ -562,7 +565,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"dropBeside", props->dropBeside}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"asks", props->asks}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"dropBeside", props->dropBeside}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
@@ -1477,7 +1480,7 @@ static inline bool Ui_Matches(const char *query, const char *text)
     return true;
 }
 
-/// @brief A key combination, in a buffer of a capacity, which a click and a key press change.
+/// @brief A key combination, in a buffer of a capacity, which a click and a key press change, whatever the key runs; .asks asks first about one that runs something.
 /// @return Whether it changed.
 static inline bool Ui_Key(char *buffer, usz capacity, const UiProps *props)
 {
