@@ -45,7 +45,7 @@
 ---@field height number Its height in pixels, a line's for each line.
 ---@field parts gpu.GlyphPart[] One for each texture that holds some of its glyphs.
 
----The glyphs of a text that are in one texture of glyphs. The texture is white, with each glyph's coverage as its alpha, not premultiplied.
+---The glyphs of a text that are in one texture of glyphs. The texture is white, with each glyph's coverage as its alpha, or has a glyph's own colours, as an emoji's, not premultiplied.
 ---@class gpu.GlyphPart
 ---@field atlas integer The texture's number, which a draw's atlas takes.
 ---@field vertices string Four floats for each vertex: x and y in pixels from the text's top left, y going down, then u and v in the texture.

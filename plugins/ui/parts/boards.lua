@@ -413,6 +413,12 @@ function board.paintPin(node, surface, state, hover)
   end
 end
 
+-- whether a press, with nothing held, is on one of several chosen blocks and frames: it keeps them chosen, so a drag moves them all, and its release
+-- without a move chooses the one alone, as in a list
+local function amongChosen(chosen, id, how)
+  return not how and chosen[id] ~= nil and next(chosen, (next(chosen))) ~= nil
+end
+
 -- a press of the first button on a board, but on an element in a block, which takes it as it would elsewhere: with Alt it moves the view, on
 -- a block it chooses it and starts to move the chosen blocks, and beside the blocks it starts a rectangle that chooses. A press on an element in
 -- a block chooses the block too. Whether the board took the press
@@ -451,7 +457,11 @@ function board.press(panel, state, event, node, x, y)
     state.boardDrag = { board = node.id, resize = frame.id, x = bx, y = by, fromX = frame.x + frame.width, fromY = frame.y + frame.height,
       dx = 0, dy = 0, moved = false }
   elseif frame then
-    call(node.onSelect, frame.id, how, nil)
+    local among = amongChosen(chosen, frame.id, how)
+
+    if not among then
+      call(node.onSelect, frame.id, how, nil)
+    end
 
     -- a frame moves with the blocks and the frames wholly inside it, and with the chosen ones when it is one of them
     if not (how and chosen[frame.id]) then
@@ -468,10 +478,14 @@ function board.press(panel, state, event, node, x, y)
       end
 
       state.boardDrag = { board = node.id, block = frame.id, ids = ids, x = bx, y = by, fromX = frame.x, fromY = frame.y, dx = 0, dy = 0,
-        moved = false, alone = how == nil and chosen[frame.id] == true, clicks = event.clicks or 1, modified = event.ctrl or event.shift }
+        moved = false, alone = among, clicks = event.clicks or 1, modified = event.ctrl or event.shift }
     end
   elseif block then
-    call(node.onSelect, block.id, how, nil)
+    local among = amongChosen(chosen, block.id, how)
+
+    if not among then
+      call(node.onSelect, block.id, how, nil)
+    end
 
     if how or not chosen[block.id] then
       chosen = {}
@@ -486,7 +500,7 @@ function board.press(panel, state, event, node, x, y)
       end
 
       state.boardDrag = { board = node.id, block = block.id, ids = ids, x = bx, y = by, fromX = block.x, fromY = block.y, dx = 0, dy = 0,
-        moved = false, alone = how == nil and chosen[block.id] == true, clicks = event.clicks or 1, modified = event.ctrl or event.shift }
+        moved = false, alone = among, clicks = event.clicks or 1, modified = event.ctrl or event.shift }
     end
   else
     state.boardDrag = { board = node.id, rect = true, x = bx, y = by, toX = bx, toY = by, add = event.shift or event.ctrl }
@@ -551,8 +565,8 @@ function board.drag(panel, state, x, y)
   return true
 end
 
--- the release that ends a drag on a board: the moved blocks' places go to onMove, the rectangle's blocks to onSelect, and a click on a
--- chosen block chooses it alone, as a second click opens it
+-- the release that ends a drag on a board: the moved blocks' places go to onMove, the rectangle's blocks to onSelect, and a click on one of
+-- several chosen blocks chooses it alone, as a second click opens it
 function board.release(state, drag)
   local node = findById(state.root, drag.board)
 

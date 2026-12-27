@@ -282,6 +282,7 @@ typedef struct Ui
     ECSPopup popup;               // the popup that Ui_OpenPopup's View describes now, in place of the panel, or nullptr
     ECSValue *root;               // a list that holds the element that UI_SHOW shows
     ECSValue *changed;            // the ids of the elements whose value a macro changed in this UI_SHOW, which UI_CHANGED reads
+    ECSValue *selected;           // the ids of the elements in which something was chosen since the last draw, which a macro took in this UI_SHOW, for UI_SELECTED
     ECSValue *submitted;          // the ids of the elements submitted since the last draw, which a macro took in this UI_SHOW, for UI_SUBMITTED
     ECSValue *cancelled;          // the ids of the fields left without a text since the last draw, which a macro took in this UI_SHOW, for UI_CANCELLED
     ECSValue *kept;               // copies of what boards took in this UI_SHOW, which their blocks read after other takes
@@ -789,7 +790,7 @@ static inline void Ui_Begin(Ui *ui, ECSPanel panel)
     ui->depth = 1;
     ui->scopeLength = 0;
     ui->scope[0] = '\0';
-    ui->failed = !Ui__NewTable(&ui->root) || !Ui__NewTable(&ui->changed) || !Ui__NewTable(&ui->submitted) || !Ui__NewTable(&ui->cancelled) || !Ui__NewTable(&ui->kept);
+    ui->failed = !Ui__NewTable(&ui->root) || !Ui__NewTable(&ui->changed) || !Ui__NewTable(&ui->selected) || !Ui__NewTable(&ui->submitted) || !Ui__NewTable(&ui->cancelled) || !Ui__NewTable(&ui->kept);
     ui->children[0] = ui->root;
 }
 
@@ -803,6 +804,7 @@ static inline void Ui__Finish(Ui *ui)
 
     ECSValue_Destroy(&ui->root);
     ECSValue_Destroy(&ui->changed);
+    ECSValue_Destroy(&ui->selected);
     ECSValue_Destroy(&ui->submitted);
     ECSValue_Destroy(&ui->cancelled);
     ECSValue_Destroy(&ui->kept);
@@ -875,7 +877,7 @@ static inline const ECSValue *Ui_Take(const char *id, const char *callback)
     return ECSValue_GetType(taken) == ECSValueType_Table ? taken : nullptr;
 }
 
-/// @brief Notes an element's id in one of the Ui's tables, changed or submitted, when it is true; gives it.
+/// @brief Notes an element's id in one of the Ui's tables, such as changed, when it is true; gives it.
 static inline bool Ui__Note(ECSValue *table, const char *id, bool noted)
 {
     if (noted && id != nullptr && table != nullptr && !Ui_current->failed)
@@ -898,6 +900,14 @@ static inline const ECSValue *Ui__TakeSubmit(const char *id)
     const ECSValue *submitted = Ui_Take(id, "onSubmit");
     Ui__Note(Ui_current->submitted, id, submitted != nullptr);
     return submitted;
+}
+
+/// @brief Takes the onSelect of the element with an id, notes it for UI_SELECTED, and gives what it got, or nullptr.
+static inline const ECSValue *Ui__TakeSelect(const char *id)
+{
+    const ECSValue *selected = Ui_Take(id, "onSelect");
+    Ui__Note(Ui_current->selected, id, selected != nullptr);
+    return selected;
 }
 
 /// @brief Copies a text into a buffer of a capacity, cut to fit, as Ui_CopyText does, and gives whether the buffer changed; nullptr changes nothing.
@@ -1265,7 +1275,7 @@ static inline bool Ui__ReadStops(const ECSValue *list, UiStop *stops, i32 *count
 static inline bool Ui_Gradient(UiStop *stops, i32 *count, i32 capacity, i32 *selected, bool *dragging, const UiProps *props)
 {
     bool changed = false;
-    const ECSValue *chose = Ui_Take(props->id, "onSelect");
+    const ECSValue *chose = Ui__TakeSelect(props->id);
 
     if (chose != nullptr)
     {
@@ -1314,6 +1324,12 @@ static inline bool Ui_Submitted(const char *id)
 static inline bool Ui_Cancelled(const char *id)
 {
     return Ui__Noted(Ui_current->cancelled, id);
+}
+
+/// @brief Whether something was chosen in the list, table, tree, board or gradient with an id since the last draw, also what was chosen already, which its macro took before in this UI_SHOW.
+static inline bool Ui_Selected(const char *id)
+{
+    return Ui__Noted(Ui_current->selected, id);
 }
 
 /// @brief Whether the macro of the element with an id changed its value before in this UI_SHOW: what it writes, such as a list's chosen item.
@@ -1470,7 +1486,7 @@ static inline bool Ui_Key(char *buffer, usz capacity, const UiProps *props)
     return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
-/// @brief Opens a list, whose chosen item, from 1, is in selected; 0 for none. UI_CHANGED says whether a press chose another. A list whose
+/// @brief Opens a list, whose chosen item, from 1, is in selected; 0 for none. UI_CHANGED says whether a press chose another, and UI_SELECTED whether one chose any. A list whose
 /// selected is nullptr chooses nothing: Tab goes through its items that a click acts on and what is in them, and the arrows scroll it.
 static inline void Ui_OpenList(i32 *selected, const UiProps *props)
 {
@@ -1481,19 +1497,32 @@ static inline void Ui_OpenList(i32 *selected, const UiProps *props)
     }
 
     i32 was = *selected;
-    *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(props->id, "onSelect"), "value"), *selected);
+    *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui__TakeSelect(props->id), "value"), *selected);
     Ui__Note(Ui_current->changed, props->id, *selected != was);
     UiProps chosen = *props;
     chosen.selected = *selected;
     Ui_Open("list", &chosen);
 }
 
+/// @brief How many of count items are chosen.
+static inline usz Ui__CountChosen(const bool *chosen, usz count)
+{
+    usz found = 0;
+
+    for (usz i = 0; i < count; i++)
+    {
+        found += chosen[i] ? 1 : 0;
+    }
+
+    return found;
+}
+
 /// @brief Takes what a press chose in a list of which several items may be chosen: the item alone, with Ctrl it is added or taken out, and with Shift
 /// every item from the one chosen first to it.
-/// @return Whether a press chose since the last draw.
+/// @return Whether it changed the choice, which a press on the only chosen item does not.
 static inline bool Ui__TakeChosen(i32 *selected, bool *chosen, usz count, const char *id)
 {
-    const ECSValue *chose = Ui_Take(id, "onSelect");
+    const ECSValue *chose = Ui__TakeSelect(id);
     i64 item = ECSValue_GetInteger(ECSValue_GetTableField(chose, "value"), 0);
     const char *how = ECSValue_GetString(ECSValue_GetTableField(chose, "how"), "");
 
@@ -1516,16 +1545,21 @@ static inline bool Ui__TakeChosen(i32 *selected, bool *chosen, usz count, const 
         return true;
     }
 
-    memset(chosen, 0, count * sizeof(*chosen));
-    chosen[item - 1] = true;
+    // the choice is the item, and with Shift those between; it stays when each of these was chosen, and as many were
+    const ECSValue *between = strcmp(how, "range") == 0 ? ECSValue_GetTableField(chose, "between") : nullptr;
+    const usz wasCount = Ui__CountChosen(chosen, count);
+    const i32 was = *selected;
+    bool stays = chosen[item - 1];
 
-    if (strcmp(how, "range") != 0)
+    for (usz i = 0; i < ECSValue_GetListCount(between); i++)
     {
-        *selected = (i32)item;
-        return true;
+        i64 other = ECSValue_GetInteger(ECSValue_GetListItem(between, i), 0);
+        stays = stays && (other < 1 || (usz)other > count || chosen[other - 1]);
     }
 
-    const ECSValue *between = ECSValue_GetTableField(chose, "between");
+    memset(chosen, 0, count * sizeof(*chosen));
+    chosen[item - 1] = true;
+    *selected = between == nullptr ? (i32)item : *selected;
 
     for (usz i = 0; i < ECSValue_GetListCount(between); i++)
     {
@@ -1538,7 +1572,7 @@ static inline bool Ui__TakeChosen(i32 *selected, bool *chosen, usz count, const 
         }
     }
 
-    return true;
+    return !stays || *selected != was || Ui__CountChosen(chosen, count) != wasCount;
 }
 
 /// @brief Opens a list of which several items may be chosen, as Lua's whose selected is a list. chosen says of each of the list's count items whether it
@@ -1649,7 +1683,7 @@ static inline bool Ui_OpenedDropdown(const char *id, f32 *retX, f32 *retY)
 static inline bool Ui_Table(i32 *selected, const UiColumn *columns, const char *const *cells, usz rowCount, const UiProps *props)
 {
     i32 was = *selected;
-    *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(props->id, "onSelect"), "value"), *selected);
+    *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui__TakeSelect(props->id), "value"), *selected);
     UiProps chosen = *props;
     chosen.selected = *selected;
     ECSValue *description = Ui_Add("table", &chosen);
@@ -1786,7 +1820,7 @@ static inline const UiTreeMark *Ui_FindTreeMark(const UiTreeNode *node, const ch
 /// @return Whether it wrote another value into any of them: another chosen node, a node opened or closed, or a mark turned, which UI_CHANGED says too.
 static inline bool Ui_Tree(const char **selected, const UiTreeNode *nodes, const UiProps *props)
 {
-    const UiTreeNode *chosen = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(Ui_Take(props->id, "onSelect"), "value"), nullptr));
+    const UiTreeNode *chosen = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(Ui__TakeSelect(props->id), "value"), nullptr));
     bool changed = chosen != nullptr && chosen->id != *selected;
     *selected = chosen != nullptr ? chosen->id : *selected;
     const ECSValue *toggled = Ui_Take(props->id, "onToggle");
@@ -1886,11 +1920,12 @@ static inline void Ui_OpenBoard(const UiWire *wires, const UiProps *props)
         Ui_SetString(wire, "color", wires[i].color);
     }
 
-    // each take is kept at once, as the next take ends it, under the depth of the board's blocks, which read them after the takes of their own elements
+    // each take is kept at once, as the next take ends it, under the depth of the board's blocks, which read them after the takes of their own elements; the
+    // board's id, as ui knows it, is kept so too, for the blocks to note it when they change
     char key[32];
-    bool chose = Ui__Keep(Ui_Take(props->id, "onSelect"), Ui__BoardKey(key, sizeof(key), "onSelect")) != nullptr;
+    bool chose = Ui__Keep(Ui__TakeSelect(props->id), Ui__BoardKey(key, sizeof(key), "onSelect")) != nullptr;
     bool moved = Ui__Keep(Ui_Take(props->id, "onMove"), Ui__BoardKey(key, sizeof(key), "onMove")) != nullptr;
-    Ui__Note(Ui_current->changed, props->id, chose || moved);
+    Ui_SetString(Ui_current->kept, Ui__BoardKey(key, sizeof(key), "id"), props->id != nullptr ? Ui__Scoped(props->id) : "");
 
     // a board before this one at the same depth kept its own, which this one's blocks must not read
     ECSValue *stale = chose ? nullptr : Ui_NewField(Ui_current->kept, Ui__BoardKey(key, sizeof(key), "onSelect"));
@@ -1910,8 +1945,11 @@ static inline void Ui_OpenBoard(const UiWire *wires, const UiProps *props)
 
 /// @brief What the board that is open got for one of its blocks or frames by its props' id: its new place in x and y, and for a frame its new size in
 /// width and height, from a move, and whether it is chosen in chosen, from a choice. width and height may be nullptr, for a block.
-static inline void Ui__BoardItem(f64 *x, f64 *y, f64 *width, f64 *height, bool *chosen, const UiProps *props)
+/// @return Whether any of them changed, which it notes for UI_CHANGED of the block or the frame, and of the board.
+static inline bool Ui__BoardItem(f64 *x, f64 *y, f64 *width, f64 *height, bool *chosen, const UiProps *props)
 {
+    f64 wasX = *x, wasY = *y, wasWidth = width != nullptr ? *width : 0.0, wasHeight = height != nullptr ? *height : 0.0;
+    bool was = *chosen;
     char key[32];
     const ECSValue *kept = Ui_current->kept;
     const ECSValue *place = ECSValue_GetTableField(ECSValue_GetTableField(ECSValue_GetTableField(kept, Ui__BoardKey(key, sizeof(key), "onMove")), "value"), props->id);
@@ -1952,6 +1990,17 @@ static inline void Ui__BoardItem(f64 *x, f64 *y, f64 *width, f64 *height, bool *
             *chosen = pressed;
         }
     }
+
+    bool resized = width != nullptr && height != nullptr && (*width != wasWidth || *height != wasHeight);
+    bool changed = *x != wasX || *y != wasY || resized || *chosen != was;
+    const char *board = ECSValue_GetString(ECSValue_GetTableField(kept, Ui__BoardKey(key, sizeof(key), "id")), "");
+
+    if (changed && board[0] != '\0')
+    {
+        Ui_SetBool(Ui_current->changed, board, true);
+    }
+
+    return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
 /// @brief Opens a block of the board that is open: a title bar of its props' title, in their colour, over the next descriptions, until Ui_Close, at x, y
@@ -1960,14 +2009,12 @@ static inline void Ui__BoardItem(f64 *x, f64 *y, f64 *width, f64 *height, bool *
 /// @return Whether its place or its choice changed, which UI_CHANGED says too; UI_CHANGED of the board says whether any did.
 static inline bool Ui_OpenBlock(f64 *x, f64 *y, bool *chosen, const UiProps *props)
 {
-    f64 wasX = *x, wasY = *y;
-    bool was = *chosen;
-    Ui__BoardItem(x, y, nullptr, nullptr, chosen, props);
+    bool changed = Ui__BoardItem(x, y, nullptr, nullptr, chosen, props);
     ECSValue *description = Ui_Open("block", props);
     Ui_SetNumber(description, "x", *x);
     Ui_SetNumber(description, "y", *y);
     Ui_SetBool(description, "chosen", *chosen);
-    return Ui__Note(Ui_current->changed, props->id, *x != wasX || *y != wasY || *chosen != was);
+    return changed;
 }
 
 /// @brief Describes a frame of the board that is open: a titled box behind the blocks, of its props' title and colour, at x, y of the board and of
@@ -1976,9 +2023,7 @@ static inline bool Ui_OpenBlock(f64 *x, f64 *y, bool *chosen, const UiProps *pro
 /// @return Whether its place, its size or its choice changed, which UI_CHANGED says too.
 static inline bool Ui_Frame(f64 *x, f64 *y, f64 *width, f64 *height, bool *chosen, const UiProps *props)
 {
-    f64 wasX = *x, wasY = *y, wasWidth = *width, wasHeight = *height;
-    bool was = *chosen;
-    Ui__BoardItem(x, y, width, height, chosen, props);
+    bool changed = Ui__BoardItem(x, y, width, height, chosen, props);
     UiProps sized = *props;
     sized.width = *width;
     sized.height = *height;
@@ -1986,7 +2031,7 @@ static inline bool Ui_Frame(f64 *x, f64 *y, f64 *width, f64 *height, bool *chose
     Ui_SetNumber(description, "x", *x);
     Ui_SetNumber(description, "y", *y);
     Ui_SetBool(description, "chosen", *chosen);
-    return Ui__Note(Ui_current->changed, props->id, *x != wasX || *y != wasY || *width != wasWidth || *height != wasHeight || *chosen != was);
+    return changed;
 }
 
 /// @brief A pin of a block, where the board's wires leave and arrive, anywhere in the block; its props' onDrag drags it, with its id as the item,
@@ -2119,8 +2164,12 @@ static inline const char *Ui_OpenedBlock(const char *id)
 #define UI_CANCELLED(id) Ui_Cancelled(id)
 
 /// @brief Whether the macro of the element with an id, before in this UI_SHOW, wrote another value: what every macro that writes a value
-/// returns, and the only way to read it for UI_LIST and UI_SECTION, which open a block.
+/// returns, and the only way to read it for UI_LIST and UI_SECTION, which open a block. A press on what is chosen already changes nothing.
 #define UI_CHANGED(id) Ui_Changed(id)
+
+/// @brief Whether a press or an arrow chose something in the list, table, tree, board or gradient with an id, which its macro described before in this UI_SHOW, since the last draw, also
+/// what was chosen already, as Lua's onSelect runs: UI_CHANGED says whether the choice is another.
+#define UI_SELECTED(id) Ui_Selected(id)
 
 /// @brief The id of the column whose title of the table with an id was clicked since the last draw, or nullptr.
 #define UI_SORTED(id) Ui_Sorted(id)

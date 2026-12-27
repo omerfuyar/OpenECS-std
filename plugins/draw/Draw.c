@@ -1268,6 +1268,47 @@ static const DrawKeptText *DrawFindKeptText(const SDL_Surface *target)
     return DrawKeepText(target, text);
 }
 
+/// @brief Gives the pixels of glyphs with colours of their own, as an emoji's, the alpha of the others, not premultiplied: FreeType makes them premultiplied, and SDL_ttf copies them so,
+/// which would show each half clear one, as at an edge, too dark. A pixel of another glyph has the ink's colour, so it stays.
+/// @param picture Of a text, or of a glyph, from SDL_ttf.
+/// @param ink The text's colour, by whose alpha SDL_ttf faded the pixels' own; white for a glyph.
+static void DrawFixColors(SDL_Surface *picture, SDL_Color ink)
+{
+    const u32 plain = (u32)ink.r << 16U | (u32)ink.g << 8U | ink.b;
+
+    for (i32 y = 0; picture != nullptr && y < picture->h; y++)
+    {
+        u32 *row = (u32 *)((u8 *)picture->pixels + (usz)y * (usz)picture->pitch);
+        u32 others = 0; // which bits differ from the ink's, first in one quick pass, as most texts have no such glyph
+
+        for (i32 x = 0; x < picture->w; x++)
+        {
+            others |= row[x] ^ plain;
+        }
+
+        for (i32 x = 0; (others & 0xFFFFFFU) != 0 && x < picture->w; x++)
+        {
+            u32 alpha = row[x] >> 24U;
+
+            if (alpha == 0 || (row[x] & 0xFFFFFFU) == plain)
+            {
+                continue;
+            }
+
+            u32 premultiplied = SDL_min(255U, (alpha * 255U + ink.a / 2U) / ink.a);
+            u32 fixed = alpha << 24U;
+
+            for (u32 shift = 0; shift < 24U; shift += 8U)
+            {
+                u32 part = (row[x] >> shift) & 0xFFU;
+                fixed |= SDL_min(255U, (part * 255U + premultiplied / 2U) / premultiplied) << shift;
+            }
+
+            row[x] = fixed;
+        }
+    }
+}
+
 /// @brief Makes the picture of the line of text whose key was written last. It has the line's colour, so SDL blends many of its pixels at once; a white glyph that takes its colour as
 /// it is blended goes pixel by pixel.
 /// @param pixels The font's size in pixels, at which it is opened.
@@ -1304,6 +1345,7 @@ static DrawKeptText DrawMakeText(DrawFont *font, TTF_Font *opened, f32 pixels, E
     }
 
     made.picture = TTF_RenderText_Blended_Wrapped(opened, expanded, length, ink, 0);
+    DrawFixColors(made.picture, ink);
     return made;
 }
 
@@ -1568,6 +1610,7 @@ static SHUSlice DrawGlyphPicture(i32 number, i32 *retWidth, i32 *retHeight)
         return (SHUSlice){0};
     }
 
+    DrawFixColors(DRAW.glyphPicture, (SDL_Color){255, 255, 255, 255});
     // its rows are one after another, 4 bytes for each pixel, as SDL aligns rows to that
     *retWidth = glyph->width;
     *retHeight = glyph->height;
