@@ -371,7 +371,7 @@
 ---@class ui.SearchProps: ui.Props
 ---@field id? string The field's id; "search" if missing.
 ---@field onChange? fun(query: string) Gets each edit, and "" when the search is cleared.
----@field onSubmit? fun(query: string): boolean? Gets the query when Return is pressed.
+---@field onSubmit? fun(query: string): boolean? Gets the query when Return is pressed, and "" when the search is cleared without an onChange.
 ---@field placeholder? string The text the empty field shows, before the key of ui.find; "Search" if missing.
 ---@field results? string The id of the list that shows what matches; Up and Down choose in it while the search has the keys.
 

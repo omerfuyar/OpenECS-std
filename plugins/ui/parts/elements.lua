@@ -1200,11 +1200,10 @@ function elements.search(query, props)
 
   if query ~= "" then
     children[2] = elements.button("\u{00D7}", { id = id .. ":clear", tooltip = "Clear the search", keys = "Escape", onClick = function()
+      -- a search whose edits are kept is clear then; onSubmit may also open what is chosen, as Return does, so it gets the clear only without onChange
       if props.onChange then
         props.onChange("")
-      end
-
-      if props.onSubmit then
+      elseif props.onSubmit then
         props.onSubmit("")
       end
     end })
