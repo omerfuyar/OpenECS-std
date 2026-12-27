@@ -68,8 +68,8 @@ typedef enum UiWhere
 /// @brief What onDragOver and onDrop get, as Lua's get it.
 typedef struct UiDrop
 {
-    const ECSValue *item;  // a list's or a table's item, from 1, or a tree's node id; nullptr beside the items and on another element
-    UiWhere where;         // where on the item it lands
+    const ECSValue *item;  // a list's or a table's item, from 1, a tree's node id, a board's block, or another element's id; nullptr beside the items and the blocks
+    UiWhere where;         // where on the item it lands, or on an element with dropBeside
     const char *dataType;  // the data's type, one that the panel accepts
     const ECSValue *value; // the dragged value
     f64 x;                 // the place on an element that is not a list, a table or a tree, in layout units; 0 on them
@@ -88,7 +88,7 @@ typedef bool (*UiDragFunction)(void *user, const ECSValue *item, const char **re
 /// @brief Says whether dragged data may land where it is, at each DragOver and at the drop, as onDragOver does in Lua.
 /// @param user The props' user.
 /// @param drop What onDrop would get; over an item, a new where gives the item that place, which the mark shows and onDrop gets.
-/// @return True to take the landing, false to refuse it: no mark, and a drop there goes to no onDrop; with drop->why set, ui says why by the pointer.
+/// @return True to take the landing, false to let the data pass to the next element around with onDrop; with drop->why set, it passes to none, and ui says why by the pointer.
 typedef bool (*UiDragOverFunction)(void *user, UiDrop *drop);
 
 /// @brief Data dropped on an element, as onDrop gets it in Lua.
@@ -208,9 +208,10 @@ struct UiProps
     f64 maxZoom;                   // a board's greatest zoom, 2 if 0
     UiArea marquee;                // a rectangle painted over a scroll's content, such as a drag's choice of a grid's items, in layout units; none while its width or height is 0
     void *user;                    // what onDrag, onDragOver, onDrop and onMenu get first
-    UiDragFunction onDrag;         // a list's, a table's or a tree's items are dragged, or another element, such as a pin, with its id as the item
+    UiDragFunction onDrag;         // a list's, a table's or a tree's items are dragged, or another element, such as a pin or a section by its heading, with its id as the item
     UiDragOverFunction onDragOver; // says where dropped data may land; it needs onDrop
     UiDropFunction onDrop;         // data of a type that the panel accepts is dropped on it
+    UiFlag dropBeside;             // data dropped on it lands before or after it, by its upper or lower half, as the drop's where says, such as a section that moves among others
     UiMenuFunction onMenu;         // a release of the right button on it, such as to open ECSPanel_OpenMenu there
 };
 
@@ -560,7 +561,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"dropBeside", props->dropBeside}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {

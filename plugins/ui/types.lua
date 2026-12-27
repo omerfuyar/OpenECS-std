@@ -71,8 +71,9 @@
 ---@field keys? string The key combination that does what it does, which its tooltip names after its text, dimmed: such as "Ctrl+S", or a function in braces, such as "{canvas.save}", for the key that runs it now.
 ---@field onMenu? fun(x: number, y: number) A release of the right button on it gives the place, in layout units, such as to open panel:openMenu there.
 ---@field onDrag? fun(): string?, any A press on it and a move of the drag threshold drag the type and the value that it gives as the core's data; nil drags nothing.
----@field onDrop? fun(dataType: string, value: any, x: number, y: number) Data dropped on it, which the panel accepts, gives its type, its value and the place, in layout units, or in its board's units in a board's block.
----@field onDragOver? fun(dataType: string, value: any, x: number, y: number): boolean?, string? Whether data dragged over it may land there, asked at each move and at the drop: false refuses it, nothing or true takes it. A text after false says why, which shows by the pointer while the data is there.
+---@field onDrop? fun(dataType: string, value: any, x: number, y: number, where: "before"|"after"|nil) Data dropped on it, which the panel accepts, gives its type, its value and the place, in layout units, or in its board's units in a board's block, and with dropBeside where it landed.
+---@field onDragOver? fun(dataType: string, value: any, x: number, y: number, where: "before"|"after"|nil): boolean|"before"|"after"|nil, string? Whether data dragged over it may land there, asked at each move and at the drop: false lets it pass to the element around with onDrop, nothing or true takes it, and with dropBeside "before" or "after" gives it that place. A text after false says why, which shows by the pointer while the data is there.
+---@field dropBeside? boolean Data dropped on it lands beside it, before it on its upper half and after it on its lower half, which a line marks, such as a section that a drag puts among others.
 ---@field selectable? boolean false keeps a list's child, such as a heading, from being an item.
 ---@field slot? "heading"|"title"|"start"|"end" Where it stands in its parent: "heading" at a section's heading's right; "title" at a block's
 ---title's right; "start" before a property's label, and "end" after its control.
