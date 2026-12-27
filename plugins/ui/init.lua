@@ -385,10 +385,10 @@ ecs.service.register({
     fn = elements.section,
   },
   property = {
-    sig = "value<ui.Element>(value<ui.Text> label, value<ui.Props?> props, value<ui.Child[]?> children)",
+    sig = "value<ui.Element>(value<ui.Text> label, value<ui.PropertyProps?> props, value<ui.Child[]?> children)",
     doc = "A label and its controls on one row, split at a fixed share, so the controls of every property start at one place; where they have no room beside each other, they go on to a next line\n"
         .. "@param label The label: a text, or spans, as a text takes\n"
-        .. "@param props The row's properties (ui.Props); its tooltip is the label's\n"
+        .. "@param props The row's properties (ui.PropertyProps); its tooltip is the label's\n"
         .. "@param children The control and what goes with it; slot = \"start\" stands before the label, and slot = \"end\" after the others\n"
         .. "@return The property",
     fn = elements.property,

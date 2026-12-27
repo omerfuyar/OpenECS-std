@@ -8,7 +8,7 @@ local TOOLTIP_DELAY, TAKES_TYPING, measureText, board = shared.TOOLTIP_DELAY, sh
 local inside, lineHeight, clamp, snapNumber = shared.inside, shared.lineHeight, shared.clamp, shared.snapNumber
 local formatNumber, thumb, choiceRects, find = shared.formatNumber, shared.thumb, shared.choiceRects, shared.find
 local interactive, scrollable, isListItem, isList = shared.interactive, shared.scrollable, shared.isListItem, shared.isList
-local scrollableAcross, scrollSpan, scrollTo = shared.scrollableAcross, shared.scrollSpan, shared.scrollTo
+local scrollableAcross, scrollSpan, scrollTo, viewHeightOf = shared.scrollableAcross, shared.scrollSpan, shared.scrollTo, shared.viewHeightOf
 local findById, call, leaveField, startEditing = shared.findById, shared.call, shared.leaveField, shared.startEditing
 local activate, positionAt, slide, chooses = shared.activate, shared.positionAt, shared.slide, shared.chooses
 
@@ -28,6 +28,13 @@ function inside.cancelDrag(panel, state)
   local curve = curveDrag and findById(state.root, curveDrag.id)
   local ramp = gradientDrag and findById(state.root, gradientDrag.id)
   state.curveDrag, state.gradientDrag = nil, nil
+
+  -- a number that went during its drag, as when the view changed, has no value to put back, but still holds the pointer
+  if drag and not dragged then
+    state.pressed, state.numberDrag = nil, nil
+    letPointerGo(panel, drag)
+    return true
+  end
 
   if ramp then
     state.pressed = nil
@@ -182,7 +189,7 @@ local function followTooltip(panel, state, x, y)
     return candidate.tooltip ~= nil or candidate.keys ~= nil or candidate.tooltips ~= nil or takesLines(candidate)
       or inside.hiddenNumber(candidate, state) ~= nil
   end)
-  local choice = node and inside.tooltipChoice(node, x)
+  local choice = node and inside.tooltipChoice(node, (board.into(node, x, y)))
 
   if node and node.id == state.tooltip and choice == state.tooltipChoice and state.tooltipShown then
     return
@@ -325,6 +332,30 @@ function inside.cursor(panel, state, ...)
   return ...
 end
 
+-- the scroll bar at a place: its element, whether it is the one across, along the bottom, and where along it the place is. The corner between the
+-- two bars of an element that scrolls both ways is no bar's
+local function barAt(root, x, y)
+  local down = find(root, x, y, scrollable)
+
+  if down then
+    local box, alongX, alongY = down.layout, board.into(down, x, y)
+
+    if alongX >= box.x + box.width - size.scrollbarWidth and alongY < box.y + viewHeightOf(down) then
+      return down, false, alongY
+    end
+  end
+
+  local across = find(root, x, y, scrollableAcross)
+
+  if across then
+    local box, alongX, alongY = across.layout, board.into(across, x, y)
+
+    if alongY >= box.y + box.height - size.scrollbarWidth and alongX < box.x + box.viewWidth then
+      return across, true, alongX
+    end
+  end
+end
+
 -- a sideways move while a number is dragged. The number changes by a step each unit, or a tenth of one with Shift. The pointer is held where it
 -- is meanwhile, so no edge of the screen ends the drag, and the field shows the number; where it cannot be held, as in a popup, it moves along
 local function dragNumber(panel, state, drag, node, across, shift)
@@ -410,6 +441,10 @@ local function handlePointerMove(panel, state, x, y, moveX, shift)
 
     if node then
       dragNumber(panel, state, drag, node, board.into(node, x, y) - board.into(node, x - moveX, y), shift)
+    else
+      -- the number is gone since the press, so its drag ends and gives the pointer back
+      state.numberDrag = nil
+      letPointerGo(panel, drag)
     end
 
     return true
@@ -470,9 +505,12 @@ local function handlePointerMove(panel, state, x, y, moveX, shift)
   end
 
   local hover = find(root, x, y, interactive)
+  local bar, across = barAt(root, x, y)
+  local overBar = bar and bar.id or nil
 
-  if hover ~= state.hover or (hover and hover.type == "selector") then
-    state.hover = hover
+  -- the bar under the pointer lights, as a button does
+  if hover ~= state.hover or (hover and hover.type == "selector") or overBar ~= state.overBar or across ~= state.overAcross then
+    state.hover, state.overBar, state.overAcross = hover, overBar, across
     panel:redraw()
   end
 
@@ -530,26 +568,10 @@ local function handlePointerDown(panel, state, event, x, y)
   -- the press's place in a row of quick presses, as the system counts them, which makes a double click: not a timer of ui's own, so a test's
   -- clicks count alike on a slow computer
   state.pressClicks = event.clicks or 1
-  local scroll = find(root, x, y, scrollable)
-  local scrollX, scrollY = x, y
+  local bar, across, at = barAt(root, x, y)
 
-  if scroll then
-    scrollX, scrollY = board.into(scroll, x, y)
-  end
-
-  if scroll and scrollX >= scroll.layout.x + scroll.layout.width - size.scrollbarWidth then
-    return grabScrollbar(panel, state, scroll, scrollY, false)
-  end
-
-  -- the bar at the bottom of what scrolls sideways
-  local aside = find(root, x, y, scrollableAcross)
-
-  if aside then
-    local alongX, alongY = board.into(aside, x, y)
-
-    if alongY >= aside.layout.y + aside.layout.height - size.scrollbarWidth then
-      return grabScrollbar(panel, state, aside, alongX, true)
-    end
+  if bar then
+    return grabScrollbar(panel, state, bar, at, across)
   end
 
   -- a press on a board chooses and moves its blocks, but on an element in a block, which takes it as elsewhere
@@ -599,7 +621,7 @@ local function handlePointerDown(panel, state, event, x, y)
   end
 
   -- the pressed element gets the keys, without a ring, so Tab goes on from it; a press on an item, or beside the items, gives the keys to its list
-  local target = (node and not isListItem(node)) and node or item and item.list or node or find(root, x, y, chooses) or scroll
+  local target = (node and not isListItem(node)) and node or item and item.list or node or find(root, x, y, chooses) or find(root, x, y, scrollable)
   state.pressed = node
   state.keyTarget, state.showRing, state.keyColumn = target and target.id, false, 0
 
