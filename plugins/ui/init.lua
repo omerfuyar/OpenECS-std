@@ -651,6 +651,18 @@ ecs.service.register({
         .. "@param rows Its picture: an SVG text, as ui's own are, square, in currentColor, which ui draws smooth at any size in the element's colour; or a grid, a row a line, # a covered cell and . an empty one, a square of 4 to 64 cells a side, spaces and tabs left out, which ui draws sharp, a whole number of pixels a cell",
     fn = inside.registerIcon,
   },
+  drawIcon = {
+    sig = "bool(handle<ecs.surface> surface, string name, float x, float y, float size, color color)",
+    doc = "Draw a registered icon on a surface, for a panel that draws itself, in pixels or on the GPU; ui keeps its picture for the next draw\n"
+        .. "@param surface The panel's surface, as its draw gets it\n"
+        .. "@param name The icon's name, as icon takes it\n"
+        .. "@param x The left edge of the icon's square, in layout units\n"
+        .. "@param y Its top edge\n"
+        .. "@param size The length of its sides\n"
+        .. "@param color The icon's colour\n"
+        .. "@return True, or false for a name that is not registered, which draws nothing, so the plugin can draw another in its place",
+    fn = inside.drawIcon,
+  },
   space = {
     sig = "value<ui.Element>(value<ui.Props?> props)",
     doc = "Empty room, which grows by default\n"

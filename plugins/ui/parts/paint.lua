@@ -648,6 +648,16 @@ do
       draw.image(surface, picture, x, y, shown, shown)
     end
   end
+
+  -- ui.drawIcon: an icon in a panel that draws itself, on its surface at once, as no show records it; false for a name that is not registered
+  function inside.drawIcon(surface, name, x, y, s, color)
+    if not inside.icons[name] then
+      return false
+    end
+
+    draw.icon(surface, name, x, y, s, color)
+    return true
+  end
 end
 
 -- ui's own icons, from the file beside this one, registered as another plugin's are
