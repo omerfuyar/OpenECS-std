@@ -20,6 +20,9 @@
 #define STB_DS_IMPLEMENTATION
 #include "stbDS.h"
 
+/// @brief How many numbers in a row that are no handle end ProcessKeepHandles's look for them.
+#define PROCESS_HANDLE_GAP 4096
+
 #pragma region Source Only
 
 /// @brief A program that runs, or ran.
@@ -416,6 +419,43 @@ static SDL_PropertiesID ProcessProperties(const char **arguments, const char *fo
     return properties;
 }
 
+#if defined(SDL_PLATFORM_WINDOWS)
+/// @brief Keeps what the tool has open, such as files and connections, from the program that starts next (DESIGN 20). Windows gives a program every
+/// handle that allows it, as those of C's fopen and of sockets do, and the program holds it until it ends; on Linux SDL closes them. The program's
+/// input and output are opened after this. The standard handles stay as they are, for the programs that os.execute runs.
+static void ProcessKeepHandles(void)
+{
+    const HANDLE standard[] = {GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE)};
+    u32 missed = 0;
+
+    // Windows does not list a program's handles, but each is a multiple of 4, and one that closed is given again, so the open ones lie close
+    // together: past many numbers in a row that are no handle, there is none
+    for (uintptr_t value = 4; missed < PROCESS_HANDLE_GAP; value += 4)
+    {
+        HANDLE handle = (HANDLE)value;
+        DWORD flags = 0;
+        missed = GetHandleInformation(handle, &flags) ? 0 : missed + 1;
+
+        if ((flags & HANDLE_FLAG_INHERIT) != 0 && handle != standard[0] && handle != standard[1] && handle != standard[2])
+        {
+            (void)SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+        }
+    }
+}
+#endif
+
+/// @brief Starts a program by its properties, which it destroys.
+static SDL_Process *ProcessSpawn(SDL_PropertiesID properties)
+{
+#if defined(SDL_PLATFORM_WINDOWS)
+    ProcessKeepHandles();
+#endif
+
+    SDL_Process *process = SDL_CreateProcessWithProperties(properties);
+    SDL_DestroyProperties(properties);
+    return process;
+}
+
 /// @brief Creates a program's process: its arguments, its folder unless it is empty, its environment unless it is nullptr, and how its input and
 /// output go.
 static SDL_Process *ProcessCreate(const char **arguments, const char *folder, SDL_Environment *environment, bool input, bool errorsToOutput)
@@ -446,9 +486,7 @@ static SDL_Process *ProcessCreate(const char **arguments, const char *folder, SD
     SDL_SetBooleanProperty(properties, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
 #endif
 
-    SDL_Process *process = SDL_CreateProcessWithProperties(properties);
-    SDL_DestroyProperties(properties);
-    return process;
+    return ProcessSpawn(properties);
 }
 
 /// @brief The exit code of a program that exited, from the code that SDL gave: SDL gives 0 for a program in the background, which every program
@@ -640,8 +678,7 @@ static bool ProcessLaunch(const ECSValue *command, const char *folder, const ECS
     if (properties != 0)
     {
         SDL_SetBooleanProperty(properties, SDL_PROP_PROCESS_CREATE_BACKGROUND_BOOLEAN, true);
-        process = SDL_CreateProcessWithProperties(properties);
-        SDL_DestroyProperties(properties);
+        process = ProcessSpawn(properties);
     }
 
     SDL_free((void *)arguments);
@@ -1043,7 +1080,17 @@ static bool ProcessOpenPath(const char *path, const char **retError)
     return opened;
 }
 
-#if !defined(SDL_PLATFORM_WINDOWS)
+#if defined(SDL_PLATFORM_WINDOWS)
+/// @brief Starts Explorer with an argument. Its exit code says nothing of what it showed, so it is not waited for.
+static bool ProcessExplore(const char *argument)
+{
+    const char *arguments[] = {"explorer", argument, nullptr};
+    ProcessKeepHandles();
+    SDL_Process *process = SDL_CreateProcess(arguments, false);
+    SDL_DestroyProcess(process);
+    return process != nullptr;
+}
+#else
 /// @brief Runs a program to its end without a shell, and tells whether it exited with 0.
 static bool ProcessRunQuietly(const char *const *arguments)
 {
@@ -1064,7 +1111,7 @@ static bool ProcessRunQuietly(const char *const *arguments)
 static bool ProcessShowChosen(char *fullPath)
 {
 #if defined(SDL_PLATFORM_WINDOWS)
-    // Explorer's /select chooses the path; Explorer exits with 1 also when it shows it, so it is not waited for
+    // Explorer's /select chooses the path
     ProcessUseBackslashes(fullPath);
     char *select = nullptr;
 
@@ -1073,11 +1120,9 @@ static bool ProcessShowChosen(char *fullPath)
         return false;
     }
 
-    const char *arguments[] = {"explorer", select, nullptr};
-    SDL_Process *process = SDL_CreateProcess(arguments, false);
+    bool shown = ProcessExplore(select);
     SDL_free(select);
-    SDL_DestroyProcess(process);
-    return process != nullptr;
+    return shown;
 #elif defined(SDL_PLATFORM_APPLE)
     const char *arguments[] = {"open", "-R", fullPath, nullptr};
     return ProcessRunQuietly(arguments);
@@ -1155,11 +1200,7 @@ static char *ProcessHomeTrash(void)
 static bool ProcessShowTrash(void)
 {
 #if defined(SDL_PLATFORM_WINDOWS)
-    // the Recycle Bin's shell folder; Explorer's exit code says nothing of what it showed, so it is not waited for
-    const char *arguments[] = {"explorer", "shell:RecycleBinFolder", nullptr};
-    SDL_Process *process = SDL_CreateProcess(arguments, false);
-    SDL_DestroyProcess(process);
-    return process != nullptr;
+    return ProcessExplore("shell:RecycleBinFolder"); // the Recycle Bin's shell folder
 #elif defined(SDL_PLATFORM_APPLE)
     const char *home = SDL_getenv("HOME");
     char *trash = nullptr;
