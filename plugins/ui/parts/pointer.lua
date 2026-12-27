@@ -845,21 +845,22 @@ local function handleDrop(panel, state, x, y, event)
   -- the tool's answer: nil or true takes the landing as it is; false refuses it, with why after it if it says, and without why lets the data pass to
   -- the element around, as a row in a section does with what is not its kind; and an item, or an element with dropBeside, takes another place
   local node, takes, where, block = nil, nil, nil, nil
-  local answer, why = false, nil
+  local answer = false ---@type boolean|string|nil
+  local why = nil
   local refused = {}
 
   while event.type ~= "dragLeave" and answer == false and why == nil do
     node, takes, where, x, y, block = landing(state, pointerX, pointerY, refused)
 
-    if not node then
+    if not node or not takes then
       break
     end
 
-    answer, why = nil, nil
-
-    if takes.onDragOver and isList(takes) then
+    if not takes.onDragOver then
+      answer = nil
+    elseif isList(takes) then
       answer, why = takes.onDragOver(takes ~= node and node.itemIndex or nil, where, event.dataType, event.value)
-    elseif takes.onDragOver then
+    else
       answer, why = takes.onDragOver(event.dataType, event.value, x, y, where or block)
     end
 
@@ -889,7 +890,7 @@ local function handleDrop(panel, state, x, y, event)
     return node ~= nil
   end
 
-  if not node then
+  if not node or not takes then
     return false
   elseif isList(takes) then
     takes.onDrop(takes ~= node and node.itemIndex or nil, where, event.dataType, event.value)
