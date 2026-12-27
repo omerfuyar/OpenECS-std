@@ -298,7 +298,8 @@ static WCHAR *FsWide(const char *path)
 
 /// @brief Renames a file or a folder, over the file that has the name. Windows refuses it while another program has either open, as a virus scanner does for a
 /// moment with each new file, and a program that reads the old one, so there it is tried again for up to half a second (DESIGN 10).
-static bool FsRename(const char *source, const char *destination)
+/// @param written Whether the source is the hidden file of a write, which no message names, as nobody knows of it.
+static bool FsRename(const char *source, const char *destination, bool written)
 {
 #ifdef _WIN32
     WCHAR *from = FsWide(source);
@@ -319,9 +320,9 @@ static bool FsRename(const char *source, const char *destination)
     {
         SDL_Delay(wait);
         error = MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING) ? ERROR_SUCCESS : GetLastError();
-        // a file that is open denies the access, as one that is marked read-only and a folder do, which no wait changes
+        // a file that is open denies the access, as one that is marked read-only, a folder, and a place where the user may not write do, which no wait changes
         DWORD attributes = GetFileAttributesW(to);
-        bool replaceable = attributes == INVALID_FILE_ATTRIBUTES || (attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY)) == 0;
+        bool replaceable = attributes != INVALID_FILE_ATTRIBUTES && (attributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY)) == 0;
         inUse = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION || (error == ERROR_ACCESS_DENIED && replaceable);
         wait = wait == 0 ? 1 : wait * 2;
     } while (inUse && wait <= 256);
@@ -331,12 +332,12 @@ static bool FsRename(const char *source, const char *destination)
 
     if (inUse)
     {
-        return SDL_SetError("%s is open in another program", error == ERROR_SHARING_VIOLATION ? source : destination);
+        return SDL_SetError("%s is open in another program", error == ERROR_SHARING_VIOLATION && !written ? source : destination);
     }
 
-    return error == ERROR_SUCCESS || SDL_SetError("%s cannot take the name %s (error %lu)", source, destination, error);
+    return error == ERROR_SUCCESS || (written ? SDL_SetError("%s cannot be written (error %lu)", destination, error) : SDL_SetError("%s cannot take the name %s (error %lu)", source, destination, error));
 #else
-    return SDL_RenamePath(source, destination);
+    return SDL_RenamePath(source, destination) || (written && SDL_SetError("%s cannot be written: %s", destination, strerror(errno)));
 #endif
 }
 
@@ -367,7 +368,7 @@ static bool FsIsPlainFolder(const char *fullPath)
 }
 
 /// @brief The full path of a path, without a separator at its end, so it names the entry itself and not what a link leads to (OpenECS DESIGN 16).
-/// @return The path, which SDL_free frees, or nullptr when memory runs out, with SDL's error set.
+/// @return The path, which ECSPath_Free frees, or nullptr when memory runs out, with SDL's error set.
 static char *FsFullEntry(const char *path)
 {
     char *fullPath = nullptr;
@@ -683,7 +684,7 @@ static bool FsMoveFull(const char *source, const char *destination)
         return false;
     }
 
-    if (FsRename(source, destination))
+    if (FsRename(source, destination, false))
     {
         return true;
     }
@@ -706,7 +707,7 @@ static bool FsMoveFull(const char *source, const char *destination)
     return false;
 }
 
-/// @brief Fails a function with SDL's error, after the paths are freed.
+/// @brief Ends a function, which fails with SDL's error unless it is done, and frees the paths that FsFullEntry gave it.
 static bool FsDone(bool done, char *first, char *second, const char **retError)
 {
     *retError = nullptr;
@@ -716,8 +717,8 @@ static bool FsDone(bool done, char *first, char *second, const char **retError)
         FsFail(retError);
     }
 
-    SDL_free(first);
-    SDL_free(second);
+    ECSPath_Free(first);
+    ECSPath_Free(second);
     return done;
 }
 
@@ -975,7 +976,7 @@ static bool FsWriteFull(const char *fullPath, SHUSlice data)
         return SDL_SetError("out of memory");
     }
 
-    bool written = FsSaveNew(temporary, data) && FsRename(temporary, fullPath);
+    bool written = FsSaveNew(temporary, data) && FsRename(temporary, fullPath, true);
 
     if (!written)
     {
@@ -1354,7 +1355,7 @@ static bool FsTrashFull(const char *fullPath)
         FsBlame(fullFolder);
     }
 
-    SDL_free(fullFolder);
+    ECSPath_Free(fullFolder);
     SDL_free(destination);
     return trashed;
 }

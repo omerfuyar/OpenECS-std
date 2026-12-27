@@ -158,9 +158,13 @@ end
 
 -- opens a folder in the system's file manager, or a file, such as the log, with the system's program for it; gives whether it could
 local function openPath(path)
-  -- a file:// URL has a full path with slashes, which starts with one: /home on Linux, /C:/ on Windows
+  -- a file:// URL has a full path with slashes, which starts with one: /home on Linux, /C:/ on Windows. What a URL does not hold, such as a blank
+  -- or #, goes by its bytes
   local full = ecs.path.full(path)
-  return ecs.app.openURL("file://" .. (full:sub(1, 1) == "/" and "" or "/") .. full)
+  local escaped = full:gsub("[^%w/:._~-]", function(character)
+    return ("%%%02X"):format(character:byte())
+  end)
+  return ecs.app.openURL("file://" .. (full:sub(1, 1) == "/" and "" or "/") .. escaped)
 end
 
 -- shows above the list why an entry is not opened, until the next one is; the core's messages start small, as they go into others

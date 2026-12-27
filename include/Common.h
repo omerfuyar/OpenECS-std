@@ -92,22 +92,17 @@ static inline char *CommonWriteUtf8(char *text, u32 character)
     return text;
 }
 
-/// @brief Opens a file by a path in UTF-8, as fopen does; Windows' fopen takes its paths in another encoding.
-static inline FILE *CommonOpenFile(const char *path, const char *mode)
-{
 #ifdef _WIN32
+/// @brief Copies a path in UTF-8 into wide characters, as Windows' functions take it.
+/// @return The copy, to free with free, or nullptr if out of memory.
+static inline wchar_t *CommonWidenPath(const char *path)
+{
     usz length = strlen(path);
     wchar_t *widePath = malloc((length + 1) * sizeof(*widePath));
-    wchar_t wideMode[8] = {0};
 
     if (widePath == nullptr)
     {
         return nullptr;
-    }
-
-    for (usz i = 0; i < COUNT(wideMode) - 1 && mode[i] != '\0'; i++)
-    {
-        wideMode[i] = (wchar_t)mode[i];
     }
 
     usz count = 0;
@@ -126,7 +121,23 @@ static inline FILE *CommonOpenFile(const char *path, const char *mode)
     }
 
     widePath[count] = L'\0';
-    FILE *file = _wfopen(widePath, wideMode);
+    return widePath;
+}
+#endif
+
+/// @brief Opens a file by a path in UTF-8, as fopen does; Windows' fopen takes its paths in another encoding.
+static inline FILE *CommonOpenFile(const char *path, const char *mode)
+{
+#ifdef _WIN32
+    wchar_t *widePath = CommonWidenPath(path);
+    wchar_t wideMode[8] = {0};
+
+    for (usz i = 0; i < COUNT(wideMode) - 1 && mode[i] != '\0'; i++)
+    {
+        wideMode[i] = (wchar_t)mode[i];
+    }
+
+    FILE *file = widePath == nullptr ? nullptr : _wfopen(widePath, wideMode);
     free(widePath);
     return file;
 #else

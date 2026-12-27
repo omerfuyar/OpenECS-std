@@ -5,6 +5,7 @@
 #include "OpenECS.h"
 #include "Common.h"
 
+#include <errno.h>
 #include <stdckdint.h>
 
 #define CGLTF_IMPLEMENTATION
@@ -49,6 +50,33 @@ static const char *GltfResultText(cgltf_result result)
     }
 }
 
+/// @brief Reads a file for cgltf, whose own function opens no path in UTF-8 on Windows; cgltf frees the bytes with free.
+/// @param size How many bytes the file must have at least, or 0; set to how many it has.
+static cgltf_result GltfReadFile(const cgltf_memory_options *memory, const cgltf_file_options *files, const char *path, cgltf_size *size, void **retBytes)
+{
+    (void)memory;
+    (void)files;
+    usz read = 0;
+    errno = 0;
+    char *bytes = CommonReadFile(path, &read);
+
+    if (bytes == nullptr)
+    {
+        return errno == ENOENT ? cgltf_result_file_not_found : errno == ENOMEM ? cgltf_result_out_of_memory
+                                                                               : cgltf_result_io_error;
+    }
+
+    if (read < *size)
+    {
+        free(bytes);
+        return cgltf_result_io_error;
+    }
+
+    *size = read;
+    *retBytes = bytes;
+    return cgltf_result_success;
+}
+
 static void *GltfLoad(const char *path, const char **retError)
 {
     char *fullPath = nullptr;
@@ -61,7 +89,7 @@ static void *GltfLoad(const char *path, const char **retError)
         return nullptr;
     }
 
-    cgltf_options options = {0};
+    cgltf_options options = {.file.read = GltfReadFile};
     cgltf_data *data = nullptr;
     cgltf_result result = cgltf_parse_file(&options, fullPath, &data);
 
@@ -94,7 +122,7 @@ static void GltfModelDestroy(void *object)
 {
     GltfModel *model = object;
     cgltf_free(model->data);
-    free(model->path);
+    ECSPath_Free(model->path);
     free(model->result);
     free(model);
 }

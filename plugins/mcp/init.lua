@@ -49,10 +49,10 @@ local function send(text)
   io.stdout:flush()
 end
 
--- a request that cannot be read has no id, so its answer has none
+-- a request that cannot be read has no id, and the id of its answer is null, as JSON-RPC asks
 local function refuse(id, code, message, data)
-  local text = assert(parse.json.write({ jsonrpc = "2.0", id = id, error = { code = code, message = message, data = data } }, false))
-  send(text)
+  local text = assert(parse.json.write({ code = code, message = message, data = data }, false))
+  send(('{"jsonrpc":"2.0","id":%s,"error":%s}'):format(id == nil and "null" or parse.json.write(id, false), text))
 end
 
 -- answers a request; a list that may be empty comes by its name beside the result, as parse writes an empty table as {}
@@ -116,6 +116,10 @@ local function call(id, parameters)
 
   if not tool then
     return refuse(id, INVALID_PARAMS, ("no tool has the name '%s'"):format(tostring(parameters.name)))
+  end
+
+  if parameters.arguments ~= nil and type(parameters.arguments) ~= "table" then
+    return refuse(id, INVALID_PARAMS, "a call's arguments are an object")
   end
 
   local arguments, why = tools.readArguments(tool, parameters.arguments or {})
@@ -226,7 +230,7 @@ local function isAllowed(id, method, meta)
   end
 
   if version ~= VERSION then
-    refuse(id, UNSUPPORTED_VERSION, "Unsupported protocol version", { supported = { VERSION }, requested = version })
+    refuse(id, UNSUPPORTED_VERSION, "Unsupported protocol version", { supported = { VERSION }, requested = tostring(version) })
     return false
   end
 
@@ -292,7 +296,8 @@ local function serve(done)
     return ecs.fail(tostring(why))
   end
 
-  finished = done
+  -- a program that asks begins anew, whatever the one before it did
+  finished, isOld, isEnded, running = done, false, false, {}
 end
 
 ecs.service.register({

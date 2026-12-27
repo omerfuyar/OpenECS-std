@@ -42,7 +42,7 @@ static struct
     char why[256];   // why process.programs refused its last value
 } PROCESS = {0};
 
-/// @brief Fails a call, as ECS_Fail does, with SDL's error, and gives why.
+/// @brief Fails a call, as ECS_Fail does, with SDL's error, and gives why. What ECSApp_OpenURL could not open is not in it: the core's log says why.
 static const char *ProcessFail(const char *what)
 {
     const char *error = nullptr;
@@ -1037,7 +1037,7 @@ static bool ProcessOpenPath(const char *path, const char **retError)
 
     if (!opened)
     {
-        *retError = ProcessFail("the system did not open it");
+        ECS_Fail(PROCESS.plugin, retError, "the system did not open it");
     }
 
     return opened;
@@ -1127,7 +1127,7 @@ static bool ProcessReveal(const char *path, const char **retError)
 
     if (!shown)
     {
-        *retError = ProcessFail("the file manager did not show it");
+        ECS_Fail(PROCESS.plugin, retError, "the file manager did not show it");
     }
 
     return shown;
@@ -1199,7 +1199,7 @@ static bool ProcessOpenTrash(const char **retError)
 
     if (!opened)
     {
-        *retError = ProcessFail("the file manager did not show the trash");
+        ECS_Fail(PROCESS.plugin, retError, "the file manager did not show the trash");
     }
 
     return opened;
