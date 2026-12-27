@@ -79,11 +79,17 @@ end
 -- their case; Backspace takes a character off. With `folders`, a separator such as ".", the choices are paths: a panel's dropdown opens
 -- the core's menu by folder instead, and a popup's shows one folder at a time, its folders first, which a click, Return or Right opens in
 -- place, and a first row that goes back to the folder above, as Left and Backspace do; a search looks in every folder, and shows the whole
--- paths
+-- paths. A panel's dropdown with onOpen opens nothing itself: it gives the place below it, where its tool opens a menu of its own
 local function openDropdown(panel, state, node)
   -- the popup outlives the element, which the panel's next show recycles, so it keeps a copy
   node = shallowCopy(node)
   node.layout = shallowCopy(node.layout)
+
+  if node.onOpen and not state.popup then
+    local x, y, _, height = board.panelRect(node)
+    call(node.onOpen, x * state.scale, (y + height) * state.scale)
+    return
+  end
 
   local all = node.choices
 

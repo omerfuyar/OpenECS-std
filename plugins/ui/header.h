@@ -191,7 +191,8 @@ struct UiProps
     bool onClick;                  // a column or row that is clicked like a button, which UI_CLICKED takes, or a list, table or tree whose items are
                                    // clicked, with a click, or Return without onOpen, which UI_CLICKED_ITEM and UI_CLICKED_NODE take
     bool onOpen;                   // a list, table, tree or board whose items or blocks are opened, with a double click or Return; UI_OPENED,
-                                   // UI_OPENED_NODE and UI_OPENED_BLOCK take it
+                                   // UI_OPENED_NODE and UI_OPENED_BLOCK take it; or a panel's dropdown that opens a menu of the tool's own in
+                                   // place of its choices, with a click or Return; UI_OPENED_DROPDOWN takes it
     bool onCancel;                 // a field whose every edit ends: UI_SUBMITTED takes a changed text, also when the user leaves the field, and UI_CANCELLED
                                    // the end without one
     bool onSort;                   // a table whose titles are clicked to sort; UI_SORTED takes the column
@@ -1629,6 +1630,18 @@ static inline i32 Ui_Opened(const char *id)
     return (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui_Take(id, "onOpen"), "value"), 0);
 }
 
+/// @brief Whether a panel's dropdown that opens a menu of the tool's own in place of its choices was clicked, or given Return. Its props need onOpen = true.
+/// @param retX The place below the dropdown, for ECSPanel_OpenMenuAt; written only when it was opened
+static inline bool Ui_OpenedDropdown(const char *id, f32 *retX, f32 *retY)
+{
+    const ECSValue *place = Ui_Take(id, "onOpen");
+    if (place == nullptr)
+        return false;
+    *retX = (f32)ECSValue_GetNumber(ECSValue_GetTableField(place, "x"), 0.0);
+    *retY = (f32)ECSValue_GetNumber(ECSValue_GetTableField(place, "y"), 0.0);
+    return true;
+}
+
 /// @brief A table: its columns, which end with one whose id is nullptr, and its rows' cells, a text for each column, row after row. The chosen row,
 /// from 1, is in selected; 0 for none. The props' sort and ascending show the arrow of the column the rows are sorted by; the plugin sorts the rows.
 /// @return Whether a press chose another row.
@@ -2081,6 +2094,10 @@ static inline const char *Ui_OpenedBlock(const char *id)
 
 /// @brief The item of the list with an id that was opened since the last draw, with a double click or Return, from 1, or 0.
 #define UI_OPENED(id) Ui_Opened(id)
+
+/// @brief Whether the dropdown with an id, whose props have onOpen = true, was opened since the last draw; x and y get the place below it, for the
+/// menu that the panel opens there with ECSPanel_OpenMenuAt.
+#define UI_OPENED_DROPDOWN(id, x, y) Ui_OpenedDropdown((id), (x), (y))
 
 /// @brief The id of the node of the tree with an id that was opened since the last draw, or nullptr.
 #define UI_OPENED_NODE(id, nodes) Ui_OpenedNode((id), (nodes))

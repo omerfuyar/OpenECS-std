@@ -332,6 +332,7 @@
 ---the choice's tooltip names; a missing or empty one names none. Each may be a function in braces, as every element's.
 ---@field onChange? fun(choice: integer) Gets the number of the chosen one, from 1, when it is another.
 ---@field folders? string A dropdown's separator of folders, such as ".": its choices are paths: a panel's dropdown opens the core's menu, a submenu for each folder; one in a popup shows a folder at a time.
+---@field onOpen? fun(x: number, y: number) A panel's dropdown that opens a menu of the tool's own in place of its choices, such as one with an entry that makes a new thing: a click or Return gives the place below it for panel:openMenuAt. Its choices need only the chosen one's text.
 ---@field placeholder? string The text a dropdown shows, dimmed, while nothing is chosen; it names functions in braces for their keys, as a tooltip does.
 
 ---A field; it needs an id, which keeps what is typed.
@@ -406,7 +407,7 @@
 ---@class ui.Description
 ---@field type string The element's type, which names its function, such as "column" or "button".
 ---@field props? ui.Props The element's props; its callbacks are C functions, onDrag, onDragOver, onDrop and onMenu as tables of caller and token, or none; a column or row with onClick = true is clicked like a button, onClick = true and
----onOpen = true ask a list, table or tree for those callbacks, onSort = true a table, and a field with valid = false refuses Return.
+---onOpen = true ask a list, table or tree for those callbacks, onOpen = true a dropdown too, onSort = true a table, and a field with valid = false refuses Return.
 ---@field value? boolean|number|string The value its function takes first: a text, a label, a state, a number, a path, a section's title or a colour.
 ---@field choices? ui.Text[] A selector's, tabs' or dropdown's choices: a dropdown's are texts, and a selector's and tabs' labels.
 ---@field columns? ui.TableColumn[] A table's columns.
