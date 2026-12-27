@@ -20,7 +20,7 @@
 // writes the new state into its bool. Where ui needs an answer at once, or a callback reads more naturally, the props take C functions, as Lua's take
 // Lua functions: onDrag, onDragOver, onDrop and onMenu, which get the props' user first. The plugin's Init calls Ui_Init, and the panel's Event gives
 // each event to Ui_Event.
-// The macros cover every element of Lua's ui but graph, with the same props, so a plugin in C builds the same interface as one in Lua.
+// The macros cover every element of Lua's ui, with the same props, so a plugin in C builds the same interface as one in Lua.
 
 #include <ctype.h>
 #include <stdio.h>
@@ -121,6 +121,13 @@ typedef struct UiArea
     f64 width;
     f64 height;
 } UiArea;
+
+/// @brief A line across a graph at a value, such as a frame's budget. A list of lines ends with one whose color is nullptr.
+typedef struct UiGraphLine
+{
+    f64 value;
+    const char *color;
+} UiGraphLine;
 typedef struct UiSpan UiSpan;
 
 struct UiProps
@@ -167,7 +174,7 @@ struct UiProps
     const char *look;              // a toggle's look: "check" or "switch"
     const char *anchor;            // a list's edge that keeps it there, "start" or "end", as new items come; elsewhere the item at its top stays in place
     f64 min;                       // a slider's or number's least value; min and max count when they differ
-    f64 max;                       // a slider's or number's greatest value
+    f64 max;                       // a slider's or number's greatest value, or the top of a graph, its highest bar if 0
     f64 step;                      // what a slider's or number's value is rounded to
     f64 digits;                    // the most digits after the point that a number shows while it is not typed in, without zeros at the end; UI_ZERO for whole numbers
     UiFlag valid;                  // UI_FALSE marks a field's text as wrong, and keeps Return from giving it
@@ -185,6 +192,8 @@ struct UiProps
     UiFlag fills;                  // grows to fill a property's controls' part, as a field, a number, a path, a dropdown and a slider do; UI_FALSE keeps one of them at its width
     const UiSpan *spans;           // a button's or a section's label as spans, in place of its text, which stays its id: UI_LABEL(...)
     const UiSpan *const *labels;   // a selector's or tabs' choices as labels of spans, one UI_LABEL(...) for each choice, in place of its text; nullptr for a text
+    const char *const *colors;     // a graph's colours, one for each number that stacks in a bar, which end with nullptr; one number, in the accent, if nullptr
+    const UiGraphLine *lines;      // the lines across a graph at values; nullptr for none
     const char *sort;              // the id of the column a table is sorted by
     UiFlag ascending;              // a table's sort arrow points up
     i32 selected;                  // a list's chosen item, or a gradient's chosen stop, from 1; UI_LIST and UI_GRADIENT set it
@@ -266,6 +275,7 @@ typedef struct UiTreeNode
     const UiSpan *spans;     // the label as spans, in place of label; nullptr for the label
     const char *color;       // the label's colour; nullptr for the text's
     const char *name;        // what its field starts from while the tree's renaming is its id; nullptr for the label
+    bool *chosen;            // whether it is chosen in a tree of which several may be, which UI_TREE_MANY writes; nullptr for a node that cannot be
 } UiTreeNode;
 
 /// @brief A wire of a board, from a pin to a pin, by their ids. A list of wires ends with one whose from is nullptr.
@@ -528,6 +538,28 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetString(table, "icon", props->icon);
     Ui_SetString(table, "unit", props->unit);
     Ui_SetString(table, "note", props->note);
+
+    ECSValue *colors = props->colors != nullptr ? Ui_SetTable(table, "colors") : nullptr;
+
+    for (usz i = 0; colors != nullptr && props->colors[i] != nullptr; i++)
+    {
+        Ui_AddString(colors, props->colors[i]);
+    }
+
+    ECSValue *lines = props->lines != nullptr ? Ui_SetTable(table, "lines") : nullptr;
+
+    for (usz i = 0; lines != nullptr && props->lines[i].color != nullptr; i++)
+    {
+        ECSValue *line = Ui_AddItem(lines);
+
+        if (line != nullptr)
+        {
+            ECSValue_SetTable(line);
+            Ui_SetNumber(line, "value", props->lines[i].value);
+            Ui_SetString(line, "color", props->lines[i].color);
+        }
+    }
+
     if (props->marquee.width > 0.0 && props->marquee.height > 0.0)
     {
         ECSValue *marquee = Ui_SetTable(table, "marquee");
@@ -1316,6 +1348,44 @@ static inline bool Ui_Gradient(UiStop *stops, i32 *count, i32 capacity, i32 *sel
     return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
+/// @brief Bars of numbers, such as times, the oldest on the left, which fill its width. values holds the numbers of count bars, bar after bar: one for
+/// each of the props' colors, which stack in the bar, or one alone without them.
+static inline void Ui_Graph(const f64 *values, usz count, const UiProps *props)
+{
+    usz parts = 0;
+
+    while (props->colors != nullptr && props->colors[parts] != nullptr)
+    {
+        parts++;
+    }
+
+    ECSValue *bars = Ui_SetTable(Ui_Add("graph", props), "value");
+
+    for (usz i = 0; bars != nullptr && i < count; i++)
+    {
+        ECSValue *bar = Ui_AddItem(bars);
+
+        if (bar != nullptr && parts <= 1)
+        {
+            ECSValue_SetNumber(bar, values[i]);
+        }
+        else if (bar != nullptr)
+        {
+            ECSValue_SetTable(bar);
+        }
+
+        for (usz j = 0; bar != nullptr && parts > 1 && j < parts; j++)
+        {
+            ECSValue *part = Ui_AddItem(bar);
+
+            if (part != nullptr)
+            {
+                ECSValue_SetNumber(part, values[i * parts + j]);
+            }
+        }
+    }
+}
+
 /// @brief Whether the element with an id was submitted since the last draw, which its macro took before in this UI_SHOW: Return in a field, a
 /// number, a path or a search, a file chosen in a path's dialog, or the end of a slider's or a number's drag.
 static inline bool Ui_Submitted(const char *id)
@@ -1521,8 +1591,8 @@ static inline usz Ui__CountChosen(const bool *chosen, usz count)
     return found;
 }
 
-/// @brief Takes what a press chose in a list of which several items may be chosen: the item alone, with Ctrl it is added or taken out, and with Shift
-/// every item from the one chosen first to it.
+/// @brief Takes what a press chose in a list or a table of which several items may be chosen: the item alone, with Ctrl it is added or taken out, and
+/// with Shift every item from the one chosen first to it.
 /// @return Whether it changed the choice, which a press on the only chosen item does not.
 static inline bool Ui__TakeChosen(i32 *selected, bool *chosen, usz count, const char *id)
 {
@@ -1579,28 +1649,34 @@ static inline bool Ui__TakeChosen(i32 *selected, bool *chosen, usz count, const 
     return !stays || *selected != was || Ui__CountChosen(chosen, count) != wasCount;
 }
 
-/// @brief Opens a list of which several items may be chosen, as Lua's whose selected is a list. chosen says of each of the list's count items whether it
-/// is, and selected is the one chosen first, from 1, which the arrows and Shift go on from; 0 for none. A press writes both, and UI_CHANGED says so.
-static inline void Ui_OpenListMany(i32 *selected, bool *chosen, usz count, const UiProps *props)
+/// @brief Writes the numbers of the chosen items into a list's or a table's description, the one chosen first before the others.
+static inline void Ui__SetChosen(ECSValue *description, i32 selected, const bool *chosen, usz count)
 {
-    Ui__Note(Ui_current->changed, props->id, Ui__TakeChosen(selected, chosen, count, props->id));
-    ECSValue *numbers = Ui_SetTable(Ui_Open("list", props), "selected");
-    ECSValue *item = *selected >= 1 && (usz)*selected <= count && chosen[*selected - 1] ? Ui_AddItem(numbers) : nullptr;
+    ECSValue *numbers = Ui_SetTable(description, "selected");
+    ECSValue *item = selected >= 1 && (usz)selected <= count && chosen[selected - 1] ? Ui_AddItem(numbers) : nullptr;
 
     if (item != nullptr)
     {
-        ECSValue_SetNumber(item, *selected);
+        ECSValue_SetNumber(item, selected);
     }
 
     for (usz i = 0; i < count; i++)
     {
-        item = chosen[i] && (i32)i + 1 != *selected ? Ui_AddItem(numbers) : nullptr;
+        item = chosen[i] && (i32)i + 1 != selected ? Ui_AddItem(numbers) : nullptr;
 
         if (item != nullptr)
         {
             ECSValue_SetNumber(item, (f64)(i + 1));
         }
     }
+}
+
+/// @brief Opens a list of which several items may be chosen, as Lua's whose selected is a list. chosen says of each of the list's count items whether it
+/// is, and selected is the one chosen first, from 1, which the arrows and Shift go on from; 0 for none. A press writes both, and UI_CHANGED says so.
+static inline void Ui_OpenListMany(i32 *selected, bool *chosen, usz count, const UiProps *props)
+{
+    Ui__Note(Ui_current->changed, props->id, Ui__TakeChosen(selected, chosen, count, props->id));
+    Ui__SetChosen(Ui_Open("list", props), *selected, chosen, count);
 }
 
 /// @brief Opens a section: a heading of a title with an arrow, over the next descriptions, until Ui_Close. Whether it is open is in open, which a
@@ -1681,16 +1757,10 @@ static inline bool Ui_OpenedDropdown(const char *id, f32 *retX, f32 *retY)
     return true;
 }
 
-/// @brief A table: its columns, which end with one whose id is nullptr, and its rows' cells, a text for each column, row after row. The chosen row,
-/// from 1, is in selected; 0 for none. The props' sort and ascending show the arrow of the column the rows are sorted by; the plugin sorts the rows.
-/// @return Whether a press chose another row.
-static inline bool Ui_Table(i32 *selected, const UiColumn *columns, const char *const *cells, usz rowCount, const UiProps *props)
+/// @brief Describes a table of columns and rows, and gives its description, or nullptr if memory runs out.
+static inline ECSValue *Ui__AddTable(const UiColumn *columns, const char *const *cells, usz rowCount, const UiProps *props)
 {
-    i32 was = *selected;
-    *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui__TakeSelect(props->id), "value"), *selected);
-    UiProps chosen = *props;
-    chosen.selected = *selected;
-    ECSValue *description = Ui_Add("table", &chosen);
+    ECSValue *description = Ui_Add("table", props);
     ECSValue *columnList = Ui_SetTable(description, "columns");
     ECSValue *rowList = Ui_SetTable(description, "rows");
     usz columnCount = 0;
@@ -1727,7 +1797,29 @@ static inline bool Ui_Table(i32 *selected, const UiColumn *columns, const char *
         }
     }
 
+    return description;
+}
+
+/// @brief A table: its columns, which end with one whose id is nullptr, and its rows' cells, a text for each column, row after row. The chosen row,
+/// from 1, is in selected; 0 for none. The props' sort and ascending show the arrow of the column the rows are sorted by; the plugin sorts the rows.
+/// @return Whether a press chose another row.
+static inline bool Ui_Table(i32 *selected, const UiColumn *columns, const char *const *cells, usz rowCount, const UiProps *props)
+{
+    i32 was = *selected;
+    *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(Ui__TakeSelect(props->id), "value"), *selected);
+    UiProps chosen = *props;
+    chosen.selected = *selected;
+    (void)Ui__AddTable(columns, cells, rowCount, &chosen);
     return Ui__Note(Ui_current->changed, props->id, *selected != was);
+}
+
+/// @brief A table of which several rows may be chosen: chosen says of each row whether it is, and selected is the one chosen first, as Ui_OpenListMany's.
+/// @return Whether a press changed the choice.
+static inline bool Ui_TableMany(i32 *selected, bool *chosen, const UiColumn *columns, const char *const *cells, usz rowCount, const UiProps *props)
+{
+    bool changed = Ui__TakeChosen(selected, chosen, rowCount, props->id);
+    Ui__SetChosen(Ui__AddTable(columns, cells, rowCount, props), *selected, chosen, rowCount);
+    return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
 /// @brief The id of the column whose title of the table with an id was clicked since the last draw, or nullptr. It is valid until the next take.
@@ -1819,25 +1911,22 @@ static inline const UiTreeMark *Ui_FindTreeMark(const UiTreeNode *node, const ch
     return nullptr;
 }
 
-/// @brief A tree of nodes, which end with one whose id is nullptr, which builds only the rows in view and near it. selected points to the chosen node's id, one of the nodes' own, or nullptr; a
-/// click on a node's arrow writes its new state into its open, and a click on a node's mark writes its new state into its on.
-/// @return Whether it wrote another value into any of them: another chosen node, a node opened or closed, or a mark turned, which UI_CHANGED says too.
-static inline bool Ui_Tree(const char **selected, const UiTreeNode *nodes, const UiProps *props)
+/// @brief Takes the node of a tree that was opened or closed since the last draw into its open, and the mark that was turned into its on.
+/// @return Whether it wrote another value into either.
+static inline bool Ui__TakeTurned(const UiTreeNode *nodes, const char *id)
 {
-    const UiTreeNode *chosen = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(Ui__TakeSelect(props->id), "value"), nullptr));
-    bool changed = chosen != nullptr && chosen->id != *selected;
-    *selected = chosen != nullptr ? chosen->id : *selected;
-    const ECSValue *toggled = Ui_Take(props->id, "onToggle");
+    bool changed = false;
+    const ECSValue *toggled = Ui_Take(id, "onToggle");
     const UiTreeNode *opened = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(toggled, "value"), nullptr));
 
     if (opened != nullptr && opened->open != nullptr)
     {
         bool open = ECSValue_GetBool(ECSValue_GetTableField(toggled, "open"), false);
-        changed = changed || open != *opened->open;
+        changed = open != *opened->open;
         *opened->open = open;
     }
 
-    const ECSValue *marked = Ui_Take(props->id, "onMark");
+    const ECSValue *marked = Ui_Take(id, "onMark");
     const UiTreeMark *mark = Ui_FindTreeMark(Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(marked, "value"), nullptr)),
                                              ECSValue_GetString(ECSValue_GetTableField(marked, "mark"), nullptr));
 
@@ -1848,8 +1937,150 @@ static inline bool Ui_Tree(const char **selected, const UiTreeNode *nodes, const
         *mark->on = on;
     }
 
+    return changed;
+}
+
+/// @brief A tree of nodes, which end with one whose id is nullptr, which builds only the rows in view and near it. selected points to the chosen node's id, one of the nodes' own, or nullptr; a
+/// click on a node's arrow writes its new state into its open, and a click on a node's mark writes its new state into its on.
+/// @return Whether it wrote another value into any of them: another chosen node, a node opened or closed, or a mark turned, which UI_CHANGED says too.
+static inline bool Ui_Tree(const char **selected, const UiTreeNode *nodes, const UiProps *props)
+{
+    const UiTreeNode *chosen = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(Ui__TakeSelect(props->id), "value"), nullptr));
+    bool changed = chosen != nullptr && chosen->id != *selected;
+    *selected = chosen != nullptr ? chosen->id : *selected;
+    changed = Ui__TakeTurned(nodes, props->id) || changed;
     ECSValue *description = Ui_Add("tree", props);
     Ui_SetString(description, "selected", *selected);
+    Ui_AddTreeNodes(Ui_SetTable(description, "nodes"), Ui_SetTable(description, "open"), nodes);
+    return Ui__Note(Ui_current->changed, props->id, changed);
+}
+
+/// @brief Whether a node is chosen, in a tree of which several may be.
+static inline bool Ui__IsChosen(const UiTreeNode *node)
+{
+    return node != nullptr && node->chosen != nullptr && *node->chosen;
+}
+
+/// @brief How many nodes among nodes and their children are chosen; with clear, it takes them out.
+static inline usz Ui__CountChosenNodes(const UiTreeNode *nodes, bool clear)
+{
+    usz found = 0;
+
+    for (const UiTreeNode *node = nodes; node != nullptr && node->id != nullptr; node++)
+    {
+        if (Ui__IsChosen(node))
+        {
+            found++;
+            *node->chosen = !clear;
+        }
+
+        found += Ui__CountChosenNodes(node->children, clear);
+    }
+
+    return found;
+}
+
+/// @brief The first chosen node among nodes and their children, in the order they show, or nullptr.
+static inline const UiTreeNode *Ui__FirstChosenNode(const UiTreeNode *nodes)
+{
+    const UiTreeNode *found = nullptr;
+
+    for (const UiTreeNode *node = nodes; found == nullptr && node != nullptr && node->id != nullptr; node++)
+    {
+        found = Ui__IsChosen(node) ? node : Ui__FirstChosenNode(node->children);
+    }
+
+    return found;
+}
+
+/// @brief Adds the ids of the chosen nodes among nodes and their children to a list, but one, which stands before them.
+static inline void Ui__AddChosenNodes(ECSValue *list, const UiTreeNode *nodes, const char *but)
+{
+    for (const UiTreeNode *node = nodes; node != nullptr && node->id != nullptr; node++)
+    {
+        if (Ui__IsChosen(node) && (but == nullptr || strcmp(node->id, but) != 0))
+        {
+            Ui_AddString(list, node->id);
+        }
+
+        Ui__AddChosenNodes(list, node->children, but);
+    }
+}
+
+/// @brief Takes what a press chose in a tree of which several nodes may be chosen, as Ui__TakeChosen does in a list.
+/// @return Whether it changed the choice.
+static inline bool Ui__TakeChosenNodes(const char **selected, const UiTreeNode *nodes, const char *id)
+{
+    const ECSValue *chose = Ui__TakeSelect(id);
+    const UiTreeNode *pressed = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetTableField(chose, "value"), nullptr));
+    const char *how = ECSValue_GetString(ECSValue_GetTableField(chose, "how"), "");
+
+    if (pressed == nullptr || pressed->chosen == nullptr)
+    {
+        return false;
+    }
+
+    if (strcmp(how, "toggle") == 0)
+    {
+        *pressed->chosen = !*pressed->chosen;
+        *selected = *pressed->chosen ? pressed->id : *selected;
+
+        // the first of those left stands for one that was taken out
+        if (!Ui__IsChosen(Ui_FindTreeNode(nodes, *selected)))
+        {
+            const UiTreeNode *first = Ui__FirstChosenNode(nodes);
+            *selected = first != nullptr ? first->id : nullptr;
+        }
+
+        return true;
+    }
+
+    // the choice is the node, and with Shift those between; it stays when each of these was chosen, and as many were
+    const ECSValue *between = strcmp(how, "range") == 0 ? ECSValue_GetTableField(chose, "between") : nullptr;
+    const char *was = *selected;
+    bool stays = *pressed->chosen;
+
+    for (usz i = 0; i < ECSValue_GetListCount(between); i++)
+    {
+        const UiTreeNode *node = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetListItem(between, i), nullptr));
+        stays = stays && (node == nullptr || node->chosen == nullptr || *node->chosen);
+    }
+
+    const usz wasCount = Ui__CountChosenNodes(nodes, true);
+    *pressed->chosen = true;
+    *selected = between == nullptr ? pressed->id : *selected;
+
+    for (usz i = 0; i < ECSValue_GetListCount(between); i++)
+    {
+        const UiTreeNode *node = Ui_FindTreeNode(nodes, ECSValue_GetString(ECSValue_GetListItem(between, i), nullptr));
+
+        if (node != nullptr && node->chosen != nullptr)
+        {
+            *node->chosen = true;
+            *selected = i == 0 ? node->id : *selected;
+        }
+    }
+
+    return !stays || was == nullptr || strcmp(was, *selected) != 0 || Ui__CountChosenNodes(nodes, false) != wasCount;
+}
+
+/// @brief A tree as Ui_Tree's of which several nodes may be chosen: each node's chosen says whether it is, and selected points to the id of the one
+/// chosen first, which the arrows and Shift go on from, or nullptr.
+/// @return Whether it wrote another value into any of them, as Ui_Tree says.
+static inline bool Ui_TreeMany(const char **selected, const UiTreeNode *nodes, const UiProps *props)
+{
+    bool changed = Ui__TakeChosenNodes(selected, nodes, props->id);
+    changed = Ui__TakeTurned(nodes, props->id) || changed;
+    ECSValue *description = Ui_Add("tree", props);
+    ECSValue *ids = Ui_SetTable(description, "selected");
+    const UiTreeNode *first = Ui_FindTreeNode(nodes, *selected);
+
+    if (Ui__IsChosen(first))
+    {
+        Ui_AddString(ids, first->id);
+    }
+
+    Ui__AddChosenNodes(ids, nodes, *selected);
     Ui_AddTreeNodes(Ui_SetTable(description, "nodes"), Ui_SetTable(description, "open"), nodes);
     return Ui__Note(Ui_current->changed, props->id, changed);
 }
@@ -2118,6 +2349,12 @@ static inline const char *Ui_OpenedBlock(const char *id)
 #define UI_COLOR(buffer, capacity, ...) Ui_Color((buffer), (capacity), &(UiProps){__VA_ARGS__})
 #define UI_TABLE(selected, columns, cells, rowCount, ...) Ui_Table((selected), (columns), (cells), (rowCount), &(UiProps){__VA_ARGS__})
 #define UI_TREE(selected, nodes, ...) Ui_Tree((selected), (nodes), &(UiProps){__VA_ARGS__})
+// a table and a tree of which several rows or nodes may be chosen: chosen points to a bool for each row, and each node has its own; selected is the
+// one chosen first
+#define UI_TABLE_MANY(selected, chosen, columns, cells, rowCount, ...) Ui_TableMany((selected), (chosen), (columns), (cells), (rowCount), &(UiProps){__VA_ARGS__})
+#define UI_TREE_MANY(selected, nodes, ...) Ui_TreeMany((selected), (nodes), &(UiProps){__VA_ARGS__})
+// a graph's values hold a number for each of .colors, or one without them, bar after bar, for count bars
+#define UI_GRAPH(values, count, ...) Ui_Graph((values), (count), &(UiProps){__VA_ARGS__})
 #define UI_SEPARATOR(...) ((void)Ui_Add("separator", &(UiProps){__VA_ARGS__}))
 #define UI_SPACE(...) ((void)Ui_Add("space", &(UiProps){__VA_ARGS__}))
 #define UI_IMAGE(path, ...) Ui_SetString(Ui_Add("image", &(UiProps){__VA_ARGS__}), "value", (path))

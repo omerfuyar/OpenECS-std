@@ -488,7 +488,7 @@ ecs.service.register({
   },
   graph = {
     sig = "value<ui.Element>(value<ui.GraphValue[]> values, value<ui.GraphProps?> props)",
-    doc = "Bars of numbers, such as times; Lua only\n"
+    doc = "Bars of numbers, such as times\n"
         .. "@param values The bars, the oldest on the left: each a number, or a list of numbers that stack, each in its colour\n"
         .. "@param props The graph's properties (ui.GraphProps)\n"
         .. "@return The graph",

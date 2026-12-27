@@ -374,7 +374,6 @@ local function paintTyped(node, surface, state)
   draw.roundedOutline(surface, box.x, box.y, box.width, box.height, size.radius, 1, not valid and "error" or editing and "accent" or "frame")
 end
 
--- down when open, right when closed, and up with up
 -- the sum of a graph's value: a number, or the parts of a stacked bar
 local function graphTotal(value)
   if type(value) == "number" then
@@ -665,6 +664,7 @@ for name, rows in pairs(dofile(ecs.plugin.folder .. "icons.lua")) do
   inside.registerIcon(name, rows)
 end
 
+-- a small triangle: down when open, right when closed, up with up and left with left
 local function paintDisclosure(node, surface)
   local box = node.layout
   local half, x, y = size.checkSize / 4, box.x + box.width / 2, box.y + box.height / 2
