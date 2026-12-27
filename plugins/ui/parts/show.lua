@@ -684,6 +684,10 @@ function services.forget(panel)
     panels[panel].tooltipTimer:stop()
   end
 
+  if panels[panel] then
+    inside.stopEdge(panels[panel])
+  end
+
   -- the textures of the images that only this panel showed are freed, and its components' states go
   if panels[panel] then
     onGpu.keep(panels[panel].textures, nil)
