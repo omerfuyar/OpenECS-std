@@ -220,9 +220,10 @@ end
 
 -- gives a binding's function another key in its scope; its row stays the chosen one, though its key names it
 function Keys:rebind(binding, key)
+  local label = ecs.key.label(key)
   local chosen = rowId(binding) == self.chosen
 
-  if key ~= binding.label then
+  if label ~= binding.label then
     self:setKey(binding.scope, key, binding["function"])
     self:unbind(binding)
   end
@@ -230,7 +231,7 @@ function Keys:rebind(binding, key)
   self:refresh()
 
   for _, other in ipairs(chosen and self.bindings or {}) do
-    if other.scope == binding.scope and other.label == key and other["function"] == binding["function"] then
+    if other.scope == binding.scope and other.label == label and other["function"] == binding["function"] then
       self.chosen = rowId(other)
     end
   end

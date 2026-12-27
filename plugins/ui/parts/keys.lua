@@ -85,7 +85,8 @@ local function captureKey(panel, state, node, event)
     return event.type == "keyUp" or event.type == "text"
   end
 
-  if event.key ~= "Escape" and combination(event) ~= node.text then
+  -- the element shows its key's label, which may be another text of the same key, such as Comma
+  if event.key ~= "Escape" and ecs.key.label(combination(event)) ~= node.text then
     call(node.onChange, combination(event))
   end
 
