@@ -190,11 +190,12 @@ struct UiProps
     i32 selected;                  // a list's chosen item, or a gradient's chosen stop, from 1; UI_LIST and UI_GRADIENT set it
     i32 count;                     // a long list's number of items, when it describes only the items that ui's range gives
     i32 first;                     // the number of a long list's first described item, from 1, as ui's range gives it
-    bool onClick;                  // a column or row that is clicked like a button, which UI_CLICKED takes, or a list, table or tree whose items are
-                                   // clicked, with a click, or Return without onOpen, which UI_CLICKED_ITEM and UI_CLICKED_NODE take
-    bool onOpen;                   // a list, table, tree or board whose items or blocks are opened, with a double click or Return; UI_OPENED,
-                                   // UI_OPENED_NODE and UI_OPENED_BLOCK take it; or a panel's dropdown that opens a menu of the tool's own in
-                                   // place of its choices, with a click or Return; UI_OPENED_DROPDOWN takes it
+    bool onClick;                  // a column or row that is clicked like a button, which UI_CLICKED takes, or a list, table or tree that is opened to
+                                   // pick one thing, whose items are clicked, with a click, or Return without onOpen; UI_CLICKED_ITEM and
+                                   // UI_CLICKED_NODE take it
+    bool onOpen;                   // a list, table, tree or board that is worked on, whose items or blocks are opened, with a double click or
+                                   // Return; UI_OPENED, UI_OPENED_NODE and UI_OPENED_BLOCK take it; or a panel's dropdown that opens a menu of the
+                                   // tool's own in place of its choices, with a click or Return; UI_OPENED_DROPDOWN takes it
     bool onCancel;                 // a field whose every edit ends: UI_SUBMITTED takes a changed text, also when the user leaves the field, and UI_CANCELLED
                                    // the end without one
     bool onSort;                   // a table whose titles are clicked to sort; UI_SORTED takes the column

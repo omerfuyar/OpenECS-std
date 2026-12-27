@@ -100,8 +100,8 @@
 ---@field first? integer The number of a long list's first child, from 1, as ui.range gives it.
 ---@field anchor? "start"|"end" Keeps the list's place as its items change: at this edge it stays there, so new items there show, and scrolled elsewhere the item at the top of its view stays in place. A scroll of the user's wins.
 ---@field onSelect? fun(item: integer, how: "toggle"|"range"|nil, between: integer[]?) A press on an item gives its number; with Ctrl, how is "toggle", and with Shift "range", with the numbers from the first chosen item to it.
----@field onClick? fun(item: integer) A click on an item gives its number, and Return too when the list has no onOpen.
----@field onOpen? fun(item: integer) A double click on an item, or Return, gives its number.
+---@field onClick? fun(item: integer) A click on an item gives its number, and Return too when the list has no onOpen: for a list that is opened to pick one thing.
+---@field onOpen? fun(item: integer) A double click on an item, or Return, gives its number: for a list that is worked on.
 ---@field onMenu? fun(item: integer?, x: number, y: number) A right click gives the item under it, which a right press chose if it was not, or nil beside the items, and the place.
 ---@field onDrag? fun(item: integer): string?, any A press on an item and a move of the drag threshold give the item; the type and the value that it gives are dragged as the core's data, and nil drags nothing.
 ---@field onDrop? fun(item: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) Data dropped on an item gives it, and whether it landed on its upper or lower half, or its left or right one with columns, or the place that onDragOver gave; nil and nil beside the items.
