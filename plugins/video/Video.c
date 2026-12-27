@@ -194,8 +194,9 @@ static VideoVideo *VideoOpen(const char *path, const char **retError)
 {
     *retError = nullptr;
     char *full = nullptr;
-    plm_t *decoder = ECSPath_GetFull(&full, path) ? nullptr : plm_create_with_filename(full);
-    free(full);
+    FILE *file = ECSPath_GetFull(&full, path) ? nullptr : CommonOpenFile(full, "rb");
+    ECSPath_Free(full);
+    plm_t *decoder = file == nullptr ? nullptr : plm_create_with_file(file, true);
 
     if (decoder == nullptr || !plm_probe(decoder, (size_t)5000 * 1024) || plm_get_num_video_streams(decoder) == 0)
     {

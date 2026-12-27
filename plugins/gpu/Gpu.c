@@ -539,6 +539,15 @@ static void *GpuNewShader(const ECSValue *desc, const char **retError)
         .uniformCount = givenUniforms == nullptr ? uniformCount : (u32)SHUMax(0, ECSValue_GetInteger(givenUniforms, 0)),
         .samplerCount = givenSamplers == nullptr ? samplerCount : (u32)SHUMax(0, ECSValue_GetInteger(givenSamplers, 0)),
     };
+    // a draw gives a stage no more than that (OpenECS DESIGN 5.5)
+    if (shaderDesc.uniformCount > 1 || shaderDesc.samplerCount > (vertex ? 0U : 1U))
+    {
+        ECS_Fail(GPU.plugin, retError, "A %s shader reads one uniform block at most and %s, but this one reads %u and %u", stage,
+                 vertex ? "no texture" : "one texture at most", shaderDesc.uniformCount, shaderDesc.samplerCount);
+        free(made);
+        return nullptr;
+    }
+
     ECSGpuShader shader = nullptr;
     SHUResult result = ECSGpu_CreateShader(GPU.plugin, &shader, &shaderDesc, retError);
     free(made);
@@ -740,9 +749,9 @@ static void GpuFlush(void)
             .clip = {GPU.look.clip.x, GPU.look.clip.y, GPU.look.clip.width, GPU.look.clip.height},
         };
 
-        if (draw.pipeline != nullptr)
+        if (draw.pipeline != nullptr && ECSGpu_Draw(GPU.surface, &draw))
         {
-            (void)ECSGpu_Draw(GPU.surface, &draw);
+            ECS_LogWarn(GPU.plugin, "Some shapes are not drawn.");
         }
     }
 
@@ -1506,7 +1515,11 @@ static SHUResult GpuFillGlyphs(ECSValue *retGlyphs, SHUSlice glyphs, f32 width, 
     // glyphs that are new take their places first, as they may need one more texture
     for (usz i = 0; i < glyphs.size / sizeof(GpuPlace); i++)
     {
-        (void)GpuFindOrPlaceGlyph(places[i].glyph);
+        // an underline or a strike is a filled rectangle, and no glyph
+        if (places[i].glyph != 0)
+        {
+            (void)GpuFindOrPlaceGlyph(places[i].glyph);
+        }
     }
 
     for (i32 atlas = 1; atlas <= arrlen(GPU.atlases); atlas++)
@@ -1741,7 +1754,11 @@ static void GpuDraw(ECSSurface *surface, void *pipeline, const ECSValue *draw)
     if (count > 0)
     {
         GpuFlush();
-        (void)ECSGpu_Draw(surface, &drawn);
+
+        if (ECSGpu_Draw(surface, &drawn))
+        {
+            ECS_LogWarn(GPU.plugin, "A pipeline does not draw.");
+        }
     }
 }
 

@@ -257,13 +257,19 @@ local function step(setting, direction)
   end
 end
 
+-- the id of a part of an entry's row: its "value", its "name" or its button to "remove" it. An entry may have any name, so it comes last; the row that
+-- Add asks for has none
+local function entryId(setting, part, name)
+  return name and ("value:%s:%s:%s"):format(setting.name, part, name) or ("value:%s:new:%s"):format(setting.name, part)
+end
+
 -- puts an empty row at the end of a setting's entries, and gives it the keys; it is an entry once its value, and in a table its name, is typed
 function Settings:add(setting)
   if not self.adding or self.adding.setting ~= setting.name then
     self.adding = { setting = setting.name, name = "", value = "" }
   end
 
-  ui.edit(self.panel, ("value:%s:new%s"):format(setting.name, setting.type == "table" and ":name" or ""))
+  ui.edit(self.panel, entryId(setting, setting.type == "table" and "name" or "value"))
   self.panel:redraw()
 end
 
@@ -303,7 +309,6 @@ function Settings:entries(setting)
 
   -- a row of an entry, or of the one that Add asks for, which has no name in the value yet
   local function row(name, text)
-    local rowId = id .. ":" .. (name or "new")
     local adding = self.adding
 
     -- sets the row's entry, once it has a name and a value that can be taken
@@ -329,7 +334,7 @@ function Settings:entries(setting)
 
     return ui.row({ gap = 4, align = "center" }, {
       named and ui.field(name or adding.name, {
-        id = rowId .. ":name",
+        id = entryId(setting, "name", name),
         grow = 1,
         placeholder = "Name",
         onChange = not name and function(typed)
@@ -342,7 +347,7 @@ function Settings:entries(setting)
 
           -- Return in the new row's name goes on to its value; false, as the field that types is that one now
           if adding.value == "" and typed ~= "" then
-            ui.edit(self.panel, rowId)
+            ui.edit(self.panel, entryId(setting, "value"))
             return false
           end
 
@@ -350,7 +355,7 @@ function Settings:entries(setting)
         end,
       }) or false,
       ui.field(text, {
-        id = rowId,
+        id = entryId(setting, "value", name),
         grow = named and 2 or 1,
         placeholder = "Value",
         onSubmit = function(typed)
@@ -365,7 +370,7 @@ function Settings:entries(setting)
         end,
       }),
       ui.button("×", {
-        id = rowId .. ":remove",
+        id = entryId(setting, "remove", name),
         tooltip = "Remove",
         onClick = function()
           self.problems[setting.name] = nil
@@ -661,25 +666,13 @@ function Settings:saveState()
   return { selected = self.chosen, forTool = self.forTool or nil }
 end
 
--- for a test: where the parts of each entry's row are, by its name in a table or its place in a list, and of the row that Add puts there, "new"; nil for
--- a setting without entries
-function Settings:entryRects(setting)
-  if type(setting.value) ~= "table" then
-    return nil
-  end
-
-  local rects, names = {}, { "new" }
-
-  for name in pairs(setting.value) do
-    names[#names + 1] = name
-  end
-
-  for _, name in ipairs(names) do
-    local id = ("value:%s:%s"):format(setting.name, name)
-    rects[name] = { name = ui.rect(self.panel, id .. ":name"), value = ui.rect(self.panel, id), remove = ui.rect(self.panel, id .. ":remove") }
-  end
-
-  return rects
+-- for a test: where the parts of an entry's row are, or without a name those of the row that Add puts there
+function Settings:entryRects(setting, name)
+  return {
+    name = ui.rect(self.panel, entryId(setting, "name", name)),
+    value = ui.rect(self.panel, entryId(setting, "value", name)),
+    remove = ui.rect(self.panel, entryId(setting, "remove", name)),
+  }
 end
 
 -- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
@@ -690,6 +683,17 @@ function Settings:testState()
   -- its control, its Reset and the bar's choice of what a change is for are
   local row, list = chosen and ui.rect(self.panel, "row:" .. chosen.name), ui.rect(self.panel, "list")
   local inView = row ~= nil and list ~= nil and row.y >= list.y and row.y + row.height <= list.y + list.height
+  local entries
+
+  -- the rows of a setting with entries, by an entry's name in a table or its place in a list
+  if chosen and type(chosen.value) == "table" then
+    entries = {}
+
+    for name in pairs(chosen.value) do
+      entries[name] = self:entryRects(chosen, name)
+    end
+  end
+
   return {
     selected = self.chosen,
     name = chosen and inWords(chosen.name),
@@ -697,7 +701,8 @@ function Settings:testState()
     inView = inView,
     row = row,
     control = chosen and ui.rect(self.panel, "value:" .. chosen.name),
-    entries = chosen and self:entryRects(chosen),
+    entries = entries,
+    adding = entries and self:entryRects(chosen),
     reset = chosen and ui.rect(self.panel, "reset:" .. chosen.name),
     scope = ui.rect(self.panel, "scope"),
   }

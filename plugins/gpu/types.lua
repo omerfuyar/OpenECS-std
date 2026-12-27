@@ -16,8 +16,8 @@
 ---@field dxil? string|string.buffer|ffi.cdata* DXIL bytes.
 ---@field msl? string MSL source.
 ---@field entry? string The function the stage starts in; "main" if missing.
----@field uniforms? integer How many uniform blocks it reads; counted from GLSL or SPIR-V if missing, else 0. A draw gives the first one.
----@field samplers? integer How many textures it samples; counted from GLSL or SPIR-V if missing, else 0. A draw gives the first one.
+---@field uniforms? integer How many uniform blocks it reads, one at most; counted from GLSL or SPIR-V if missing, else 0.
+---@field samplers? integer How many textures it samples, one at most, and none in a vertex shader; counted from GLSL or SPIR-V if missing, else 0.
 
 ---A pipeline: two shaders, and how vertices and primitives are drawn.
 ---@class gpu.PipelineDesc

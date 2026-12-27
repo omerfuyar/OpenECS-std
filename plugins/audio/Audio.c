@@ -87,31 +87,80 @@ static bool AudioEndsWith(const char *text, const char *suffix)
 
 #pragma region Decoders
 
+#ifdef _WIN32
+// the libraries open a path in UTF-8 on Windows only in wide characters
+static bool AudioOpenWav(drwav *retWav, const char *path)
+{
+    wchar_t *widePath = CommonWidenPath(path);
+    bool opened = widePath != nullptr && drwav_init_file_w(retWav, widePath, nullptr);
+    free(widePath);
+    return opened;
+}
+
+static bool AudioOpenMp3(drmp3 *retMp3, const char *path)
+{
+    wchar_t *widePath = CommonWidenPath(path);
+    bool opened = widePath != nullptr && drmp3_init_file_w(retMp3, widePath, nullptr);
+    free(widePath);
+    return opened;
+}
+
+static drflac *AudioOpenFlac(const char *path)
+{
+    wchar_t *widePath = CommonWidenPath(path);
+    drflac *flac = widePath == nullptr ? nullptr : drflac_open_file_w(widePath, nullptr);
+    free(widePath);
+    return flac;
+}
+#else
+static bool AudioOpenWav(drwav *retWav, const char *path)
+{
+    return drwav_init_file(retWav, path, nullptr);
+}
+
+static bool AudioOpenMp3(drmp3 *retMp3, const char *path)
+{
+    return drmp3_init_file(retMp3, path, nullptr);
+}
+
+static drflac *AudioOpenFlac(const char *path)
+{
+    return drflac_open_file(path, nullptr);
+}
+#endif
+
+static stb_vorbis *AudioOpenOgg(const char *path)
+{
+    // stb_vorbis closes the file, also when it cannot read it
+    FILE *file = CommonOpenFile(path, "rb");
+    return file == nullptr ? nullptr : stb_vorbis_open_file(file, true, nullptr, nullptr);
+}
+
 /// @brief Opens a sound file's decoder, by the file's extension.
 /// @return false if the file cannot be read, or has no channels or rate.
 static bool AudioOpenDecoder(AudioDecoder *retDecoder, const char *path)
 {
     *retDecoder = (AudioDecoder){0};
 
-    if (AudioEndsWith(path, ".wav") && drwav_init_file(&retDecoder->file.wav, path, nullptr))
+    if (AudioEndsWith(path, ".wav") && AudioOpenWav(&retDecoder->file.wav, path))
     {
         retDecoder->format = AudioFormat_Wav;
         retDecoder->channels = retDecoder->file.wav.channels;
         retDecoder->rate = retDecoder->file.wav.sampleRate;
     }
-    else if (AudioEndsWith(path, ".mp3") && drmp3_init_file(&retDecoder->file.mp3, path, nullptr))
+    else if (AudioEndsWith(path, ".mp3") && AudioOpenMp3(&retDecoder->file.mp3, path))
     {
         retDecoder->format = AudioFormat_Mp3;
         retDecoder->channels = retDecoder->file.mp3.channels;
         retDecoder->rate = retDecoder->file.mp3.sampleRate;
     }
-    else if (AudioEndsWith(path, ".flac") && (retDecoder->file.flac = drflac_open_file(path, nullptr)) != nullptr)
+    else if (AudioEndsWith(path, ".flac") && (retDecoder->file.flac = AudioOpenFlac(path)) != nullptr)
     {
         retDecoder->format = AudioFormat_Flac;
         retDecoder->channels = retDecoder->file.flac->channels;
         retDecoder->rate = retDecoder->file.flac->sampleRate;
     }
-    else if (AudioEndsWith(path, ".ogg") && (retDecoder->file.ogg = stb_vorbis_open_filename(path, nullptr, nullptr)) != nullptr)
+    else if (AudioEndsWith(path, ".ogg") && (retDecoder->file.ogg = AudioOpenOgg(path)) != nullptr)
     {
         stb_vorbis_info info = stb_vorbis_get_info(retDecoder->file.ogg);
         retDecoder->format = AudioFormat_Ogg;

@@ -1225,7 +1225,10 @@ function Files:grid()
           self:select(i, how, between)
         end,
         onOpen = function(i)
-          self:openEntry(tiles[i])
+          -- a press on a new file's tile takes the tile away, and the second press of a double click may come before the panel shows it
+          if tiles[i] then
+            self:openEntry(tiles[i])
+          end
         end,
         onMenu = function(i)
           local id = i and tiles[i]

@@ -859,7 +859,7 @@ static void DrawDrawImage(ECSSurface *surface, void *imageHandle, f32 x, f32 y, 
 #pragma region Text
 
 /// @brief Finds a font file, whose relative path starts at the executable's folder.
-/// @return The full path, to free with SDL_free, or nullptr if no font can be opened there; SDL_GetError says why.
+/// @return The full path, to free with ECSPath_Free, or nullptr if no font can be opened there; SDL_GetError says why.
 static char *DrawFindFontFile(const char *file)
 {
     char *path = nullptr;
@@ -867,7 +867,7 @@ static char *DrawFindFontFile(const char *file)
 
     if (font == nullptr)
     {
-        SDL_free(path);
+        ECSPath_Free(path);
         return nullptr;
     }
 
@@ -892,13 +892,13 @@ static bool DrawCheckFont(const ECSValue *value, void *data, const char **retWhy
         *retWhy = DRAW.fontProblem;
     }
 
-    SDL_free(path);
+    ECSPath_Free(path);
     return taken;
 }
 
 /// @brief Finds the file of a font name: "ui" is the core's font, "mono" the setting draw.monoFont, and anything else a path. When a setting's font went away since it was checked, its default
 /// takes the place.
-/// @return The path, to free with SDL_free, or nullptr if no font can be opened there; SDL_GetError says why.
+/// @return The path, to free with ECSPath_Free, or nullptr if no font can be opened there; SDL_GetError says why.
 static char *DrawFontPath(const char *name)
 {
     bool mono = SDL_strcmp(name, "mono") == 0;
@@ -1104,7 +1104,7 @@ static void DrawFontsChanged(void *data)
         if (path != nullptr)
         {
             DrawCloseSizes(DRAW.fonts[i]);
-            SDL_free(DRAW.fonts[i]->path);
+            ECSPath_Free(DRAW.fonts[i]->path);
             DRAW.fonts[i]->path = path;
         }
     }
@@ -1639,7 +1639,7 @@ static void DrawFree(void *data)
     {
         DrawCloseSizes(DRAW.fonts[i]);
         SDL_free(DRAW.fonts[i]->name);
-        SDL_free(DRAW.fonts[i]->path);
+        ECSPath_Free(DRAW.fonts[i]->path);
         SDL_free(DRAW.fonts[i]);
     }
 
