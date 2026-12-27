@@ -563,7 +563,9 @@ local function handlePointerDown(panel, state, event, x, y)
 
   -- a press on a list's item chooses it, also one that is chosen already, so a tool that shows the choice elsewhere shows it again; the element under
   -- the pointer still gets the press. A tree's mark keeps the choice.
-  local item = find(root, x, y, isListItem)
+  local item = find(root, x, y, function(node)
+    return isListItem(node) and not node.list.disabled
+  end)
   local keeps = find(root, x, y, function(node)
     return node.keepsChoice == true
   end)
@@ -585,7 +587,7 @@ local function handlePointerDown(panel, state, event, x, y)
 
   -- another element with onDrag, such as a board's pin, drags as an item does
   local source = not state.itemDrag and find(root, x, y, function(candidate)
-    return candidate.onDrag ~= nil and not isList(candidate)
+    return candidate.onDrag ~= nil and not isList(candidate) and not candidate.disabled
   end)
 
   if source then
@@ -789,35 +791,28 @@ local function noteDrop(panel, state, text, x, y)
   end
 end
 
--- data dropped on the panel goes to the innermost element under it with onDrop; a list gives its item under the place, or nil beside its
--- items, and where on the item it landed: before it in its upper half and after it in its lower half, or in its left and its right half in a list
--- with columns, or for a tree before it in its upper quarter, after it in its lower quarter and into it between. The element's onDragOver, with
--- what onDrop would get, refuses the landing with false, or gives an item another place. While data is dragged over the panel, the same element
--- keeps the mark of where it would land, which paint draws, until the data leaves
-local function handleDrop(panel, state, x, y, event)
-  local pointerX, pointerY = x, y
-  local node = event.type ~= "dragLeave" and find(state.root, x, y, function(node)
-    return node.onDrop ~= nil or (isListItem(node) and node.list.onDrop ~= nil)
-  end) or nil
+-- the innermost element at a place that takes drops and has not let the data pass, and the one whose onDrop it is, itself or its list; where the
+-- data lands on it: before or after an item, in its upper or its lower half, or its left or its right one in a list with columns, or for a tree
+-- before it in its upper quarter, after it in its lower quarter and into it between; or before or after an element with dropBeside, by its
+-- halves; then the place in the element's own units, which are a board's for a board and what its blocks hold, and the block there
+local function landing(state, x, y, refused)
+  local takes = nil
+  local node = find(state.root, x, y, function(node)
+    takes = node.onDrop and not refused[node] and node or isListItem(node) and node.list.onDrop and not refused[node.list] and node.list or nil
+    return takes ~= nil
+  end)
+
+  if not node then
+    return nil
+  end
+
+  local block = node.type == "board" and board.blockAt(node, x, y) or nil
+  x, y = board.into(node, x, y)
+  local box = node.layout
+  local part = box.height > 0 and (y - box.y) / box.height or 0.5
   local where = nil
-  -- a board gives the block under the place too, or nil beside its blocks
-  local block = node and node.type == "board" and board.blockAt(node, x, y) or nil
 
-  -- a pin's wire follows the pointer over its panel
-  if state.wire and event.type ~= "drop" then
-    state.wire.x, state.wire.y = event.type == "dragOver" and x or nil, y
-    panel:redraw()
-  end
-
-  -- the place in the element's own units, which are a board's for a board and what its blocks hold
-  if node then
-    x, y = board.into(node, x, y)
-  end
-
-  if node and node.onDrop == nil then
-    local box = node.layout
-    local part = box.height > 0 and (y - box.y) / box.height or 0.5
-
+  if takes ~= node then
     -- the items of a list with columns stand beside each other
     if node.list.tiled then
       part = box.width > 0 and (x - box.x) / box.width or 0.5
@@ -828,23 +823,47 @@ local function handleDrop(panel, state, x, y, event)
     if node.list.dropInto then
       where = part < 0.25 and "before" or part >= 0.75 and "after" or "into"
     end
+  elseif node.dropBeside and not isList(node) and node.type ~= "board" then
+    where = part < 0.5 and "before" or "after"
   end
 
-  -- the tool's answer: nil or true takes the landing as it is, false refuses it, with why after it if it says, and an item takes another place
-  local answer, why = nil, nil
+  return node, takes, where, x, y, block
+end
 
-  if not node then
-    answer = false
-  elseif where then
-    if node.list.onDragOver then
-      answer, why = node.list.onDragOver(node.itemIndex, where, event.dataType, event.value)
+-- data dropped on the panel goes to the innermost element under it that takes it, with what landing gives; a list gives its item under the place,
+-- or nil beside its items. The element's onDragOver, with what onDrop would get, refuses the landing with false, or gives an item another place.
+-- While data is dragged over the panel, the same element keeps the mark of where it would land, which paint draws, until the data leaves
+local function handleDrop(panel, state, x, y, event)
+  local pointerX, pointerY = x, y
+
+  -- a pin's wire follows the pointer over its panel
+  if state.wire and event.type ~= "drop" then
+    state.wire.x, state.wire.y = event.type == "dragOver" and x or nil, y
+    panel:redraw()
+  end
+
+  -- the tool's answer: nil or true takes the landing as it is; false refuses it, with why after it if it says, and without why lets the data pass to
+  -- the element around, as a row in a section does with what is not its kind; and an item, or an element with dropBeside, takes another place
+  local node, takes, where, block = nil, nil, nil, nil
+  local answer, why = false, nil
+  local refused = {}
+
+  while event.type ~= "dragLeave" and answer == false and why == nil do
+    node, takes, where, x, y, block = landing(state, pointerX, pointerY, refused)
+
+    if not node then
+      break
     end
-  elseif isList(node) then
-    if node.onDragOver then
-      answer, why = node.onDragOver(nil, nil, event.dataType, event.value)
+
+    answer, why = nil, nil
+
+    if takes.onDragOver and isList(takes) then
+      answer, why = takes.onDragOver(takes ~= node and node.itemIndex or nil, where, event.dataType, event.value)
+    elseif takes.onDragOver then
+      answer, why = takes.onDragOver(event.dataType, event.value, x, y, where or block)
     end
-  elseif node.onDragOver then
-    answer, why = node.onDragOver(event.dataType, event.value, x, y, block)
+
+    refused[takes] = true
   end
 
   ecs.check(answer == nil or answer == true or answer == false or answer == "before" or answer == "after" or answer == "into",
@@ -872,12 +891,10 @@ local function handleDrop(panel, state, x, y, event)
 
   if not node then
     return false
-  elseif where then
-    node.list.onDrop(node.itemIndex, where, event.dataType, event.value)
-  elseif isList(node) then
-    node.onDrop(nil, nil, event.dataType, event.value)
+  elseif isList(takes) then
+    takes.onDrop(takes ~= node and node.itemIndex or nil, where, event.dataType, event.value)
   else
-    node.onDrop(event.dataType, event.value, x, y, block)
+    takes.onDrop(event.dataType, event.value, x, y, where or block)
   end
 
   return true

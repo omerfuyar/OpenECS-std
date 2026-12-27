@@ -637,12 +637,12 @@ end
 -- a section: a box that folds, in the theme's card colour (DESIGN 5). Its heading is an arrow, an icon and its title, and the children with
 -- slot = "heading" at its right, such as a lock or a menu's button; the other children show under it while it is open. With open, the panel
 -- keeps whether it is open, and onChange(open) gets the new state, as a toggle's does; without, ui keeps it by the section's id in the panel's
--- saved state, open at first. fold = false makes a box with a heading that does not fold. The children may be a function that gives them,
+-- saved state, open at first. fold = false makes a box with a heading that does not fold. onDrag drags it by its heading. The children may be a function that gives them,
 -- which the show calls only while the section is open, in the scope it was made in (inside.prepare), so a closed section builds nothing
 function elements.section(title, props, children)
   props = props or {}
   local columnProps = shallowCopy(props)
-  columnProps.open, columnProps.onChange, columnProps.icon, columnProps.fold = nil, nil, nil, nil
+  columnProps.open, columnProps.onChange, columnProps.icon, columnProps.fold, columnProps.onDrag = nil, nil, nil, nil, nil
   local node = element("column", columnProps, {})
   local boxed = node.background == nil and node.border == nil
 
@@ -681,7 +681,7 @@ function elements.section(title, props, children)
     parts[#parts + 1] = child
   end
 
-  node.children[1] = elements.row({ id = props.id and props.id .. ":heading" or nil, gap = 4, align = "center", selectable = false, stretch = true }, parts)
+  node.children[1] = elements.row({ id = props.id and props.id .. ":heading" or nil, gap = 4, align = "center", selectable = false, stretch = true, onDrag = props.onDrag }, parts)
   node.children[1].place = 1
 
   for _, child in ipairs(body) do

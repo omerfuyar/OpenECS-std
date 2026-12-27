@@ -56,18 +56,19 @@ function services.describedFunctions(props, items, board)
       onMenu({ item = item, x = x, y = y })
     end
   else
-    -- a board gives the block under the place as the item, or none beside the blocks, as Lua gets nil, and another element its id
+    -- a board gives the block under the place as the item, or none beside the blocks, as Lua gets nil, and another element its id, and where
+    -- data lands beside it with dropBeside
     local function item(block)
       if board then
         return block
       end
       return id
     end
-    props.onDragOver = onDragOver and function(dataType, value, x, y, block)
-      return answered(onDragOver({ item = item(block), dataType = dataType, value = value, x = x, y = y }))
+    props.onDragOver = onDragOver and function(dataType, value, x, y, at)
+      return answered(onDragOver({ item = item(at), where = not board and at or nil, dataType = dataType, value = value, x = x, y = y }))
     end
-    props.onDrop = onDrop and function(dataType, value, x, y, block)
-      onDrop({ item = item(block), dataType = dataType, value = value, x = x, y = y })
+    props.onDrop = onDrop and function(dataType, value, x, y, at)
+      onDrop({ item = item(at), where = not board and at or nil, dataType = dataType, value = value, x = x, y = y })
     end
     props.onMenu = onMenu and function(x, y, block)
       onMenu({ item = item(block), x = x, y = y })
