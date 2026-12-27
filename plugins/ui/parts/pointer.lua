@@ -774,6 +774,14 @@ local function handleMenuUp(panel, state, x, y)
   return true
 end
 
+-- ends the scrolling of dragged data at an edge
+function inside.stopEdge(state)
+  if state.edgeTimer then
+    state.edgeTimer:stop()
+    state.edgeTimer, state.edgeDrag = nil, nil
+  end
+end
+
 -- says why dragged data may not land where it is, by the pointer, as a tooltip, while the data is over that place (similar to Unreal's drag
 -- notes); nil takes it away. It follows the pointer, so it shows again at each move
 local function noteDrop(panel, state, text, x, y)
@@ -830,11 +838,67 @@ local function landing(state, x, y, refused)
   return node, takes, where, x, y, block
 end
 
+-- how near an edge of an element that scrolls dragged data scrolls it, in layout units; how far it scrolls at most in a second, right at the edge;
+-- and how often in a second
+local DRAG_EDGE, DRAG_SPEED, DRAG_STEPS = 24, 720, 60
+
+-- the innermost element that data dragged to a place scrolls, since the place is near one of its edges with more beyond it; how fast, from -1 to
+-- 1, faster the nearer the edge; and whether across
+local function edgeAt(state, x, y)
+  local speed, across = 0, false
+
+  local function look(node, sideways)
+    local view, travel, offset = scrollSpan(node, sideways)
+    local pointX, pointY = board.into(node, x, y)
+    local at = sideways and pointX - node.layout.x or pointY - node.layout.y
+    local edge = math.min(DRAG_EDGE, view / 4)
+
+    if at < edge and offset > 0 then
+      speed, across = at / edge - 1, sideways
+    elseif at > view - edge and offset < travel then
+      speed, across = 1 - (view - at) / edge, sideways
+    end
+
+    return speed ~= 0
+  end
+
+  local node = find(state.root, x, y, function(node)
+    return scrollable(node) and look(node, false) or scrollableAcross(node) and look(node, true)
+  end)
+
+  return node, speed, across
+end
+
+local handleDrop
+
+-- while dragged data rests near an edge of an element that scrolls, the element scrolls that way, so data goes to what was out of view; what is
+-- under it changes, so the drop is asked again each time. It ends where nothing is beyond the edge, and when the data goes on
+local function followEdge(panel, state, x, y, event)
+  if event.type ~= "dragOver" or not edgeAt(state, x, y) then
+    inside.stopEdge(state)
+    return
+  end
+
+  state.edgeDrag = { x = x, y = y, event = event }
+  state.edgeTimer = state.edgeTimer or ecs.timer.start(1 / DRAG_STEPS, true, function()
+    local drag = state.edgeDrag
+    handleDrop(panel, state, drag.x, drag.y, drag.event)
+    local node, speed, across = edgeAt(state, drag.x, drag.y)
+
+    if node and state.edgeTimer then
+      local offsets = across and state.across or state.scroll
+      scrollTo(state, node, (offsets[node.id] or 0) + speed * DRAG_SPEED / DRAG_STEPS, across)
+      panel:redraw()
+    end
+  end)
+end
+
 -- data dropped on the panel goes to the innermost element under it that takes it, with what landing gives; a list gives its item under the place,
 -- or nil beside its items. The element's onDragOver, with what onDrop would get, refuses the landing with false, or gives an item another place.
 -- While data is dragged over the panel, the same element keeps the mark of where it would land, which paint draws, until the data leaves
-local function handleDrop(panel, state, x, y, event)
+function handleDrop(panel, state, x, y, event)
   local pointerX, pointerY = x, y
+  followEdge(panel, state, x, y, event)
 
   -- a pin's wire follows the pointer over its panel
   if state.wire and event.type ~= "drop" then
