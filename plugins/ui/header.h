@@ -158,7 +158,7 @@ struct UiProps
     UiFlag wrap;                   // a text or a field that breaks into lines at its width, or a row whose children go on more lines when they do not fit; without it, only a row with a control does, such as a field, once the control has no room
     const char *wrapMark;          // what a text that wraps shows, dimmed, at the start of each line after a break, such as "↪ "; its lines start after it
     i32 maxLines;                  // the most lines a text or a field shows: it wraps, and its last shown line ends with an ellipsis when more follow; a field scrolls while it is edited
-    i32 selectTo;                  // how many bytes of a field's text, from the first, are selected once ui.edit or Tab gives it the keys, such as a file's name without its ending
+    f64 selectTo;                  // how many bytes of a field's text, from the first, are selected once ui.edit or Tab gives it the keys, such as a file's name without its ending
     const char *renaming;          // the id of a tree's node whose name is typed in its row, in a field that gets the keys at once, until UI_RENAMED gives it; nullptr for none
     const char *gutter;            // what a text shows, dimmed, before its first line, such as its line's number; its lines start after it, and a wrapMark stands at its end
     UiFlag vertical;               // a separator up a row

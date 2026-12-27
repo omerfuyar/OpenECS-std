@@ -578,6 +578,8 @@ end
 function elements.table(columns, rows, props)
   props = props or {}
   ecs.check(props.id, "A table needs an id, which keeps its offset.")
+  ecs.check(not props.horizontal, "A table does not scroll sideways; put it in a scroll element that does.")
+  ecs.check(props.columns == nil and props.columnWidth == nil, "A table's rows stand below each other; its columns are its first argument.")
   columns, rows = columns or {}, rows or {}
   local font, textSize = fontOf(props), fontSizeOf(props)
   local widths = {}
@@ -1106,7 +1108,7 @@ function elements.number(value, props)
     end
   end
 
-  -- a text that is not a number keeps the field typing
+  -- a text that is not a number keeps the field typing, as does an onSubmit that gives false, as a field's
   node.onSubmit = function(text)
     local number = readNumber(text)
 
@@ -1115,7 +1117,7 @@ function elements.number(value, props)
     end
 
     if onSubmit then
-      onSubmit(snapNumber(node, number))
+      return onSubmit(snapNumber(node, number))
     end
   end
 
@@ -1198,11 +1200,10 @@ function elements.search(query, props)
 
   if query ~= "" then
     children[2] = elements.button("\u{00D7}", { id = id .. ":clear", tooltip = "Clear the search", keys = "Escape", onClick = function()
+      -- a search whose edits are kept is clear then; onSubmit may also open what is chosen, as Return does, so it gets the clear only without onChange
       if props.onChange then
         props.onChange("")
-      end
-
-      if props.onSubmit then
+      elseif props.onSubmit then
         props.onSubmit("")
       end
     end })
@@ -1258,7 +1259,7 @@ function elements.property(label, props, children)
   -- it goes to its onDrop, as on its row without one
   if props.note then
     rowProps.id, rowProps.padding, rowProps.background, rowProps.hoverBackground, rowProps.border = nil, nil, nil, nil, nil
-    rowProps.disabled, rowProps.onDrop, rowProps.onDragOver, rowProps.onMenu = nil, nil, nil, nil
+    rowProps.disabled, rowProps.onDrop, rowProps.onDragOver, rowProps.onMenu, rowProps.grow = nil, nil, nil, nil, nil
   end
 
   rowProps.gap = rowProps.gap or 6

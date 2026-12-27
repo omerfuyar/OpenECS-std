@@ -141,11 +141,12 @@ local function paintSelector(node, surface, state, hover)
   local font, textSize = fontOf(node), fontSizeOf(node)
   local textY = box.y + (box.height - lineHeight(font, textSize)) / 2
 
+  local pointerX = hover and board.into(node, state.pointerX, state.pointerY) or 0
   draw.rounded(surface, box.x, box.y, box.width, box.height, size.radius, "button")
 
   for i, rect in ipairs(choiceRects(node)) do
     local chosen = i == node.selected
-    local over = hover and (state.pointerX or 0) >= rect.x and (state.pointerX or 0) < rect.x + rect.width
+    local over = hover and pointerX >= rect.x and pointerX < rect.x + rect.width
 
     -- the choice under the pointer lights, and takes the accent while it is pressed, as a button does
     if chosen or over then
@@ -170,12 +171,13 @@ function inside.tabs()
   local font, textSize = fontOf(node), fontSizeOf(node)
   local textY = box.y + (box.height - lineHeight(font, textSize)) / 2
   local hover = state.hover == node
+  local pointerX = hover and board.into(node, state.pointerX, state.pointerY) or 0
   local rects, before, after, fade = choiceRects(node)
   draw.fill(surface, box.x, box.y + box.height - 1, box.width, 1, "frame")
 
   for i, rect in ipairs(rects) do
     local chosen = i == node.selected
-    local over = hover and (state.pointerX or 0) >= rect.x and (state.pointerX or 0) < rect.x + rect.width
+    local over = hover and pointerX >= rect.x and pointerX < rect.x + rect.width
 
     -- the tab under the pointer lights, more while it is pressed, as a list's row does
     if over and not chosen then
@@ -259,7 +261,7 @@ local function paintThumb(node, surface, state)
   local start, length = thumb(node)
   local x = box.x + box.width - size.scrollbarWidth
   local width = size.scrollbarWidth - 2
-  local over = state.hover == node and (state.pointerX or 0) >= x
+  local over = state.overBar == node.id and not state.overAcross
   local color = state.dragging == node.id and not state.dragAcross and "accent" or over and "buttonHover" or "button"
   draw.rounded(surface, x + 1, start + 1, width, length - 2, width / 2, color)
 end
@@ -269,7 +271,8 @@ local function paintThumbAcross(node, surface, state)
   local box = node.layout
   local start, length = thumb(node, true)
   local height = size.scrollbarWidth - 2
-  local color = state.dragging == node.id and state.dragAcross and "accent" or "button"
+  local over = state.overBar == node.id and state.overAcross
+  local color = state.dragging == node.id and state.dragAcross and "accent" or over and "buttonHover" or "button"
   draw.rounded(surface, start + 1, box.y + box.height - size.scrollbarWidth + 1, length - 2, height, height / 2, color)
 end
 

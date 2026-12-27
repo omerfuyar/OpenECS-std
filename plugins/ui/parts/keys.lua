@@ -159,8 +159,10 @@ local function editField(panel, state, node, event)
     replace(state, "\n")
     edited = true
   elseif key and isEnter(event) then
-    -- onSubmit gives false to keep typing, such as for a text it cannot read
-    if not (node.onSubmit and node.onSubmit(state.typed) == false) then
+    -- onSubmit gives false to keep typing, such as for a text it cannot read; one that gives another element the keys (ui.edit) ended the typing
+    local keeps = node.onSubmit ~= nil and node.onSubmit(state.typed) == false
+
+    if not keeps and state.editing == node.id then
       stopEditing(panel, state)
     end
   elseif node.isSearch and node.results and (key == "Up" or key == "Down") then

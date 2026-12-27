@@ -900,8 +900,9 @@ static void GpuFill(ECSSurface *surface, f32 x, f32 y, f32 width, f32 height, EC
 {
     if (GpuBegin(surface))
     {
+        // whole pixels, as draw's fill, so the two draw the same edges
         f32 scale = surface->scale;
-        GpuAddRect(GpuPlain(), x * scale, y * scale, width * scale, height * scale, color);
+        GpuAddRect(GpuPlain(), roundf(x * scale), roundf(y * scale), roundf(width * scale), roundf(height * scale), color);
     }
 }
 

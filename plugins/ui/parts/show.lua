@@ -143,8 +143,8 @@ local function handleEventIn(panel, event)
     -- the pointer left the panel: no element is under it, and its tooltip went above
     state.pointerX, state.pointerY = nil, nil
 
-    if state.hover then
-      state.hover = nil
+    if state.hover or state.overBar then
+      state.hover, state.overBar, state.overAcross = nil, nil, nil
       panel:redraw()
     end
 

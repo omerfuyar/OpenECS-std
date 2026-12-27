@@ -72,6 +72,16 @@ local function showBadge(state)
   state.panel:setBadge(state.unseen > 0 and tostring(state.unseen) or nil, state.unseen > 0 and BADGE_COLORS[state.worst] or nil)
 end
 
+-- takes every entry away, with what the consoles kept of them: the chosen one, and the badge of those not seen yet
+local function clear()
+  entries = {}
+  for _, state in pairs(panels) do
+    state.chosen, state.unseen = nil, 0
+    showBadge(state)
+  end
+  redraw()
+end
+
 -- counts an entry in the badge of each console that is not shown and would show it
 local function countUnseen(level, source)
   for _, state in pairs(panels) do
@@ -132,7 +142,7 @@ local function openFile(file, line, logged)
     add(("The code editor did not start: %s. The setting console.editor names its command."):format(tostring(why)), "warn")
   end
   if not opened then
-    add("The system did not open the file either: " .. tostring(err), "error")
+    add(("The system did not open the file%s: %s"):format(command[1] and " either" or "", tostring(err)), "error")
   end
 end
 
@@ -430,10 +440,7 @@ function Console:view()
       self.sort, self.follow = SORTS[choice], true
     end,
   }))
-  header[#header + 1] = ui.button("Clear", { id = "clear", onClick = function()
-    entries = {}
-    redraw()
-  end })
+  header[#header + 1] = ui.button("Clear", { id = "clear", onClick = clear })
   -- a checkbox for each source shows its entries or hides them
   local sources = { ui.text("Sources", { style = STYLES.note }) }
   for _, source in ipairs(filtered.sources) do
@@ -543,10 +550,7 @@ ecs.service.register({
       add(text, level, links, source, onLink)
     end,
   },
-  clear = { sig = "void()", doc = "Clear the console", fn = function()
-    entries = {}
-    redraw()
-  end },
+  clear = { sig = "void()", doc = "Clear the console", fn = clear },
   entries = { sig = "value<console.Entry[]>()", doc = "The console's entries\n@return The entries, each a table of its text, level, time, count, and the file and line it names (console.Entry)", fn = function()
     return entries
   end },

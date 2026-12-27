@@ -109,6 +109,9 @@
 
 ---A section: a box that folds, its heading an arrow, an icon and a title over its children. Without open, ui keeps whether it is open in
 ---the panel's saved state.
+---@class ui.PropertyProps: ui.Props
+---@field note? string A line under its row, dimmed, which wraps, such as a setting's description.
+
 ---@class ui.SectionProps: ui.Props
 ---@field open? boolean Whether its children show, which the panel keeps; ui keeps it if missing.
 ---@field onChange? fun(open: boolean) A click on the heading gives the new state, when the panel keeps it.
@@ -355,10 +358,10 @@
 ---@field max? number
 ---@field step? number
 ---@field onChange? fun(value: number, dragging: boolean) Gets the number at each edit that gives another one, with dragging true while a drag sideways gives it.
----@field onSubmit? fun(value: number) Gets the number when Return is pressed, and the one that a drag sideways ends on; Escape during a drag gives the number it started from.
+---@field onSubmit? fun(value: number): boolean? Gets the number when Return is pressed, and the one that a drag sideways ends on; Escape during a drag gives the number it started from. False keeps the field typing.
 ---@field digits? integer At most this many digits after the point while it is not typed in, without zeros at the end: 120.0004 shows 120 with 3, as if missing; typing shows the whole number.
 ---@field unit? string A unit, such as "px", dimmed at the field's right while it is not typed in.
----@field note? string A property's note, such as a setting's description: a dimmed line under its row, which wraps.
+---@field valid? boolean false marks the number as wrong.
 
 ---@class ui.KeyProps: ui.Props
 ---@field id string
@@ -368,7 +371,7 @@
 ---@class ui.SearchProps: ui.Props
 ---@field id? string The field's id; "search" if missing.
 ---@field onChange? fun(query: string) Gets each edit, and "" when the search is cleared.
----@field onSubmit? fun(query: string): boolean? Gets the query when Return is pressed.
+---@field onSubmit? fun(query: string): boolean? Gets the query when Return is pressed, and "" when the search is cleared without an onChange.
 ---@field placeholder? string The text the empty field shows, before the key of ui.find; "Search" if missing.
 ---@field results? string The id of the list that shows what matches; Up and Down choose in it while the search has the keys.
 

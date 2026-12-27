@@ -213,14 +213,27 @@ function Keys:unbind(binding)
   end
 end
 
--- gives a binding's function another key in its scope
+-- names a binding's row and its controls: bindings of one key clash, so their functions tell them apart
+local function rowId(binding)
+  return binding.scope .. ":" .. binding.key .. (binding.clash and ":" .. tostring(binding["function"]) or "")
+end
+
+-- gives a binding's function another key in its scope; its row stays the chosen one, though its key names it
 function Keys:rebind(binding, key)
+  local chosen = rowId(binding) == self.chosen
+
   if key ~= binding.label then
     self:setKey(binding.scope, key, binding["function"])
     self:unbind(binding)
   end
 
   self:refresh()
+
+  for _, other in ipairs(chosen and self.bindings or {}) do
+    if other.scope == binding.scope and other.label == key and other["function"] == binding["function"] then
+      self.chosen = rowId(other)
+    end
+  end
 end
 
 -- takes the user's binding in effect away: this tool's own, or the one for every tool
@@ -234,7 +247,7 @@ function Keys:bindingRow(binding)
   local func = binding["function"]
   local own = binding.layer == "tool"
   local changed = own or binding.layer == "user"
-  local id = binding.scope .. ":" .. binding.key .. (binding.clash and ":" .. tostring(func) or "")
+  local id = rowId(binding)
   local title, note
 
   local where = scopeWhere(binding.scope, self.titles)
@@ -388,21 +401,59 @@ function Keys:addRow()
   })
 end
 
+-- a list of one plugin's bindings: a press on a row chooses it, and the row's control gets the press too; Up and Down choose a row, and go on to
+-- the next section's list at the end of one, as in the settings window, and Return waits for the chosen one's new key, as a click on its key does
+function Keys:bindingList(owner, bindings, rows)
+  local chosen
+
+  for index, binding in ipairs(bindings) do
+    chosen = rowId(binding) == self.chosen and index or chosen
+  end
+
+  return ui.list({
+    id = "list:" .. owner,
+    gap = 4,
+    selected = chosen,
+    onSelect = function(index)
+      self.chosen = rowId(bindings[index])
+      self.panel:redraw()
+    end,
+    onOpen = function(index)
+      self:edit(bindings[index])
+    end,
+  }, rows)
+end
+
+-- waits for a binding's new key, as a click on its key does; one that was removed has none to change
+function Keys:edit(binding)
+  if binding and binding["function"] ~= false then
+    ui.edit(self.panel, "key:" .. rowId(binding))
+  end
+end
+
+function Keys:chosenBinding()
+  for _, binding in ipairs(self.bindings) do
+    if rowId(binding) == self.chosen then
+      return binding
+    end
+  end
+end
+
 -- the list's elements: the search and what a change is for, the row that adds a key, then a section for each plugin whose functions the keys
 -- run, the core's first; ui keeps which sections are closed, and a search shows them all open (DESIGN 5)
 function Keys:view(surface)
-  local sections, rows = {}, {}
-  self.shown, self.scale = { "scope" }, surface.scale
+  local sections, group, rows = {}, {}, {}
+  self.shown, self.scale = { "scope", "search:clear" }, surface.scale
 
   for i, binding in ipairs(self.bindings) do
-    rows[#rows + 1] = self:bindingRow(binding)
+    group[#group + 1], rows[#rows + 1] = binding, self:bindingRow(binding)
 
     if i == #self.bindings or binding.owner ~= self.bindings[i + 1].owner then
       sections[#sections + 1] = ui.section(ownerTitle(binding.owner), {
         id = "owner:" .. binding.owner,
         open = self.query ~= "" or nil,
-      }, rows)
-      rows = {}
+      }, { self:bindingList(binding.owner, group, rows) })
+      group, rows = {}, {}
     end
   end
 
@@ -415,9 +466,14 @@ function Keys:view(surface)
       ui.search(self.query, {
         grow = 1,
         placeholder = "Search keys",
+        results = self.bindings[1] and "list:" .. self.bindings[1].owner or nil,
         onChange = function(query)
           self.query = query
           self:refresh()
+        end,
+        -- Return waits for the chosen row's new key
+        onSubmit = function()
+          self:edit(self:chosenBinding())
         end,
       }),
       ui.selector(self.forTool and 2 or 1, SCOPES, {
@@ -459,7 +515,7 @@ function Keys:event(event)
 end
 
 -- what a test reads of the panel, which no session keeps (OpenECS DESIGN 4.1): the keys of the rows, as they show, and the rectangles of the
--- rows' keys and buttons in the last show, by id, in the panel's surface pixels
+-- rows' keys and buttons in the last show, by id, in the panel's surface pixels; and the chosen row's id
 function Keys:testState()
   local rects, keys, scale = {}, {}, self.scale or 1
 
@@ -471,7 +527,7 @@ function Keys:testState()
     local rect = ui.rect(self.panel, id)
     rects[id] = rect and { x = rect.x * scale, y = rect.y * scale, width = rect.width * scale, height = rect.height * scale }
   end
-  return { rects = rects, keys = keys }
+  return { rects = rects, keys = keys, chosen = self.chosen }
 end
 
 ecs.panel.registerType(ui.panelType({

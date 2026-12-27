@@ -453,8 +453,13 @@ function Settings:control(setting)
       step = setting.step or whole and 1 or nil,
       digits = whole and 0 or 3,
       tooltip = limits(setting),
+      valid = not self.problems[setting.name],
+      onChange = function()
+        self.problems[setting.name] = nil
+      end,
+      -- a number that the setting refuses can be typed on
       onSubmit = function(value)
-        self:set(setting, value)
+        return self:set(setting, value)
       end,
     })
   end

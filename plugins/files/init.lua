@@ -851,8 +851,10 @@ function Files:openEntry(id)
   elseif handlers.open and process.programOf(id) == "" then
     handlers.open(id)
   else
+    -- nothing changed in the folder, so its entries need no new look
     local opened, err = process.openPath(folder .. id)
-    self:say(opened, ("%s did not open: %s"):format(id:match("[^/]*$"), tostring(err)))
+    self.message = not opened and ("%s did not open: %s"):format(id:match("[^/]*$"), tostring(err)) or nil
+    self.panel:redraw()
   end
 end
 
@@ -1421,7 +1423,7 @@ function Files:beforeEvent(event)
       local gridRect = ui.rect(self.panel, "grid")
       local scale = self.scale or 1
       local lx, ly = event.x / scale, event.y / scale
-      if gridRect and lx < gridRect.x + gridRect.width - 12 then
+      if gridRect and lx < gridRect.x + gridRect.width - (ecs.setting.get("ui.scrollbarWidth") or 8) - 4 then -- beside the grid's bar
         local base = {}
         for path in pairs(self.chosen or {}) do
           base[path] = true
