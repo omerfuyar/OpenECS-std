@@ -21,23 +21,26 @@ local LAYERS = { "tool", "user", "preset", "theme", "default" }
 
 local windows = {} -- every open window's state, by its panel handle
 
--- the core's settings first, then each plugin's, each by name
+-- the core's settings first, then each plugin's, by the plugins' names; an owner's are in the order that it declared them, so it puts first what
+-- users look for most
 local function readSettings()
-  local settings = {}
+  local settings, order = {}, {}
 
-  for _, settingName in ipairs(ecs.setting.list() or {}) do
+  for i, settingName in ipairs(ecs.setting.list() or {}) do
     local info = ecs.setting.explain(settingName)
     if info and not info.hidden then
-      settings[#settings + 1] = info
+      settings[#settings + 1], order[info] = info, i
     end
   end
 
   table.sort(settings, function(a, b)
     if (a.owner == "ecs") ~= (b.owner == "ecs") then
       return a.owner == "ecs"
+    elseif a.owner ~= b.owner then
+      return a.owner < b.owner
     end
 
-    return a.name < b.name
+    return order[a] < order[b]
   end)
 
   return settings
