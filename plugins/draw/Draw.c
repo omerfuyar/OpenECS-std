@@ -1293,6 +1293,14 @@ static DrawKeptText DrawMakeText(DrawFont *font, TTF_Font *opened, f32 pixels, E
     {
         // whole glyphs are counted, so there is room for the one that the edge cuts
         TTF_MeasureString(opened, expanded, 0, SDL_max(room, 0) + 2 * (int)lineHeight, nullptr, &length);
+
+        // SDL_ttf takes a length of 0 as the whole text, so a glyph wider than that is counted too
+        if (length == 0)
+        {
+            const char *after = expanded;
+            SDL_StepUTF8(&after, nullptr);
+            length = (usz)(after - expanded);
+        }
     }
 
     made.picture = TTF_RenderText_Blended_Wrapped(opened, expanded, length, ink, 0);
