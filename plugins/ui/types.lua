@@ -366,6 +366,8 @@
 ---@class ui.KeyProps: ui.Props
 ---@field id string
 ---@field onChange? fun(combination: string) Gets the combination that a key press gives, when it is another.
+---@field asks? boolean true for an element that binds the key: one that runs something already is asked about first, in a line under the element's row, which says what the key runs and gives it to the element, or keeps the one it had.
+---@field scope? string Where the key works, for asks, as ecs.key.set takes it: "prefix", a plugin or a panel type; the whole tool if missing.
 
 ---A search, a field with a button that clears it; its id is "search" unless given.
 ---@class ui.SearchProps: ui.Props

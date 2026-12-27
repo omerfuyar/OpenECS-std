@@ -325,7 +325,10 @@ function inside.typed()
   if node.type == "field" and (editing or node.wrap and node.text ~= "") then
     paintLines(node, surface, state)
   elseif editing then
-    draw.text(surface, font, "Press a key", box.x + size.paddingX, textY, textSize, "textDim")
+    -- the key that the element asks about, or its request for one
+    local asked = state.asked and state.asked.key
+    local text = ellipsize(font, asked and ecs.key.label(asked) .. " ?" or "Press a key", textSize, room)
+    draw.text(surface, font, text, box.x + size.paddingX, textY, textSize, asked and "text" or "textDim")
   else
     local shown, unit = node.text, node.unit
 

@@ -33,6 +33,12 @@ local function startEditing(panel, state, node)
 
     panel:setTextInput(node.type == "field")
   end
+
+  -- another press on a key element that asks about a key waits for another one
+  if node.type == "key" then
+    state.asked = nil
+    inside.waitForKey(panel, state, true)
+  end
 end
 
 -- does what a click on an element does; x and y are where, for a selector and a text's links, and nil for a key, and clicks is the press's
@@ -79,18 +85,44 @@ local function replace(state, text)
   state.cursorPosition, state.anchor = first + #text, nil
 end
 
--- a key element that is edited takes the next key press as its combination; Escape keeps the one it had
+-- a key element that is edited takes the next key press as its combination, whatever the key runs, as the panel asked the core for it; Escape
+-- keeps the one it had. With asks, a key that runs something already is asked about first (DESIGN 5), and the element goes on waiting: Return
+-- takes it, Escape does not, and another key is taken, or asked about, in its place
 local function captureKey(panel, state, node, event)
-  if event.type ~= "keyDown" or MODIFIER_KEYS[event.key] then
-    return event.type == "keyUp" or event.type == "text"
+  -- a key with AltGr held is no key combination (OpenECS DESIGN 7.3)
+  if event.type ~= "keyDown" or MODIFIER_KEYS[event.key] or event.altGr then
+    return true
+  end
+
+  local key = combination(event)
+  local asked = state.asked and state.asked.key
+
+  if asked and (key == "Return" or key == "Keypad Enter") then
+    inside.answer(panel, state, node, true)
+    return true
   end
 
   -- the element shows its key's label, which may be another text of the same key, such as Comma
-  if event.key ~= "Escape" and ecs.key.label(combination(event)) ~= node.text then
-    call(node.onChange, combination(event))
+  local changes = key ~= "Escape" and ecs.key.label(key) ~= node.text
+  local question, refused
+
+  if changes then
+    question, refused = inside.askAbout(node, key)
+  end
+
+  if question then
+    state.asked = { id = node.id, text = question, key = not refused and key or nil }
+    inside.waitForKey(panel, state, true)
+    panel:redraw()
+    return true
   end
 
   stopEditing(panel, state)
+
+  if changes then
+    call(node.onChange, key)
+  end
+
   return true
 end
 
@@ -239,8 +271,9 @@ local function tabOrder(node, list, target)
     list.before = #list
   end
 
-  -- a pin is dragged, and takes no keys, and an item that no click acts on is no more than its text
-  if chooses(node) or scrollable(node) or scrollableAcross(node) or node.type == "board" or (interactive(node) and node.type ~= "pin" and (not item or node.onClick ~= nil)) then
+  -- a pin is dragged, and takes no keys, an item that no click acts on is no more than its text, and a question's buttons have keys of their own
+  if chooses(node) or scrollable(node) or scrollableAcross(node) or node.type == "board"
+    or (interactive(node) and node.type ~= "pin" and not node.answers and (not item or node.onClick ~= nil)) then
     list[#list + 1] = node
   end
 

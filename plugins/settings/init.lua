@@ -420,7 +420,7 @@ function Settings:control(setting)
 
     return ui.dropdown(selected, setting.choices, { id = id, grow = 1, onChange = function(choice) self:set(setting, setting.choices[choice]) end })
   elseif setting.type == "key" then
-    return ui.key(setting.value, { id = id, grow = 1, onChange = function(key) self:set(setting, key) end })
+    return ui.key(setting.value, { id = id, grow = 1, asks = true, onChange = function(key) self:set(setting, key) end })
   elseif setting.type == "color" then
     -- a colour is a swatch, as in every panel; its picker takes a typed colour too
     return ui.color(setting.value, { id = id, grow = 1, alpha = #setting.value == 9, onChange = function(color) self:set(setting, color) end })
@@ -684,8 +684,8 @@ end
 function Settings:testState()
   local chosen = self:chosenSetting()
 
-  -- the chosen setting's name as shown and what is wrong with its value, whether its row shows whole in the window, which a test reads, and where the row,
-  -- its control, its Reset and the bar's choice of what a change is for are
+  -- the chosen setting's name as shown and what is wrong with its value, whether its row shows whole in the window, what a key's row asks, and where the
+  -- row, its control, its Reset and the bar's choice of what a change is for are
   local row, list = chosen and ui.rect(self.panel, "row:" .. chosen.name), ui.rect(self.panel, "list")
   local inView = row ~= nil and list ~= nil and row.y >= list.y and row.y + row.height <= list.y + list.height
   local entries
@@ -704,6 +704,7 @@ function Settings:testState()
     name = chosen and inWords(chosen.name),
     problem = chosen and (self.problems[chosen.name] or chosen.refused),
     inView = inView,
+    question = ui.question(self.panel),
     row = row,
     control = chosen and ui.rect(self.panel, "value:" .. chosen.name),
     entries = entries,

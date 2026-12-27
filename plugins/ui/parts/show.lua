@@ -15,7 +15,7 @@ local stopEditing, leaveField = shared.stopEditing, shared.leaveField
 local startEditing, revealItem, handleTyping = shared.startEditing, shared.revealItem, shared.handleTyping
 local openDropdown, openColorPicker = shared.openDropdown, shared.openColorPicker
 local scrollIntoView, rowParts, keyList, handleKeyDown = shared.scrollIntoView, shared.rowParts, shared.keyList, shared.handleKeyDown
-local scrollableAcross, scrollTo = shared.scrollableAcross, shared.scrollTo
+local scrollableAcross, scrollTo, viewHeightOf = shared.scrollableAcross, shared.scrollTo, shared.viewHeightOf
 local hideTooltip, followTooltip, inspected = shared.hideTooltip, shared.followTooltip, shared.inspected
 local paintInspector, handlePointerMove, handlePointerDown = shared.paintInspector, shared.handlePointerMove, shared.handlePointerDown
 local handlePointerUp, handleMenuDown, handleMenuUp = shared.handlePointerUp, shared.handleMenuDown, shared.handleMenuUp
@@ -52,8 +52,15 @@ local function handleEventIn(panel, event)
     return true
   end
 
-  -- Tab leaves a field too
-  if state.editing and (event.type == "text" or event.type == "keyDown" or event.type == "keyUp") and not (event.type == "keyDown" and event.key == "Tab") then
+  -- Tab leaves a field too, and a key element, which takes it with Ctrl, Alt or Super as any other key
+  local typed = event.type == "text" or event.type == "keyDown" or event.type == "keyUp"
+
+  if state.editing and typed and event.type == "keyDown" and event.key == "Tab" then
+    local edited = findById(state.root, state.editing)
+    typed = edited ~= nil and edited.type == "key" and (event.ctrl or event.alt or event.super)
+  end
+
+  if state.editing and typed then
     return handleTyping(panel, state, event)
   end
 
@@ -241,6 +248,49 @@ function inside.anchorLists(state)
   return moved
 end
 
+-- the innermost element that scrolls around an element; on a board, a scroll element around the board is not measured as what is on it
+local function scrollAround(root, node)
+  return findAround(root, node.id, function(candidate)
+    return (scrollable(candidate) or scrollableAcross(candidate)) and candidate.layout.board == node.layout.board
+  end, nil)
+end
+
+-- scrolls a scroll element, if there is one, so that a rectangle in it shows. Whether it moved, so the panel is arranged again
+local function follow(state, scroll, rect)
+  if not scroll or not (scrollable(scroll) or scrollableAcross(scroll)) then
+    return false
+  end
+
+  local offset, across = scroll.layout.offset, scroll.layout.across
+  scrollIntoView(state, scroll, { layout = rect })
+  scroll.layout.offset, scroll.layout.across = state.scroll[scroll.id], across and state.across[scroll.id]
+  return scroll.layout.offset ~= offset or scroll.layout.across ~= across
+end
+
+-- The question of a key element (inside.placeQuestion) shows whole when it comes, also below the last row of a view, and with it what holds it, such
+-- as an item with a note below its row, if that has room. Whether something scrolled for it, so the panel is arranged again
+function inside.followQuestion(state, root)
+  local asked = state.asked
+
+  if not asked or asked.followed then
+    return false
+  end
+
+  local question = findById(root, asked.id .. ":question")
+  local scroll = question and scrollAround(root, question)
+
+  if not question or not scroll then
+    return false
+  end
+
+  asked.followed = true
+  local holder = findAround(root, question.id, function()
+    return true
+  end, nil)
+  local whole = holder ~= scroll and holder.layout.height <= viewHeightOf(scroll)
+  return follow(state, scroll, (whole and holder or question).layout)
+end
+
 -- An edited field that wraps scrolls to its cursor after a key or a drag moved it, and so does the scroll element around the field, which may
 -- show a part of the field only. Whether one of them scrolled, so the panel is arranged again
 function inside.followCursor(state, root)
@@ -251,25 +301,15 @@ function inside.followCursor(state, root)
     return false
   end
 
-  -- on a board, a scroll element around the board is not measured as the field is
-  local around = findAround(root, field.id, function(node)
-    return (scrollable(node) or scrollableAcross(node)) and node.layout.board == field.layout.board
-  end, nil)
-
-  local moved = false
-
-  for _, scroll in ipairs({ field, around }) do
-    if scrollable(scroll) or scrollableAcross(scroll) then
-      -- the cursor's line, with the room that a field has above its first line and below its last, and beside its text
-      local cursor, offset, across = cursorRect(field, state), scroll.layout.offset, scroll.layout.across
-      scrollIntoView(state, scroll, { layout = { x = cursor.x - size.paddingX, y = cursor.y - size.paddingY, width = cursor.width + 2 * size.paddingX,
-        height = cursor.height + 2 * size.paddingY } })
-      scroll.layout.offset, scroll.layout.across = state.scroll[scroll.id], across and state.across[scroll.id]
-      moved = moved or scroll.layout.offset ~= offset or scroll.layout.across ~= across
-    end
+  -- the cursor's line, with the room that a field has above its first line and below its last, and beside its text; the field's own scroll moves
+  -- it, so it is found again for the scroll around the field
+  local function line()
+    local cursor = cursorRect(field, state)
+    return { x = cursor.x - size.paddingX, y = cursor.y - size.paddingY, width = cursor.width + 2 * size.paddingX, height = cursor.height + 2 * size.paddingY }
   end
 
-  return moved
+  local moved = follow(state, field, line())
+  return follow(state, scrollAround(root, field), line()) or moved
 end
 
 -- what each list with anchor shows after a show: its offset, whether it is at its anchor's edge, and the item at the top of its view
@@ -443,15 +483,17 @@ function services.show(panel, surface, root)
   vars.host = panel
   inside.prepare(root, state, panel)
   vars.host = host
+  inside.placeQuestion(root, state, panel)
   state.anchored = state.anchored or {}
   clearTable(state.anchored)
   measure(root, state, width)
   arrange(root, 0, 0, width, height, state)
 
-  -- a list with anchor keeps its place among items that came or went, and the cursor of an edited field shows, so they are placed again there
-  local anchored, followed = inside.anchorLists(state), inside.followCursor(state, root)
+  -- a list with anchor keeps its place among items that came or went, and the cursor of an edited field and a key element's question show, so they
+  -- are placed again there
+  local anchored, followed, asked = inside.anchorLists(state), inside.followCursor(state, root), inside.followQuestion(state, root)
 
-  if anchored or followed then
+  if anchored or followed or asked then
     arrange(root, 0, 0, width, height, state)
   end
 
@@ -908,6 +950,12 @@ end
 -- why the data dragged over the panel may not land where it is, as onDragOver said, or nil
 function services.dropNote(panel)
   return panelState(panel).dropNote
+end
+
+-- what a key element asks before it takes a key that runs something already, or nil
+function services.question(panel)
+  local asked = panelState(panel).asked
+  return asked and asked.text
 end
 
 -- the id of the element whose tooltip shows, or nil

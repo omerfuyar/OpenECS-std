@@ -271,6 +271,9 @@ function Keys:bindingRow(binding)
     func ~= false and ui.key(binding.key, {
       id = "key:" .. id,
       grow = 1,
+      -- a key that runs something where the binding works is asked about first (DESIGN 33)
+      asks = true,
+      scope = keyScope(binding.scope),
       tooltip = "Click, then press a new key",
       onChange = function(key)
         self:rebind(binding, key)
@@ -314,6 +317,9 @@ function Keys:bindingRow(binding)
   for _, shown in ipairs({ "row:", "key:", "use:", "remove:", "reset:" }) do
     self.shown[#self.shown + 1] = shown .. id
   end
+
+  -- the buttons of the question that the key asks
+  self.shown[#self.shown + 1], self.shown[#self.shown + 2] = "key:" .. id .. ":use", "key:" .. id .. ":cancel"
 
   -- a property row, as every panel's: the names of a section line up, and so do the keys
   local name = { { text = title, color = binding.clash and "error" or changed and "accent" or nil }, own and { text = "  this tool", color = "textDim" } or nil }
@@ -389,6 +395,8 @@ function Keys:addRow()
         id = "new:key",
         width = 0,
         grow = 1,
+        asks = chosen ~= nil,
+        scope = keyScope(scopes[self.newScope or 1]),
         tooltip = chosen and "Click, then press a key for " .. chosen or "Select an action first",
         onChange = function(key)
           if chosen then
@@ -444,7 +452,7 @@ end
 -- run, the core's first; ui keeps which sections are closed, and a search shows them all open (DESIGN 5)
 function Keys:view(surface)
   local sections, group, rows = {}, {}, {}
-  self.shown, self.scale = { "scope", "search:clear" }, surface.scale
+  self.shown, self.scale = { "scope", "search:clear", "new:key", "new:key:use", "new:key:cancel" }, surface.scale
 
   for i, binding in ipairs(self.bindings) do
     group[#group + 1], rows[#rows + 1] = binding, self:bindingRow(binding)
@@ -516,7 +524,7 @@ function Keys:event(event)
 end
 
 -- what a test reads of the panel, which no session keeps (OpenECS DESIGN 4.1): the keys of the rows, as they show, and the rectangles of the
--- rows' keys and buttons in the last show, by id, in the panel's surface pixels; and the chosen row's id
+-- rows' keys and buttons in the last show, by id, in the panel's surface pixels; the chosen row's id; and what a key asks
 function Keys:testState()
   local rects, keys, scale = {}, {}, self.scale or 1
 
@@ -528,7 +536,7 @@ function Keys:testState()
     local rect = ui.rect(self.panel, id)
     rects[id] = rect and { x = rect.x * scale, y = rect.y * scale, width = rect.width * scale, height = rect.height * scale }
   end
-  return { rects = rects, keys = keys, chosen = self.chosen }
+  return { rects = rects, keys = keys, chosen = self.chosen, question = ui.question(self.panel) }
 end
 
 ecs.panel.registerType(ui.panelType({

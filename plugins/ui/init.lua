@@ -13,6 +13,7 @@ require("parts.layout")
 require("parts.typed")
 require("parts.paint")
 require("parts.popups")
+require("parts.asks")
 require("parts.keys")
 require("parts.curves")
 require("parts.pointer")
@@ -97,7 +98,7 @@ ecs.service.register({
   },
   find = {
     sig = "void(handle<ecs.panel> panel)",
-    doc = "Search in the focused panel: give the keys to its search field, the first if it has several\n@param panel The focused panel",
+    doc = "Search in the focused panel\n@param panel The focused panel, whose first search field gets the keys",
     fn = inside.find,
   },
   show = {
@@ -243,6 +244,13 @@ ecs.service.register({
         .. "@param panel The panel that the data is over\n"
         .. "@return The text, or nil while the data may land or is not over the panel",
     fn = services.dropNote,
+  },
+  question = {
+    sig = "value<string?>(handle<ecs.panel> panel)",
+    doc = "Give what a key element with asks says of the key that was pressed for it, in the line under its row\n"
+        .. "@param panel The panel that shows the element\n"
+        .. "@return The text, or nil while no element asks",
+    fn = services.question,
   },
   focus = {
     sig = "value<string?>(handle<ecs.panel> panel)",
@@ -614,7 +622,7 @@ ecs.service.register({
   },
   key = {
     sig = "value<ui.Element>(string combination, value<ui.KeyProps?> props)",
-    doc = "A key combination, which a click and a key press change; onChange gets it\n"
+    doc = "A key combination, which a click and a key press change, whatever the key runs; onChange gets it. With asks, one that runs something already is asked about first\n"
         .. "@param combination The key combination it shows, such as \"Ctrl+S\"; empty if nil\n"
         .. "@param props The key element's properties (ui.KeyProps), which must have an id\n"
         .. "@return The key element",
