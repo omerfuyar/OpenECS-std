@@ -3274,7 +3274,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"makeFile", (ECSFunction)FsMakeFile, "bool(string kind, string path, out string error)",
          "Make a new file of a kind with the function that its plugin, or one that extends it, gives\n"
          "@param kind The kind's name\n"
-         "@param path Where the file goes, which the function gets and may change, such as by adding its ending\n"
+         "@param path Where the file goes, which the function gets; it may add the kind's ending\n"
          "@param error Why it was not made; nothing if it was\n"
          "@return True if it was made"},
         {"folder", (ECSFunction)FsFolder, "string(string name)",
