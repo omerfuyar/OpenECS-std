@@ -223,12 +223,24 @@ local function paintToggle(node, surface, hover, pressed)
 
   if node.look == "switch" then
     draw.rounded(surface, box.x, checkY, 2 * check, check, check / 2, node.on and "accent" or pressed and "selected" or "field")
+
+    -- a mixed one is on up to its knob, which stands in the middle
+    if node.mixed then
+      draw.rounded(surface, box.x, checkY, 1.5 * check, check, check / 2, "accent")
+    end
+
     draw.roundedOutline(surface, box.x, checkY, 2 * check, check, check / 2, 1, hover and "accent" or "frame")
-    draw.circle(surface, box.x + (node.on and check or 0) + check / 2, checkY + check / 2, check / 2 - 3, 0, "text")
+    draw.circle(surface, box.x + (node.mixed and 0.5 or node.on and 1 or 0) * check + check / 2, checkY + check / 2, check / 2 - 3, 0, "text")
     labelX = box.x + 2 * check
   else
-    draw.rounded(surface, box.x, checkY, check, check, size.radius, node.on and "accent" or pressed and "selected" or "field")
+    draw.rounded(surface, box.x, checkY, check, check, size.radius, (node.on or node.mixed) and "accent" or pressed and "selected" or "field")
     draw.roundedOutline(surface, box.x, checkY, check, check, size.radius, 1, hover and "accent" or "frame")
+
+    -- a mixed one has a dash, in the colour of the check mark below
+    if node.mixed then
+      local thick = math.max(1.5, check / 8)
+      draw.fill(surface, box.x + check * 0.24, checkY + (check - thick) / 2, check * 0.52, thick, "field")
+    end
 
     -- a check mark, in the colour of the box when off, so it reads on the accent in both themes; it is triangles, which a show records
     if node.on then
@@ -369,8 +381,9 @@ local function paintTyped(node, surface, state)
     paintThumb(node, surface, state)
   end
 
-  -- a number field marks a typed text that is not a number
-  local valid = node.valid ~= false and not (editing and node.isNumber and readNumber(state.typed) == nil)
+  -- a number field marks a typed text that is not a number, but for none in one that has no number
+  local empty = node.isNumber and node.value == nil and editing and not state.typed:find("%S")
+  local valid = node.valid ~= false and not (editing and node.isNumber and not empty and readNumber(state.typed) == nil)
   draw.roundedOutline(surface, box.x, box.y, box.width, box.height, size.radius, 1, not valid and "error" or editing and "accent" or "frame")
 end
 
@@ -953,10 +966,14 @@ function paint(node, surface, state)
     local centerY = box.y + box.height / 2
     local span = node.max - node.min
     local value = state.sliding == node.id and state.slid or node.value
-    local knobX = box.x + radius + (span > 0 and (value - node.min) / span or 0) * (box.width - 2 * radius)
     draw.rounded(surface, box.x + radius, centerY - 2, box.width - 2 * radius, 4, 2, "field")
-    draw.rounded(surface, box.x + radius, centerY - 2, knobX - box.x - radius, 4, 2, "accent")
-    draw.circle(surface, knobX, centerY, radius, 0, (hover or state.sliding == node.id) and "accent" or "text")
+
+    -- one without a value is its bar alone
+    if value then
+      local knobX = box.x + radius + (span > 0 and (value - node.min) / span or 0) * (box.width - 2 * radius)
+      draw.rounded(surface, box.x + radius, centerY - 2, knobX - box.x - radius, 4, 2, "accent")
+      draw.circle(surface, knobX, centerY, radius, 0, (hover or state.sliding == node.id) and "accent" or "text")
+    end
   elseif TAKES_TYPING[node.type] then
     paintTyped(node, surface, state)
   elseif node.type == "image" and box.picture then

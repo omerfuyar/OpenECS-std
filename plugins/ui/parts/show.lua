@@ -48,8 +48,14 @@ local function handleEventIn(panel, event)
     hideTooltip(state)
   end
 
-  if event.type == "keyDown" and event.key == "Escape" and inside.cancelDrag(panel, state) then
-    return true
+  -- the key presses of a drag are its own: Escape ends it, and another does nothing
+  if event.type == "keyDown" and inside.dragsValue(state) then
+    if event.key ~= "Escape" then
+      inside.waitForKey(panel, state, true)
+      return true
+    elseif inside.cancelDrag(panel, state) then
+      return true
+    end
   end
 
   -- Tab leaves a field too, and a key element, which takes it with Ctrl, Alt or Super as any other key

@@ -172,6 +172,7 @@ struct UiProps
     const char *label;             // a toggle's label
     const char *placeholder;       // the text an empty field, or a dropdown with nothing chosen, shows, dimmed; it names functions in braces for their keys, as a tooltip does
     const char *look;              // a toggle's look: "check" or "switch"
+    UiFlag mixed;                  // a toggle for things of which some are on and some are off: a dash in its box, or a switch's knob in the middle; a click turns it on
     const char *anchor;            // a list's edge that keeps it there, "start" or "end", as new items come; elsewhere the item at its top stays in place
     f64 min;                       // a slider's or number's least value; min and max count when they differ
     f64 max;                       // a slider's or number's greatest value, or the top of a graph, its highest bar if 0
@@ -205,8 +206,9 @@ struct UiProps
     bool onOpen;                   // a list, table, tree or board that is worked on, whose items or blocks are opened, with a double click or
                                    // Return; UI_OPENED, UI_OPENED_NODE and UI_OPENED_BLOCK take it; or a panel's dropdown that opens a menu of the
                                    // tool's own in place of its choices, with a click or Return; UI_OPENED_DROPDOWN takes it
-    bool onCancel;                 // a field whose every edit ends: UI_SUBMITTED takes a changed text, also when the user leaves the field, and UI_CANCELLED
-                                   // the end without one
+    bool onCancel;                 // a field or a number whose every edit ends: UI_SUBMITTED takes a changed text, also when the user leaves it, and
+                                   // UI_CANCELLED the end without one, as it takes Escape during the drag of a number, a slider, a curve or a gradient,
+                                   // whose value the plugin then puts back
     bool onSort;                   // a table whose titles are clicked to sort; UI_SORTED takes the column
     const char *dialog;            // a path's file dialog: "openFile", "saveFile" or "openFolder"
     const char *pattern;           // the extensions a path's file dialog shows, such as "ttf;otf"
@@ -297,7 +299,7 @@ typedef struct Ui
     ECSValue *changed;            // the ids of the elements whose value a macro changed in this UI_SHOW, which UI_CHANGED reads
     ECSValue *selected;           // the ids of the elements in which something was chosen since the last draw, which a macro took in this UI_SHOW, for UI_SELECTED
     ECSValue *submitted;          // the ids of the elements submitted since the last draw, which a macro took in this UI_SHOW, for UI_SUBMITTED
-    ECSValue *cancelled;          // the ids of the fields left without a text since the last draw, which a macro took in this UI_SHOW, for UI_CANCELLED
+    ECSValue *cancelled;          // the ids of the edits that ended without a value since the last draw, which a macro took in this UI_SHOW, for UI_CANCELLED
     ECSValue *kept;               // copies of what boards took in this UI_SHOW, which their blocks read after other takes
     ECSValue *children[UI_DEPTH]; // the children of each open container, the innermost last
     usz depth;
@@ -598,7 +600,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"asks", props->asks}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"dropBeside", props->dropBeside}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"asks", props->asks}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"dropBeside", props->dropBeside}, {"mixed", props->mixed}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
@@ -1140,20 +1142,26 @@ static inline bool Ui_Button(const char *label, const UiProps *props)
     return Ui_Take(named.id, "onClick") != nullptr;
 }
 
+/// @brief A toggle. A click on one that is mixed is a change also when its value was true, and it shows as on at once.
 static inline bool Ui_Toggle(bool *on, const UiProps *props)
 {
+    const ECSValue *taken = Ui_Take(props->id, "onChange");
     bool was = *on;
-    *on = ECSValue_GetBool(ECSValue_GetTableField(Ui_Take(props->id, "onChange"), "value"), *on);
-    Ui_SetBool(Ui_Add("toggle", props), "value", *on);
-    return Ui__Note(Ui_current->changed, props->id, *on != was);
+    bool wasMixed = props->mixed == UI_TRUE;
+    UiProps shown = *props;
+    *on = ECSValue_GetBool(ECSValue_GetTableField(taken, "value"), *on);
+    shown.mixed = taken != nullptr ? UI_FALSE : props->mixed;
+    Ui_SetBool(Ui_Add("toggle", &shown), "value", *on);
+    return Ui__Note(Ui_current->changed, props->id, *on != was || (wasMixed && taken != nullptr));
 }
 
-/// @brief A slider or a number field: type is "slider" or "number". A number field's value changes at each edit that is a number. dragging, when
-/// it is not nullptr, gets whether a drag gave the change: the slider's, or a number field's sideways, so a tool can show a dragged value and wait
-/// for a typed one's Return.
+/// @brief A slider or a number field: type is "slider" or "number". A number field's value changes at each edit that is a number. A value of NAN is
+/// none, as for things whose numbers differ: an empty field, or a slider without a knob. dragging, when it is not nullptr, gets whether a drag gave
+/// the change: the slider's, or a number field's sideways, so a tool can show a dragged value and wait for a typed one's Return.
 static inline bool Ui_Number(const char *type, f64 *value, bool *dragging, const UiProps *props)
 {
     f64 was = *value;
+    Ui__Note(Ui_current->cancelled, props->id, Ui_Take(props->id, "onCancel") != nullptr);
     const ECSValue *taken = Ui_Take(props->id, "onChange");
     *value = ECSValue_GetNumber(ECSValue_GetTableField(taken, "value"), *value);
 
@@ -1165,7 +1173,9 @@ static inline bool Ui_Number(const char *type, f64 *value, bool *dragging, const
     // a submit gives the value that the edit ends on, which a slider's drag or Left and Right gave to onChange too
     *value = ECSValue_GetNumber(ECSValue_GetTableField(Ui__TakeSubmit(props->id), "value"), *value);
     Ui_SetNumber(Ui_Add(type, props), "value", *value);
-    return Ui__Note(Ui_current->changed, props->id, *value != was);
+    // a NAN is not equal to itself
+    bool same = *value == was || (*value != *value && was != was);
+    return Ui__Note(Ui_current->changed, props->id, !same);
 }
 
 /// @brief The way from a curve's point to the next: UI_CURVE_DEFAULT is the curve's smooth prop's, smooth with UI_TRUE, else linear;
@@ -1231,6 +1241,7 @@ static inline bool Ui__ReadPoints(const ECSValue *list, UiPoint *points, i32 *co
 static inline bool Ui_Curve(UiPoint *points, i32 *count, i32 capacity, bool *dragging, const UiProps *props)
 {
     bool changed = false;
+    Ui__Note(Ui_current->cancelled, props->id, Ui_Take(props->id, "onCancel") != nullptr);
     const ECSValue *taken = Ui_Take(props->id, "onChange");
     changed = Ui__ReadPoints(ECSValue_GetTableField(taken, "value"), points, count, capacity) || changed;
 
@@ -1319,6 +1330,7 @@ static inline bool Ui_Gradient(UiStop *stops, i32 *count, i32 capacity, i32 *sel
         *selected = (i32)ECSValue_GetInteger(ECSValue_GetTableField(chose, "value"), 0);
     }
 
+    Ui__Note(Ui_current->cancelled, props->id, Ui_Take(props->id, "onCancel") != nullptr);
     const ECSValue *taken = Ui_Take(props->id, "onChange");
     changed = Ui__ReadStops(ECSValue_GetTableField(taken, "value"), stops, count, capacity) || changed;
 
@@ -1393,8 +1405,9 @@ static inline bool Ui_Submitted(const char *id)
     return Ui__Noted(Ui_current->submitted, id);
 }
 
-/// @brief Whether the user left the field with an id, which its macro took before in this UI_SHOW, without giving a text since the last draw: with
-/// Escape, or elsewhere with an unchanged text. The field's props need onCancel = true.
+/// @brief Whether an edit of the element with an id, which its macro took before in this UI_SHOW, ended without a value since the last draw: a field
+/// or a number left with Escape, or elsewhere with an unchanged text, or Escape during the drag of a number, a slider, a curve or a gradient. The
+/// element's props need onCancel = true.
 static inline bool Ui_Cancelled(const char *id)
 {
     return Ui__Noted(Ui_current->cancelled, id);
@@ -2400,8 +2413,10 @@ static inline const char *Ui_OpenedBlock(const char *id)
 /// field, a number, a path or a search, a file chosen in a path's dialog, or the end of a slider's or a number's drag.
 #define UI_SUBMITTED(id) Ui_Submitted(id)
 
-/// @brief Whether the user left the field with an id, which its macro described before in this UI_SHOW, without giving a text since the last draw:
-/// with Escape, or elsewhere with an unchanged text. The field's props need onCancel = true, and then every edit ends in it or in UI_SUBMITTED.
+/// @brief Whether an edit of the element with an id, which its macro described before in this UI_SHOW, ended without a value since the last draw: a
+/// field or a number left with Escape, or elsewhere with an unchanged text, or Escape during the drag of a number, a slider, a curve or a gradient.
+/// The element's props need onCancel = true, and then every edit ends in it or in UI_SUBMITTED. The macro wrote each value of a drag, so the plugin
+/// puts the old one back.
 #define UI_CANCELLED(id) Ui_Cancelled(id)
 
 /// @brief Whether the macro of the element with an id, before in this UI_SHOW, wrote another value: what every macro that writes a value

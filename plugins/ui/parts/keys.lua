@@ -126,9 +126,16 @@ local function captureKey(panel, state, node, event)
   return true
 end
 
--- Up and Down change an edited number field's number by its step, or by 1, from what is typed, or from its value if that is not a number, and give it at once
+-- Up and Down change an edited number field's number by its step, or by 1, from what is typed, or from its value if that is not a number, and give it
+-- at once; an empty field that has no number has none to start from
 local function stepNumber(node, state, up)
-  local number = snapNumber(node, (readNumber(state.typed) or node.value) + (up and 1 or -1) * ((node.step and node.step > 0) and node.step or 1))
+  local from = readNumber(state.typed) or node.value
+
+  if from == nil then
+    return
+  end
+
+  local number = snapNumber(node, from + (up and 1 or -1) * ((node.step and node.step > 0) and node.step or 1))
   state.typed = formatNumber(number)
   state.cursorPosition, state.anchor = #state.typed + 1, nil
   node.onChange(state.typed)
@@ -400,8 +407,12 @@ function inside.turnTabs(state, node, steps)
   state.tabTurn = { id = node.id, steps = turned }
 end
 
--- the next value of a slider, one way along it: a step, or a twentieth of its span
+-- the next value of a slider, one way along it: a step, or a twentieth of its span; one without a value has none to start from
 local function nudgeSlider(node, forward)
+  if node.value == nil then
+    return
+  end
+
   local amount = (node.step and node.step > 0) and node.step or (node.max - node.min) / 20
   local value = clamp(node.value + (forward and amount or -amount), node.min, node.max)
 

@@ -101,7 +101,7 @@ local CALLBACKS = {
 
 -- the callbacks that an element keeps only when its props have them as true, since they change how it behaves: a clicked column or row is
 -- a button, a list with onClick or onOpen highlights the item under the pointer and gives Return to them, a dropdown with onOpen opens no
--- choices, and a field with onCancel submits a changed text also when the user leaves it
+-- choices, a field with onCancel submits a changed text also when the user leaves it, and a drag with onCancel gives nothing back at Escape
 local ASKED = {
   column = { "onClick" },
   row = { "onClick" },
@@ -111,6 +111,10 @@ local ASKED = {
   board = { "onOpen" },
   dropdown = { "onOpen" },
   field = { "onCancel" },
+  number = { "onCancel" },
+  slider = { "onCancel" },
+  curve = { "onCancel" },
+  gradient = { "onCancel" },
 }
 
 -- what each type's element function takes besides its props: its children, a value, choices, columns and rows, or nodes; the others take a value
@@ -174,6 +178,9 @@ local function build(panel, description)
           taken[id .. "\0" .. callback] = { value = value, how = second, between = third }
         elseif elementType == "dropdown" and callback == "onOpen" then
           taken[id .. "\0" .. callback] = { x = value, y = second }
+        elseif elementType == "slider" and value == nil then
+          -- Escape during the drag of a slider that had no value, which is a NAN in C
+          taken[id .. "\0" .. callback] = { value = 0 / 0 }
         elseif callback == "onChange" then
           taken[id .. "\0" .. callback] = { value = value, dragging = second == true }
         else

@@ -13,6 +13,12 @@ local function snapNumber(node, number)
   return snap(number, node.min or -math.huge, node.max or math.huge, node.step, node.min or 0)
 end
 
+-- the number of a value that an element is given, or nil for none, which is a NAN in C
+local function numberOf(value)
+  local number = tonumber(value)
+  return number == number and number or nil
+end
+
 -- a number as a field shows it: 14 digits keep what a user types, such as 0.1, and leave out the float's last digits
 local function formatNumber(number)
   return ("%.14g"):format(number)
@@ -69,6 +75,10 @@ end
 -- then its unit, and only then is it cut (DESIGN 5). Gives the text, and the unit if it shows beside it; typing in the field shows the
 -- whole number, as formatNumber gives it
 function inside.shownNumber(node, number)
+  if number == nil then
+    return "", node.unit
+  end
+
   local room = node.layout.width - 2 * size.paddingX
   local text = fittedText(node, number, room - inside.unitWidth(node))
 
@@ -82,7 +92,7 @@ end
 -- the whole number of a field that shows less of it, with its unit, for its tooltip (DESIGN 5); nil for another element, and while the
 -- number shows whole, or is typed in, as the field shows all of it then
 function inside.hiddenNumber(node, state)
-  if not node.isNumber or state.editing == node.id then
+  if not node.isNumber or node.value == nil or state.editing == node.id then
     return nil
   end
 
@@ -957,10 +967,11 @@ function elements.button(label, props)
   return node
 end
 
--- on or off: a check box, or a switch with look = "switch"
+-- on or off: a check box, or a switch with look = "switch"; mixed, for things of which some are on and some are off, shows a dash, or the
+-- switch's knob in the middle, and a click then turns it on
 function elements.toggle(on, props)
   local node = element("toggle", props)
-  node.on = on == true
+  node.on = on == true and node.mixed ~= true
   return node
 end
 
@@ -971,7 +982,9 @@ function elements.slider(value, props)
   local node = element("slider", props)
   node.fills = node.fills ~= false
   node.min, node.max = node.min or 0, node.max or 1
-  node.value = clamp(tonumber(value) or node.min, node.min, node.max)
+  -- without a number, nil, it shows no knob, as for things whose numbers differ, until a press gives it one
+  local number = numberOf(value)
+  node.value = number and clamp(number, node.min, node.max)
   return node
 end
 
@@ -1086,7 +1099,8 @@ end
 -- a field for a number. What the user makes of it is kept from min to max if they are given and rounded to step if it is given: onChange
 -- gets the number at each edit that is a number or a sum, and onSubmit at Return; Up and Down change it by step, or by 1, and give it to
 -- both. A drag sideways gives onChange each number with true second, so a tool can show a value that is dragged and wait for the typed one's
--- Return
+-- Return. Without a number, nil, the field is empty, as for things whose numbers differ: what is typed is given as ever, and Up, Down and a drag,
+-- which need a number to start from, do nothing
 function elements.number(value, props)
   local node = elements.field("", props)
   ecs.check(not node.wrap, "A number holds one line, so it has no wrap.")
@@ -1097,8 +1111,8 @@ function elements.number(value, props)
   ecs.check(node.digits == nil or (type(node.digits) == "number" and node.digits >= 0 and node.digits <= 14 and node.digits % 1 == 0),
     "A number's digits are a whole number from 0 to 14.")
   -- the field shows the number that it is given, also one that its limits and its step leave out, as a file may hold one
-  node.value = tonumber(value) or 0
-  node.text = formatNumber(node.value)
+  node.value = numberOf(value)
+  node.text = node.value and formatNumber(node.value) or ""
 
   node.onChange = function(text, dragging)
     local number = readNumber(text)
@@ -1113,7 +1127,8 @@ function elements.number(value, props)
     local number = readNumber(text)
 
     if number == nil then
-      return false
+      -- an empty field that is left empty changes nothing
+      return node.value == nil and not text:find("%S")
     end
 
     if onSubmit then
