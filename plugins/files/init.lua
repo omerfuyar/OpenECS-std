@@ -807,7 +807,8 @@ function Files:make(asking, name)
     end
   end
   ecs.event.emit("files.changed")
-  return ok
+  -- fs gives nil with a why, and false keeps the field
+  return ok or false
 end
 
 -- asks for a name where it shows: a file's new name in its tile, or a folder's in its row of the tree, and a new file's in a tile of its own after
