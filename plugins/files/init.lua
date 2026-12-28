@@ -407,6 +407,35 @@ local function recordDeleted(label, deleted)
   end)
 end
 
+-- The deepest folder of a path that is there: the path up to it, which ends with a slash or is empty for the top.
+local function deepest(path)
+  local at = ""
+  for part in path:gmatch("([^/]+)/") do
+    if not isFolder(at .. part) then
+      break
+    end
+    at ..= part .. "/"
+  end
+  return at
+end
+
+-- The folder that New makes a kind's file in, chosen in the folder into: into itself when such a file is of the kind there, else the nearest
+-- folder of the kind's, in into or in one above it, else the kind's at the top, which New makes with the file (DESIGN 29).
+local function folderFor(kind, into)
+  local name = kind.names[1] or kind.extensions[1] and "a." .. kind.extensions[1] or "a"
+  if kind.folder == "" or fs.kindOf(into .. name .. (kind.folders and "/" or ""))?.name == kind.name then
+    return into
+  end
+  local above = into
+  while not isFolder(above .. kind.folder:sub(1, -2)) do
+    if above == "" then
+      break
+    end
+    above = above:match("^(.*/)[^/]*/$") or ""
+  end
+  return above .. kind.folder
+end
+
 -- The names in a folder of the panel's, which a New compares with those after it to tell what it made.
 local function namesIn(dir)
   local names = {}
@@ -740,8 +769,10 @@ end
 -- makes a folder or a file of a kind of a name, and chooses it unless the user chose another tile meanwhile; false when it cannot
 function Files:make(asking, name)
   local path = asking.folder .. name
-  -- what the folder holds after it, and not before, is what New made: a kind's make may add an ending, and a name with folders makes them
-  local before = namesIn(asking.folder)
+  -- what the deepest folder that was there holds after it, and not before, is what New made: a kind's make may add an ending, and New makes
+  -- the folders of the path that are not there
+  local at = deepest(path)
+  local before = namesIn(at)
   local ok, why
   if asking.kind == "folder" then
     ok, why = fs.makeFolder(folder .. path)
@@ -757,22 +788,27 @@ function Files:make(asking, name)
   self:say(ok, why)
   if ok then
     local made = {}
-    for entry in pairs(namesIn(asking.folder)) do
+    for entry in pairs(namesIn(at)) do
       if not before[entry] then
-        made[#made + 1] = folder .. asking.folder .. entry
+        made[#made + 1] = folder .. at .. entry
       end
     end
     table.sort(made)
     if #made > 0 then
       recordMade(asking.label .. " " .. name, made)
     end
-    if made[1] and self.dir == asking.folder and not self.selected then
+    if made[1] and self.dir == asking.dir and not self.selected then
+      -- a name with folders may have put it deeper
+      if at ~= self.dir then
+        self:showFolder(at)
+      end
       self.revealing = made[1]:sub(#folder + 1)
       self:choose(self.revealing)
     end
   end
   ecs.event.emit("files.changed")
-  return ok
+  -- fs gives nil with a why, and false keeps the field
+  return ok or false
 end
 
 -- asks for a name where it shows: a file's new name in its tile, or a folder's in its row of the tree, and a new file's in a tile of its own after
@@ -782,9 +818,11 @@ function Files:ask(asking)
   if asking.kind == "rename" then
     self.revealing = not asking.inTree and asking.path or nil
   else
-    if self.dir ~= asking.folder or self.search then
+    -- a kind's folder that is not there yet comes with the file, and the grid shows the one above it meanwhile
+    asking.dir = deepest(asking.folder)
+    if self.dir ~= asking.dir or self.search then
       self.search = nil
-      self:showFolder(asking.folder)
+      self:showFolder(asking.dir)
     end
     self:choose(nil)
     self.revealingNew = true
@@ -809,8 +847,8 @@ function Files:nameField(asking)
 end
 
 -- the menu of a right click: about the file or folder under it, id, or beside the files about the folder; New's submenu makes a folder, a
--- file of each kind of fs's that a plugin makes, or a file, in the folder into, which ends with a slash or is empty for the top; the tools'
--- entries (setMenuEntry) stand between those that show a file and those that change it
+-- file of each kind of fs's that a plugin makes, or a file, in the folder into, which ends with a slash or is empty for the top, or in the
+-- kind's own (folderFor); the tools' entries (setMenuEntry) stand between those that show a file and those that change it
 menu = function(state, id, into)
   local made = {
     { label = "Folder", onClick = function() state:ask({ kind = "folder", folder = into, label = "New folder" }) end },
@@ -818,7 +856,7 @@ menu = function(state, id, into)
   for _, kind in ipairs(fs.listKinds()) do
     if kind.makes then
       made[#made + 1] = { label = kind.label, onClick = function()
-        state:ask({ kind = kind.name, folder = into, label = "New " .. kind.label:lower() })
+        state:ask({ kind = kind.name, folder = folderFor(kind, into), label = "New " .. kind.label:lower() })
       end }
     end
   end
@@ -1201,7 +1239,7 @@ function Files:grid()
   self.listID = listID
   local tiles = self.tiles
   -- a new file's tile stands after the others, so none of them moves
-  local new = self.asking and self.asking.folder == dir and not self.search and self.asking or nil
+  local new = self.asking and self.asking.dir == dir and not self.search and self.asking or nil
   local shown = #tiles + (new and 1 or 0)
   local first, last = ui.range(self.panel, listID, shown)
   local items, built = {}, {}
