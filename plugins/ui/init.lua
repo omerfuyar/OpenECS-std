@@ -519,16 +519,16 @@ ecs.service.register({
   },
   toggle = {
     sig = "value<ui.Element>(bool on, value<ui.ToggleProps?> props)",
-    doc = "On or off: a check box, or a switch with look = \"switch\"; onChange gets the new state\n"
+    doc = "On or off: a check box, or a switch with look = \"switch\"; mixed shows a dash, or the knob in the middle, for things of which some are on; onChange gets the new state\n"
         .. "@param on Whether it shows as on\n"
         .. "@param props The toggle's properties (ui.ToggleProps), with its label and look\n"
         .. "@return The toggle",
     fn = elements.toggle,
   },
   slider = {
-    sig = "value<ui.Element>(double value, value<ui.SliderProps?> props)",
+    sig = "value<ui.Element>(value<number?> value, value<ui.SliderProps?> props)",
     doc = "A number from min to max, which a drag changes, rounded to step; onChange gets each value of a drag, with true second, and onSubmit the one its release ends on\n"
-        .. "@param value The number it shows, kept from min to max\n"
+        .. "@param value The number it shows, kept from min to max; nil for none, as for things whose numbers differ, which shows no knob until a press gives one\n"
         .. "@param props The slider's properties (ui.SliderProps); min and max are 0 and 1 if missing\n"
         .. "@return The slider",
     fn = elements.slider,
@@ -589,9 +589,9 @@ ecs.service.register({
     fn = elements.field,
   },
   number = {
-    sig = "value<ui.Element>(double value, value<ui.NumberProps?> props)",
+    sig = "value<ui.Element>(value<number?> value, value<ui.NumberProps?> props)",
     doc = "A number that the user types, from min to max, rounded to step; onChange gets it at each edit, with true second while a drag sideways gives it, and onSubmit at Return; Up and Down give it to both\n"
-        .. "@param value The number it shows, as it is given; 0 if it is not a number. Where the field has no room for all of it, its digits after the point go first, and its tooltip gives it whole\n"
+        .. "@param value The number it shows, as it is given; nil for an empty field, as for things whose numbers differ. Where the field has no room for all of it, its digits after the point go first, and its tooltip gives it whole\n"
         .. "@param props The field's properties (ui.NumberProps), which must have an id\n"
         .. "@return The number field",
     fn = elements.number,

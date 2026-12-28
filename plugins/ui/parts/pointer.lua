@@ -19,8 +19,13 @@ local function letPointerGo(panel, drag)
   end
 end
 
--- Escape while a number or a slider is dragged ends the drag and puts the value back: onSubmit gets the value the press started from, so a
--- panel that showed the drag's values shows the old one again; the release then gives nothing. Whether a drag was cancelled
+-- whether a number, a slider, a curve or a gradient is dragged, which Escape ends
+function inside.dragsValue(state)
+  return (state.numberDrag or state.sliding or state.curveDrag or state.gradientDrag) ~= nil
+end
+
+-- Escape while a number, a slider, a curve or a gradient is dragged ends the drag: onCancel runs, or, without it, onSubmit gets the value that the
+-- press started from, so a panel that showed the drag's values shows the old one again; the release then gives nothing. Whether a drag was cancelled
 function inside.cancelDrag(panel, state)
   local drag, sliding, curveDrag, gradientDrag = state.numberDrag, state.sliding, state.curveDrag, state.gradientDrag
   local dragged = drag and findById(state.root, drag.id)
@@ -36,16 +41,17 @@ function inside.cancelDrag(panel, state)
     return true
   end
 
-  if ramp then
+  if ramp or curve then
     state.pressed = nil
-    inside.gradientGive(ramp, gradientDrag.start, false, true)
-    panel:redraw()
-    return true
-  end
 
-  if curve then
-    state.pressed = nil
-    inside.curveGive(curve, curveDrag.start, false, true)
+    if (ramp or curve).onCancel then
+      call((ramp or curve).onCancel)
+    elseif ramp then
+      inside.gradientGive(ramp, gradientDrag.start, false, true)
+    else
+      inside.curveGive(curve, curveDrag.start, false, true)
+    end
+
     panel:redraw()
     return true
   end
@@ -58,10 +64,20 @@ function inside.cancelDrag(panel, state)
   letPointerGo(panel, drag)
 
   if dragged and drag.moved then
-    dragged.onSubmit(formatNumber(drag.value))
+    if dragged.onCancel then
+      call(dragged.onCancel)
+    else
+      dragged.onSubmit(formatNumber(drag.value))
+    end
   elseif slid and slid.type == "slider" then
-    slid.value = state.slideStart or slid.value
-    call(slid.onSubmit, slid.value)
+    -- nil for a slider that had no value
+    slid.value = state.slideStart
+
+    if slid.onCancel then
+      call(slid.onCancel)
+    else
+      call(slid.onSubmit, slid.value)
+    end
   end
 
   state.slideStart = nil
@@ -320,7 +336,7 @@ end
 -- either drags, as a divider's between side-by-side panels (DESIGN 5, OpenECS DESIGN 4); gives back what the event's handler gave
 function inside.cursor(panel, state, ...)
   local over = state.numberDrag and findById(state.root, state.numberDrag.id) or state.sliding and findById(state.root, state.sliding) or state.hover
-  local drags = over and ((over.isNumber and state.editing ~= over.id) or over.type == "slider")
+  local drags = over and ((over.isNumber and over.value ~= nil and state.editing ~= over.id) or over.type == "slider")
   local wanted = over and over.cursor or drags and "resizeX" or "default"
 
   -- a popup of ui's has no shape of its own: the core keeps its panel's
@@ -442,9 +458,10 @@ local function handlePointerMove(panel, state, x, y, moveX, shift)
     if node then
       dragNumber(panel, state, drag, node, board.into(node, x, y) - board.into(node, x - moveX, y), shift)
     else
-      -- the number is gone since the press, so its drag ends and gives the pointer back
+      -- the number is gone since the press, so its drag ends and gives the pointer and the keys back
       state.numberDrag = nil
       letPointerGo(panel, drag)
+      inside.waitForKey(panel, state, false)
     end
 
     return true
@@ -625,7 +642,7 @@ local function handlePointerDown(panel, state, event, x, y)
   state.pressed = node
   state.keyTarget, state.showRing, state.keyColumn = target and target.id, false, 0
 
-  if node and node.isNumber and state.editing ~= node.id then
+  if node and node.isNumber and node.value ~= nil and state.editing ~= node.id then
     -- a press on a number that is not typed in waits: a drag sideways changes the number, and a release without one types in it
     leaveField(panel, state)
     state.numberDrag = { id = node.id, x = (board.into(node, x, y)), value = node.value, travel = 0, steps = 0, moved = false }
@@ -648,6 +665,11 @@ local function handlePointerDown(panel, state, event, x, y)
     inside.gradientPress(state, node, (board.into(node, x, y)))
   end
 
+  -- the next key press is the drag's, so Escape ends it also in a tool that binds Escape
+  if inside.dragsValue(state) then
+    inside.waitForKey(panel, state, true)
+  end
+
   if node or item then
     panel:redraw()
   end
@@ -664,6 +686,10 @@ local function handlePointerUp(panel, state, x, y)
     board.release(state, boardDrag)
     panel:redraw()
     return true
+  end
+
+  if inside.dragsValue(state) then
+    inside.waitForKey(panel, state, false)
   end
 
   local pressed = state.pressed

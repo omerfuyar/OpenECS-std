@@ -14,8 +14,8 @@ local function call(callback, ...)
   end
 end
 
--- asks the core for the next key press, for a key element that waits for one, before the prefix and the bindings (OpenECS DESIGN 7.4), or says that
--- the panel waits no more. A popup has the keys as it is
+-- asks the core for the next key press, before the prefix and the bindings (OpenECS DESIGN 7.4), for a key element that waits for one, or for a drag
+-- that Escape ends, or says that the panel waits no more. A popup has the keys as it is
 function inside.waitForKey(panel, state, waits)
   if not state.popup then
     panel:takeNextKey(waits)
