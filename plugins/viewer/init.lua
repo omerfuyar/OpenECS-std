@@ -354,10 +354,13 @@ ecs.service.register({
       free:load(path)
     end
   end },
-  reload = { sig = "void(string path)", doc = "Read a file again in the viewers that show it\n@param path The file's path", fn = function(path)
+  reload = { sig = "void(string path)", doc = "Read a file again in the viewers that show it, or for a folder, each file of it that a viewer shows\n"
+    .. "@param path The path of the file, or of the folder, such as one that is gone", fn = function(path)
+    local inside = path:gsub("/*$", "/", 1)
     for _, state in pairs(panels) do
-      if state.path == path then
-        state:load(path)
+      local shown = state.path
+      if shown and (shown == path or shown:sub(1, #inside) == inside) then
+        state:load(shown)
       end
     end
   end },

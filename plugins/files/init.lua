@@ -19,7 +19,7 @@ local watching = nil -- the watch of the folder, or nil
 local panels = {} ---@type table<ecs.Panel, table>
 
 -- what the tool does with the files, each a function or nil (setHandlers), and what takes each other type of dropped data (acceptDrops)
-local handlers = {} ---@type { choose?: fun(path: string, paths: string[]), open?: fun(path: string), rename?: (fun(from: string, to: string): boolean?, string?), deleteNote?: (fun(path: string): string?), changed?: fun(gone: string[], came: string[], change: integer) }
+local handlers = {} ---@type { choose?: fun(path: string, paths: string[]), open?: fun(path: string), rename?: (fun(from: string, to: string, change: integer): boolean?, string?), deleteNote?: (fun(path: string): string?), changed?: fun(gone: string[], came: string[], change: integer) }
 local drops = {} ---@type table<string, fun(data: any, folder: string): boolean?, string?>
 -- the entries that tools add to the menu of a file or a folder, in the order that they came (setMenuEntry)
 local added = {} ---@type { label: string, tooltip: string, run: fun(path: string, panel: ecs.Panel) }[]
@@ -311,9 +311,10 @@ end
 
 -- Records a change in the history, with the functions that take it back and make it again, each of which gives the full paths of what it took
 -- away and of what it brought. The panels list the folder again after each.
----@return integer change its number
-local function record(label, undo, redo)
-  local change = nextChange()
+---@param change integer? its number, when it has one already
+---@return integer change
+local function record(label, undo, redo, change)
+  change = change or nextChange()
   local function step(fn)
     return function()
       local gone, came = fn()
@@ -326,10 +327,10 @@ local function record(label, undo, redo)
   return change
 end
 
--- Renames or moves a file of the folder, with the tool's rename when it gives one.
-local function moveIn(from, to)
+-- Renames or moves a file of the folder, with the tool's rename when it gives one, which gets the number of the change that it is part of.
+local function moveIn(from, to, change)
   if handlers.rename then
-    return handlers.rename(from, to)
+    return handlers.rename(from, to, change)
   end
   return fs.move(folder .. from, folder .. to)
 end
@@ -362,9 +363,10 @@ local function topItems(paths)
   return out
 end
 
--- Records one or more renames/moves in the folder at: its undo moves them back in reverse order, with the tool's rename while the folder
--- shows, and the panels take their folders and selections along. It gives the change's number, and the full paths that it took away and brought.
-local function recordMoves(at, moves)
+-- Records one or more renames/moves in the folder at, the change of that number: its undo moves them back in reverse order, with the tool's rename
+-- while the folder shows, and the panels take their folders and selections along. It gives the number, and the full paths that the change took away
+-- and brought.
+local function recordMoves(at, moves, change)
   local function paths(reverse)
     local from, to = {}, {}
     for i, move in ipairs(moves) do
@@ -381,7 +383,7 @@ local function recordMoves(at, moves)
       local a = reverse and moves[i].to or moves[i].from
       local b = reverse and moves[i].from or moves[i].to
       if at == folder then
-        must(moveIn(a, b))
+        must(moveIn(a, b, change))
       else
         must(fs.move(at .. a, at .. b))
       end
@@ -405,7 +407,7 @@ local function recordMoves(at, moves)
     return run(true)
   end, function()
     return run(false)
-  end), paths()
+  end, change), paths()
 end
 
 -- Records files and folders that were made, by their full paths: an undo moves each into a kept folder, and a redo moves it back. It gives the
@@ -621,7 +623,8 @@ function Files:rename(from, to)
     self:say(false, to .. " is there already.")
     return false
   end
-  local ok, why = moveIn(from, to)
+  local change = nextChange()
+  local ok, why = moveIn(from, to, change)
   self:say(ok, why)
   if not ok then
     return false
@@ -629,7 +632,7 @@ function Files:rename(from, to)
   for _, state in pairs(panels) do
     state:moved(from, to)
   end
-  tell(recordMoves(folder, { { from = from, to = to } }))
+  tell(recordMoves(folder, { { from = from, to = to } }, change))
   ecs.event.emit("files.changed")
   return true
 end
@@ -652,7 +655,7 @@ function Files:dropFiles(paths, dir)
       external[#external + 1] = { path = path, name = name }
     end
   end
-  local moved, copied, picked, anyChanged = {}, {}, {}, false
+  local moved, copied, picked, anyChanged, change = {}, {}, {}, false, nextChange()
   for _, from in ipairs(topItems(internal)) do
     local name = from:match("([^/]+)$")
     local to = dir .. name
@@ -660,7 +663,7 @@ function Files:dropFiles(paths, dir)
       if fs.info(folder .. to) then
         self:say(false, to .. " is there already.")
       else
-        local ok, why = moveIn(from, to)
+        local ok, why = moveIn(from, to, change)
         self:say(ok, why)
         if ok then
           for _, state in pairs(panels) do
@@ -684,7 +687,7 @@ function Files:dropFiles(paths, dir)
     anyChanged = true
   end
   if #moved > 0 then
-    tell(recordMoves(folder, moved))
+    tell(recordMoves(folder, moved, change))
   end
   if #copied > 0 then
     tell(recordMade(#copied == 1 and "Add " .. copied[1]:sub(#folder + 1) or ("Add %d files"):format(#copied), copied), {}, copied)
@@ -1709,12 +1712,13 @@ ecs.service.register({
   end },
   setHandlers = {
     sig = "void(keep fn<void(string path, value<string[]> paths)> choose, keep fn<void(string path)> open, "
-      .. "keep fn<bool(string from, string to, out string error)> rename, keep fn<string(string path)> deleteNote, "
+      .. "keep fn<bool(string from, string to, int change, out string error)> rename, keep fn<string(string path)> deleteNote, "
       .. "keep fn<void(value<string[]> gone, value<string[]> came, int change)> changed)",
     doc = "Say what the tool does with the files of the files panels, which get each file's path in the shown folder; nil for what it does not do\n"
       .. "@param choose Shows the files that a click, a key or a rectangle chose, such as in a preview: the first, and all of them\n"
       .. "@param open Opens a file whose kind no plugin opens (fs.registerKind), at a double click\n"
-      .. "@param rename Renames or moves a file in place of the panel, and gives false and why when it cannot\n"
+      .. "@param rename Renames or moves a file in place of the panel, and gives false and why when it cannot; change is the number of the change that it "
+      .. "is part of, as changed gets it\n"
       .. "@param deleteNote Gives a text that the question before a delete adds, such as the files that name the file; empty for none\n"
       .. "@param changed Follows what New, a drop, a rename, a move or a delete, or an undo or a redo of one, took away and brought: the files and "
       .. "folders that are gone, those that came, and the change's number, which its undo and redo have too",
