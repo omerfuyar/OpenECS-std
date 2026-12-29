@@ -601,7 +601,7 @@ local function handlePointerDown(panel, state, event, x, y)
   end
 
   -- a press on a list's item chooses it, also one that is chosen already, so a tool that shows the choice elsewhere shows it again; the element under
-  -- the pointer still gets the press. A tree's mark keeps the choice.
+  -- the pointer still gets the press. A tree's arrow and its marks keep the choice.
   local item = find(root, x, y, function(node)
     return isListItem(node) and not node.list.disabled
   end)
