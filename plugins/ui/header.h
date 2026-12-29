@@ -127,6 +127,7 @@ typedef struct UiGraphLine
 {
     f64 value;
     const char *color;
+    const char *label; // a small text at its right end, in its colour, such as "16.7 ms"; nullptr for none
 } UiGraphLine;
 typedef struct UiSpan UiSpan;
 
@@ -210,6 +211,7 @@ struct UiProps
                                    // UI_CANCELLED the end without one, as it takes Escape during the drag of a number, a slider, a curve or a gradient,
                                    // whose value the plugin then puts back
     bool onSort;                   // a table whose titles are clicked to sort; UI_SORTED takes the column
+    bool onHover;                  // a graph that is read by pointing at its bars, which lights the bar under the pointer; UI_HOVERED takes its number
     const char *dialog;            // a path's file dialog: "openFile", "saveFile" or "openFolder"
     const char *pattern;           // the extensions a path's file dialog shows, such as "ttf;otf"
     const char *location;          // where a path's file dialog starts, a folder or a file; the field's path if nullptr
@@ -559,6 +561,11 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
             ECSValue_SetTable(line);
             Ui_SetNumber(line, "value", props->lines[i].value);
             Ui_SetString(line, "color", props->lines[i].color);
+
+            if (props->lines[i].label != nullptr)
+            {
+                Ui_SetString(line, "label", props->lines[i].label);
+            }
         }
     }
 
@@ -600,7 +607,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"asks", props->asks}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"dropBeside", props->dropBeside}, {"mixed", props->mixed}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"asks", props->asks}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"dropBeside", props->dropBeside}, {"mixed", props->mixed}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}, {"onHover", props->onHover ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
@@ -1842,6 +1849,22 @@ static inline const char *Ui_Sorted(const char *id)
     return ECSValue_GetString(ECSValue_GetTableField(Ui_Take(id, "onSort"), "value"), nullptr);
 }
 
+/// @brief Takes the bar of the graph with an id that the pointer came over since the last draw into bar: its number, from 1, or 0 once the pointer is
+/// over none. The graph's props need onHover = true.
+/// @return Whether the pointer came over another bar, or left the graph.
+static inline bool Ui_Hovered(const char *id, i32 *bar)
+{
+    const ECSValue *taken = Ui_Take(id, "onHover");
+
+    if (taken == nullptr)
+    {
+        return false;
+    }
+
+    *bar = (i32)ECSValue_GetInteger(ECSValue_GetTableField(taken, "value"), 0);
+    return true;
+}
+
 /// @brief Finds the node of an id among nodes and their children, or nullptr.
 static inline const UiTreeNode *Ui_FindTreeNode(const UiTreeNode *nodes, const char *id)
 {
@@ -2429,6 +2452,10 @@ static inline const char *Ui_OpenedBlock(const char *id)
 
 /// @brief The id of the column whose title of the table with an id was clicked since the last draw, or nullptr.
 #define UI_SORTED(id) Ui_Sorted(id)
+
+/// @brief Whether the pointer came over another bar of the graph with an id, or left the graph, since the last draw, and that bar's number in bar,
+/// from 1, or 0 for none, which stays as it is between; the graph's props need onHover = true.
+#define UI_HOVERED(id, bar) Ui_Hovered((id), (bar))
 
 #pragma region Panel types
 

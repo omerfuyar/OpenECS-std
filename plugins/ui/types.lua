@@ -249,11 +249,13 @@
 ---@class ui.GraphLine
 ---@field value number
 ---@field color? ecs.Color "textDim" if missing.
+---@field label? string A small text at its right end, in its colour, such as "16.7 ms".
 
 ---@class ui.GraphProps: ui.Props
 ---@field max? number The top of the scale; the highest bar's total if missing. A bar above it is cut.
 ---@field colors? ecs.Color[] The colour of each part of a stacked bar, in order, again from the first when a bar has more parts; "accent" if missing.
 ---@field lines? ui.GraphLine[] Lines across the graph at values.
+---@field onHover? fun(bar?: integer) The pointer came over another bar, by its number from 1, or is over none any more, nil. The bar is lit, so a panel shows its numbers beside the graph.
 
 ---@class ui.SeparatorProps: ui.Props
 ---@field vertical? boolean A line up a row, rather than across a column.

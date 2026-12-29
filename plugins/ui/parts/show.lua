@@ -155,6 +155,7 @@ local function handleEventIn(panel, event)
   elseif event.type == "pointerLeave" then
     -- the pointer left the panel: no element is under it, and its tooltip went above
     state.pointerX, state.pointerY = nil, nil
+    inside.hoverBar(panel, state)
 
     if state.hover or state.overBar then
       state.hover, state.overBar, state.overAcross = nil, nil, nil

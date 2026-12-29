@@ -886,7 +886,7 @@ function elements.separator(props)
   return element("separator", props)
 end
 
--- bars of numbers from the left; a value that is a list stacks its parts, each in its colour
+-- bars of numbers from the left; a value that is a list stacks its parts, each in its colour; onHover gets the bar under the pointer
 function elements.graph(values, props)
   ecs.check(type(values) == "table", "A graph takes a list of values: numbers, or lists of numbers that stack.")
   local node = element("graph", props)

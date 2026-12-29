@@ -109,28 +109,6 @@ local function graphValues(profile)
   return values
 end
 
--- the graph, and a line that names its groups in their colours
-local function graph(values)
-  local colors, legend = {}, {}
-
-  for i, group in ipairs(GROUPS) do
-    colors[i] = group.color
-    legend[i] = { text = group.name .. "   ", color = group.color }
-  end
-
-  legend[#legend + 1] = { text = ("line: %.1f ms, a frame at 60 Hz"):format(FRAME_BUDGET), color = "textDim" }
-
-  return ui.column({ gap = 4 }, {
-    ui.graph(values, {
-      height = 90,
-      colors = colors,
-      lines = { { value = FRAME_BUDGET } },
-      tooltip = "Frame times (oldest on the left)",
-    }),
-    ui.text(legend, { style = STYLES.note, wrap = true }),
-  })
-end
-
 local function stepRows(profile)
   local rows = {}
 
@@ -241,6 +219,31 @@ function Profiler:make(fn)
   return self.made[fn]
 end
 
+-- the graph, and a line that names its groups in their colours, with their times in the pass whose bar the pointer is over
+function Profiler:graph(values)
+  local colors, legend, pointed = {}, {}, values[self.bar]
+
+  for i, group in ipairs(GROUPS) do
+    colors[i] = group.color
+    legend[i] = { text = (pointed and ("%s %.2f ms   "):format(group.name, pointed[i]) or group.name .. "   "), color = group.color }
+  end
+
+  legend[#legend + 1] = { text = "line: a frame at 60 Hz", color = "textDim" }
+
+  return ui.column({ gap = 4 }, {
+    ui.graph(values, {
+      id = "passes",
+      height = 90,
+      colors = colors,
+      lines = { { value = FRAME_BUDGET, label = ("%.1f ms"):format(FRAME_BUDGET) } },
+      onHover = function(bar)
+        self.bar = bar
+      end,
+    }),
+    ui.text(legend, { id = "legend", style = STYLES.note, wrap = true, tooltip = "Passes of the main loop, the oldest on the left; point at a bar to read it" }),
+  })
+end
+
 function Profiler:view()
   local measuring = ecs.setting.get("ecs.profile") == true
   -- its switches and buttons are a bar along the top, over what it shows, which wraps in a narrow panel
@@ -284,7 +287,7 @@ function Profiler:view()
   else
     local chosen = TABLES[self.tab]
     children[#children + 1] = ui.text(self:make(summaryText), { style = STYLES.note, wrap = true })
-    children[#children + 1] = graph(self:make(graphValues))
+    children[#children + 1] = self:graph(self:make(graphValues))
     children[#children + 1] = ui.tabs(self.tab, TABS, {
       id = "tab",
       onChange = function(selected)
@@ -338,7 +341,10 @@ function Profiler:saveState()
   return { tab = self.tab, paused = self.paused }
 end
 
-
+-- what a test reads of the panel: where its graph is, and the numbers of the pass whose bar the pointer is over
+function Profiler:testState()
+  return { graph = ui.rect(self.panel, "passes"), pass = self.profile and self:make(graphValues)[self.bar] }
+end
 
 ecs.panel.registerType(ui.panelType({
   name = "view",
@@ -348,6 +354,7 @@ ecs.panel.registerType(ui.panelType({
   create = Profiler.create,
   destroy = Profiler.destroy,
   saveState = Profiler.saveState,
+  testState = Profiler.testState,
   view = Profiler.view,
 }))
 

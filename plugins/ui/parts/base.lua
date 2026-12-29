@@ -82,7 +82,7 @@ for kind, names in pairs({
   lua = "open up x y wires onChange onSubmit onSelect onToggle onMark onRename onLink onMove",
   all = "id style tooltip tooltips keys selectable title selected colors lines sort ascending vertical wrap label look min max step digits smooth columns columnWidth rows valid "
     .. "alpha secret disabled placeholder dialog pattern location results folders count first wrapMark maxLines selectTo renaming gutter slot icon fold fill fills unit note cursor "
-    .. "maxHeight horizontal marquee anchor side shape grid minZoom maxZoom asks scope mixed onClick onOpen onCancel onSort onMenu onDrop onDragOver onDrag dropBeside",
+    .. "maxHeight horizontal marquee anchor side shape grid minZoom maxZoom asks scope mixed onClick onOpen onCancel onSort onHover onMenu onDrop onDragOver onDrag dropBeside",
 }) do
   for name in names:gmatch("%S+") do
     PROPS[name] = kind == "all" or kind
