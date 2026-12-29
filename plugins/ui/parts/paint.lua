@@ -403,8 +403,9 @@ local function graphTotal(value)
 end
 
 -- a graph's bars fill its width, the oldest value on the left, each part stacked on the one before it in its colour; a line across it marks each
--- of its lines' values; what goes above the top of its scale is cut there
-local function paintGraph(node, surface)
+-- of its lines' values, with its label small at its right end; what goes above the top of its scale is cut there. The bar that onHover got last
+-- stands on a strip as high as the graph, so the eye finds it among thin and low ones
+local function paintGraph(node, surface, state)
   local box, values = node.layout, node.values
   local top = node.max
 
@@ -420,24 +421,49 @@ local function paintGraph(node, surface)
     return
   end
 
-  local bar, bottom = box.width / #values, box.y + box.height
+  -- every edge lies on a whole pixel, so no seam shows between two parts or two bars, and a part above 0 is at least a pixel high and wide
+  local pixel, over = 1 / (surface.scale or 1), state.graphBar
+
+  local function across(i)
+    local left = inside.onPixels(surface, box.x + (i - 1) * box.width / #values, 0)
+    return left, math.max(inside.onPixels(surface, box.x + i * box.width / #values, 0) - left, pixel)
+  end
+
+  local function up(value)
+    return (select(2, inside.onPixels(surface, 0, box.y + box.height - math.min(value / top, 1) * box.height)))
+  end
+
+  if over and over.id == node.id and over.bar <= #values then
+    local x, width = across(over.bar)
+    draw.fill(surface, x, box.y, width, box.height, "buttonHover")
+  end
 
   for i, value in ipairs(values) do
-    local x, height = box.x + (i - 1) * bar, 0
+    local x, width = across(i)
+    local total, edge = 0, up(0)
 
     for j, part in ipairs(type(value) == "number" and { value } or value) do
-      local partHeight = math.min(part / top * box.height, box.height - height)
-
-      if partHeight > 0 then
-        draw.fill(surface, x, bottom - height - partHeight, bar, partHeight, node.colors[(j - 1) % #node.colors + 1])
-        height += partHeight
+      if part > 0 and edge - pixel >= box.y then
+        total += part
+        local y = math.min(up(total), edge - pixel)
+        draw.fill(surface, x, y, width, edge - y, node.colors[(j - 1) % #node.colors + 1])
+        edge = y
       end
     end
   end
 
   for _, line in ipairs(node.lines) do
     if line.value >= 0 and line.value <= top then
-      draw.fill(surface, box.x, bottom - line.value / top * box.height, box.width, 1, line.color or "textDim")
+      local y = up(line.value)
+      draw.fill(surface, box.x, y, box.width, 1, line.color or "textDim")
+
+      if line.label then
+        -- above the line, or below it where the graph's top leaves no room
+        local font, textSize, label = draw.font("ui"), fontSizeOf(shared.styles.note), tostring(line.label)
+        local height = lineHeight(font, textSize)
+        draw.text(surface, font, label, box.x + box.width - measureText(font, label, textSize) - 4, y - height >= box.y and y - height or y + 1, textSize,
+          line.color or "textDim")
+      end
     end
   end
 end
@@ -1003,7 +1029,7 @@ function paint(node, surface, state)
   elseif node.type == "disclosure" then
     paintDisclosure(node, surface)
   elseif node.type == "graph" then
-    paintGraph(node, surface)
+    paintGraph(node, surface, state)
   elseif node.type == "separator" and box.vertical then
     draw.fill(surface, box.x + box.width / 2 - 0.5, box.y, 1, box.height, node.color or "frame")
   elseif node.type == "separator" then

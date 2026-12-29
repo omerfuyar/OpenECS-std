@@ -348,6 +348,32 @@ function inside.cursor(panel, state, ...)
   return ...
 end
 
+-- a graph with onHover is read by pointing at its bars: onHover gets the number of the bar under the pointer, as the pointer comes over another
+-- one, and nil once it is over none, also when the graph is gone since. x and y are nil once the pointer left the panel
+function inside.hoverBar(panel, state, x, y)
+  local graph = x and find(state.root, x, y, function(node)
+    return node.type == "graph" and node.onHover ~= nil and not node.disabled
+  end)
+  local count, was = graph and #graph.values or 0, state.graphBar
+  local id, bar = nil, nil
+
+  if count > 0 then
+    id, bar = graph.id, clamp(math.floor((board.into(graph, x, y) - graph.layout.x) / graph.layout.width * count) + 1, 1, count)
+  end
+
+  if was and was.id ~= id then
+    state.graphBar = nil
+    was.onHover(nil)
+    panel:redraw()
+  end
+
+  if id and not (was and was.id == id and was.bar == bar) then
+    state.graphBar = { id = id, bar = bar, onHover = graph.onHover }
+    graph.onHover(bar)
+    panel:redraw()
+  end
+end
+
 -- the scroll bar at a place: its element, whether it is the one across, along the bottom, and where along it the place is. The corner between the
 -- two bars of an element that scrolls both ways is no bar's
 local function barAt(root, x, y)
@@ -521,6 +547,7 @@ local function handlePointerMove(panel, state, x, y, moveX, shift)
     end
   end
 
+  inside.hoverBar(panel, state, x, y)
   local hover = find(root, x, y, interactive)
   local bar, across = barAt(root, x, y)
   local overBar = bar and bar.id or nil
