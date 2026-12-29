@@ -19,7 +19,7 @@ local watching = nil -- the watch of the folder, or nil
 local panels = {} ---@type table<ecs.Panel, table>
 
 -- what the tool does with the files, each a function or nil (setHandlers), and what takes each other type of dropped data (acceptDrops)
-local handlers = {} ---@type { choose?: fun(path: string, paths: string[]), open?: fun(path: string), rename?: (fun(from: string, to: string): boolean?, string?), deleteNote?: fun(path: string): string? }
+local handlers = {} ---@type { choose?: fun(path: string, paths: string[]), open?: fun(path: string), rename?: (fun(from: string, to: string): boolean?, string?), deleteNote?: (fun(path: string): string?), changed?: fun(gone: string[], came: string[], change: integer) }
 local drops = {} ---@type table<string, fun(data: any, folder: string): boolean?, string?>
 -- the entries that tools add to the menu of a file or a folder, in the order that they came (setMenuEntry)
 local added = {} ---@type { label: string, tooltip: string, run: fun(path: string, panel: ecs.Panel) }[]
@@ -283,21 +283,47 @@ local function must(ok, why)
   end
 end
 
--- after an undo or a redo, the panels list the folder again
-local function changedByHistory()
-  forget()
-  ecs.event.emit("files.changed")
+local changes = 0 -- how many changes the panels made, which numbers each
+
+local function nextChange()
+  changes += 1
+  return changes
 end
 
--- Records a change in the history, with the functions that take it back and make it again.
+-- Tells the tool what a change, or an undo or a redo of it, took away and brought (setHandlers), by full paths, of which it gets those in the
+-- shown folder. The tool is called at once, and not by an event, since a click in the History panel undoes many changes in a row, and an older
+-- one may be of a file that this one brings back.
+local function tell(change, gone, came)
+  local function inFolder(paths)
+    local list = {}
+    for _, path in ipairs(paths) do
+      if folder ~= "" and path:sub(1, #folder) == folder then
+        list[#list + 1] = path:sub(#folder + 1)
+      end
+    end
+    return list
+  end
+  gone, came = inFolder(gone), inFolder(came)
+  if handlers.changed and #gone + #came > 0 then
+    handlers.changed(gone, came, change)
+  end
+end
+
+-- Records a change in the history, with the functions that take it back and make it again, each of which gives the full paths of what it took
+-- away and of what it brought. The panels list the folder again after each.
+---@return integer change its number
 local function record(label, undo, redo)
-  history.push(historyOf(), label, "", {}, function()
-    undo()
-    changedByHistory()
-  end, function()
-    redo()
-    changedByHistory()
-  end, nil)
+  local change = nextChange()
+  local function step(fn)
+    return function()
+      local gone, came = fn()
+      forget()
+      tell(change, gone, came)
+      ecs.event.emit("files.changed")
+    end
+  end
+  history.push(historyOf(), label, "", {}, step(undo), step(redo), nil)
+  return change
 end
 
 -- Renames or moves a file of the folder, with the tool's rename when it gives one.
@@ -337,8 +363,18 @@ local function topItems(paths)
 end
 
 -- Records one or more renames/moves in the folder at: its undo moves them back in reverse order, with the tool's rename while the folder
--- shows, and the panels take their folders and selections along.
+-- shows, and the panels take their folders and selections along. It gives the change's number, and the full paths that it took away and brought.
 local function recordMoves(at, moves)
+  local function paths(reverse)
+    local from, to = {}, {}
+    for i, move in ipairs(moves) do
+      from[i], to[i] = at .. move.from, at .. move.to
+    end
+    if reverse then
+      return to, from
+    end
+    return from, to
+  end
   local function run(reverse)
     local first, last, step = reverse and #moves or 1, reverse and 1 or #moves, reverse and -1 or 1
     for i = first, last, step do
@@ -353,6 +389,7 @@ local function recordMoves(at, moves)
         state:moved(a, b)
       end
     end
+    return paths(reverse)
   end
   local label
   if #moves == 1 then
@@ -364,46 +401,58 @@ local function recordMoves(at, moves)
     local toDir = moves[1].to:match("^(.*/)[^/]*$") or ""
     label = ("Move %d items into %s"):format(#moves, toDir == "" and "the top" or toDir:sub(1, -2))
   end
-  record(label, function()
-    run(true)
+  return record(label, function()
+    return run(true)
   end, function()
-    run(false)
-  end)
+    return run(false)
+  end), paths()
 end
 
--- Records files and folders that were made, by their full paths: an undo moves each into a kept folder, and a redo moves it back.
+-- Records files and folders that were made, by their full paths: an undo moves each into a kept folder, and a redo moves it back. It gives the
+-- change's number.
 local function recordMade(label, made)
   if not ecs.path.data() then
-    return
+    return nextChange()
   end
   local kept = {}
-  record(label, function()
+  return record(label, function()
     for i, path in ipairs(made) do
       kept[i] = keepPath(path:match("[^/]*$"))
       must(kept[i] ~= nil, "The tool has no data folder to keep " .. path .. " in.")
       must(fs.move(path, kept[i]))
     end
+    return made, {}
   end, function()
     for i, path in ipairs(made) do
       must(fs.move(kept[i], path))
     end
+    return {}, made
   end)
 end
 
 -- Records a delete of one or more full paths whose copies were kept: an undo copies them back, under a free name when needed, and a redo
--- keeps new copies and sends them to the trash again.
+-- keeps new copies and sends them to the trash again. It gives the change's number.
 local function recordDeleted(label, deleted)
-  record(label, function()
+  local function paths()
+    local list = {}
+    for i, item in ipairs(deleted) do
+      list[i] = item.path
+    end
+    return list
+  end
+  return record(label, function()
     for _, item in ipairs(deleted) do
       item.path = freeFull(item.path)
       must(fs.copy(item.copy, item.path))
     end
+    return {}, paths()
   end, function()
     for _, item in ipairs(deleted) do
       must(fs.remove(item.copy))
       must(fs.copy(item.path, item.copy))
       must(fs.trash(item.path))
     end
+    return paths(), {}
   end)
 end
 
@@ -580,7 +629,7 @@ function Files:rename(from, to)
   for _, state in pairs(panels) do
     state:moved(from, to)
   end
-  recordMoves(folder, { { from = from, to = to } })
+  tell(recordMoves(folder, { { from = from, to = to } }))
   ecs.event.emit("files.changed")
   return true
 end
@@ -635,10 +684,10 @@ function Files:dropFiles(paths, dir)
     anyChanged = true
   end
   if #moved > 0 then
-    recordMoves(folder, moved)
+    tell(recordMoves(folder, moved))
   end
   if #copied > 0 then
-    recordMade(#copied == 1 and "Add " .. copied[1]:sub(#folder + 1) or ("Add %d files"):format(#copied), copied)
+    tell(recordMade(#copied == 1 and "Add " .. copied[1]:sub(#folder + 1) or ("Add %d files"):format(#copied), copied), {}, copied)
   end
   if #picked > 0 then
     self.chosen = {}
@@ -703,7 +752,7 @@ function Files:delete(target)
   if ecs.dialog.showMessage(title, body, { "Delete", "Cancel" }) ~= 1 then
     return
   end
-  local deleted, notKept, anyOk = {}, nil, false
+  local deleted, gone, notKept, change = {}, {}, nil, nil
   for _, path in ipairs(list) do
     local full = folder .. path
     local copy = keepPath(path:match("[^/]*$"))
@@ -716,7 +765,7 @@ function Files:delete(target)
     end
     local ok, why = fs.trash(full)
     if ok then
-      anyOk = true
+      gone[#gone + 1] = full
       if copy and copied then
         deleted[#deleted + 1] = { path = full, copy = copy }
       end
@@ -736,14 +785,15 @@ function Files:delete(target)
       self:say(false, why)
     end
   end
-  if anyOk and not self.selected then
+  if #gone > 0 and not self.selected then
     self.selected = self:selectedList()[1]
   end
   if #deleted == #list and #deleted > 0 then
-    recordDeleted(#list == 1 and ("Delete " .. list[1]) or ("Delete %d items"):format(#list), deleted)
+    change = recordDeleted(#list == 1 and ("Delete " .. list[1]) or ("Delete %d items"):format(#list), deleted)
   elseif notKept then
     self:say(false, "It is in the trash, and no undo brings it back: " .. tostring(notKept))
   end
+  tell(change or nextChange(), gone, {})
   ecs.event.emit("files.changed")
 end
 
@@ -795,7 +845,7 @@ function Files:make(asking, name)
     end
     table.sort(made)
     if #made > 0 then
-      recordMade(asking.label .. " " .. name, made)
+      tell(recordMade(asking.label .. " " .. name, made), {}, made)
     end
     if made[1] and self.dir == asking.dir and not self.selected then
       -- a name with folders may have put it deeper
@@ -1659,14 +1709,17 @@ ecs.service.register({
   end },
   setHandlers = {
     sig = "void(keep fn<void(string path, value<string[]> paths)> choose, keep fn<void(string path)> open, "
-      .. "keep fn<bool(string from, string to, out string error)> rename, keep fn<string(string path)> deleteNote)",
+      .. "keep fn<bool(string from, string to, out string error)> rename, keep fn<string(string path)> deleteNote, "
+      .. "keep fn<void(value<string[]> gone, value<string[]> came, int change)> changed)",
     doc = "Say what the tool does with the files of the files panels, which get each file's path in the shown folder; nil for what it does not do\n"
       .. "@param choose Shows the files that a click, a key or a rectangle chose, such as in a preview: the first, and all of them\n"
       .. "@param open Opens a file whose kind no plugin opens (fs.registerKind), at a double click\n"
       .. "@param rename Renames or moves a file in place of the panel, and gives false and why when it cannot\n"
-      .. "@param deleteNote Gives a text that the question before a delete adds, such as the files that name the file; empty for none",
-    fn = function(choose, open, rename, deleteNote)
-      handlers = { choose = choose, open = open, rename = rename, deleteNote = deleteNote }
+      .. "@param deleteNote Gives a text that the question before a delete adds, such as the files that name the file; empty for none\n"
+      .. "@param changed Follows what New, a drop, a rename, a move or a delete, or an undo or a redo of one, took away and brought: the files and "
+      .. "folders that are gone, those that came, and the change's number, which its undo and redo have too",
+    fn = function(choose, open, rename, deleteNote, changed)
+      handlers = { choose = choose, open = open, rename = rename, deleteNote = deleteNote, changed = changed }
       for name, handler in pairs(handlers) do
         ecs.check(type(handler) == "function", ("files.setHandlers takes functions, and its %s is a %s."):format(name, type(handler)))
       end
