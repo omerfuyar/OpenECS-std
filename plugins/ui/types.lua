@@ -189,7 +189,7 @@
 ---@field onDrag? fun(id: any): string?, any As a list's, with the node's id.
 ---@field onDrop? fun(id: any, where: "before"|"into"|"after"|nil, dataType: string, value: any) Data dropped on a node gives its id, and where it landed: before it on its upper quarter, after it on its lower quarter, and into it between, or the place that onDragOver gave; nil and nil beside the nodes.
 ---@field onDragOver? fun(id: any, where: "before"|"into"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil, string? As a list's, with the node's id.
----@field onToggle? fun(id: any, open: boolean) A click on an arrow gives the node's id and its new state.
+---@field onToggle? fun(id: any, open: boolean) A click on an arrow gives the node's id and its new state, and chooses nothing.
 ---@field onMark? fun(id: any, mark: any, on: boolean) A click on a node's mark gives the node's id, the mark's id and its new state.
 ---@field renaming? any The id of a node whose name is typed in its row, in a field that gets the keys at once; the tree scrolls to it.
 ---@field onRename? fun(id: any, name: string?): boolean? Gets the id of renaming with the name that was typed, or with nil when the user left it as it was; the plugin then takes renaming away, or gives false to keep typing.

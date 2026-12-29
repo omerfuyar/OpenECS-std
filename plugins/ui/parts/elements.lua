@@ -447,13 +447,14 @@ function elements.tree(nodes, props)
     local shown = folders[index] == "open"
 
     -- the arrow is a row with onClick, so a press on it toggles, and a press beside it only chooses; it lights under the pointer and while
-    -- pressed, as a clickable row does
+    -- pressed, as a clickable row does. As a press on a mark, one on it keeps the list's choice, and drags nothing, so a user looks inside a
+    -- node while the one that they work on stays chosen (DESIGN 5)
     local arrow = elements.space({ width = size.checkSize, grow = 0 })
 
     if folder then
       arrow = elements.row({ id = props.id .. ":" .. tostring(item.id) .. ":arrow", hoverBackground = "hover", onClick = acts.arrow },
         { element("disclosure", { open = shown }) })
-      arrow.acts, arrow.tree, arrow.treeIndex = true, treeInfo, index
+      arrow.acts, arrow.tree, arrow.treeIndex, arrow.keepsChoice = true, treeInfo, index, true
     end
 
     -- the row's padding makes room for the field's own, so the rows below stay nearly where they are
