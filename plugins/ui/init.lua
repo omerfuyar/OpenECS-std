@@ -639,7 +639,7 @@ ecs.service.register({
   icon = {
     sig = "value<ui.Element>(string name, value<ui.Props?> props)",
     doc = "A small picture, a line of text high, of a registered icon in its color, the text's colour if missing\n"
-        .. "@param name The icon's name: one of ui's, eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader, fileSettings, fileImage, fileVideo, fileModel, info, done, warning, error and reset, or one that a plugin registered with registerIcon\n"
+        .. "@param name The icon's name: one of ui's, eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader, fileSettings, fileImage, fileVideo, fileModel, eyedropper, info, done, warning, error and reset, or one that a plugin registered with registerIcon\n"
         .. "@param props The icon's properties (ui.Props), such as color, tooltip, and label, a short text written small inside it, such as a file's ending on a page\n"
         .. "@return The icon element",
     fn = elements.icon,

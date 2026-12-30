@@ -1065,7 +1065,7 @@ static inline void Ui_Text(const char *text, const UiProps *props)
 struct UiSpan
 {
     const char *text;
-    const char *icon;  // an icon in place of the text, as UI_ICON names it: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader or fileSettings
+    const char *icon;  // an icon in place of the text, as UI_ICON names it: eye, eyeClosed, lock, lockOpen, move, turn, scale, rect, shape, play, playNode, pause, step, stop, grid, window, axes, target, sparkle, motion, folder, folderPackage, file, fileText, fileCode, fileData, fileNode, fileSound, fileFont, fileShader, fileSettings, fileImage, fileVideo, fileModel, eyedropper, info, done, warning, error or reset
     const char *image; // the path of an image in place of the text, which fits a square a line high
     void *picture;     // an image of draw in place of the text, as UI_PICTURE takes, which fits a square a line high
     bool bold;
