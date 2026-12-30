@@ -539,7 +539,7 @@ end
 -- opens a colour element's picker below it, in a popup of ui's elements (ui.popup): a square of saturation and value, a hue bar beside it,
 -- an alpha bar below it with alpha = true, each an image element, and a field of the colour's text, which takes a typed colour at Return; a press and a drag change the colour, which the
 -- popup shows, and the colour a press ends on goes to onChange. The arrows move saturation and value, and with Shift, Up and Down the hue and
--- Left and Right the alpha; each goes to onChange. Return closes it
+-- Left and Right the alpha; each goes to onChange. Return closes it. The button beside the field lets the user take a colour from the screen
 local function openColorPicker(panel, state, node)
   -- the popup outlives the element, which the panel's next show recycles, so it keeps a copy
   node = shallowCopy(node)
@@ -577,9 +577,41 @@ local function openColorPicker(panel, state, node)
     end
   end
 
+  local open = true
+
   local function free()
+    open = false
+
     for _, picture in ipairs(pictures) do
       draw.freeImage(picture)
+    end
+  end
+
+  -- takes a colour that was typed or picked from the screen; the alpha stays when it has none
+  local function take(red8, green8, blue8, alpha8)
+    hue, saturation, value = rgbToHsv(red8 / 255, green8 / 255, blue8 / 255)
+    alpha = node.alpha and (alpha8 or alpha) or 255
+    typedValid = true
+    change()
+    panel:redraw()
+
+    if open then
+      popup:redraw()
+    end
+  end
+
+  -- lets the user take a colour from the screen with the next click; the popup, and even the panel, may be closed by then
+  local function pickFromScreen()
+    local id = panel.id
+    local shown, why = ecs.dialog.pickColor(function(color)
+      if color and ecs.layout.findPanel(id) == panel then
+        local r, g, b = readColor(color)
+        take(r, g, b)
+      end
+    end)
+
+    if not shown then
+      ecs.log.warn(why or "Cannot pick a colour.")
     end
   end
 
@@ -644,26 +676,25 @@ local function openColorPicker(panel, state, node)
       return elements.column({ padding = PICKER.gap, gap = PICKER.gap, grow = 1 }, {
         elements.row({ gap = PICKER.gap }, { square, hues }),
         alphas,
-        -- the colour's text, as onChange will get it, which takes a typed colour too: #RRGGBB, #RRGGBBAA or #RGB, with or without #
-        elements.field(text(), { id = "hex", stretch = true, size = textSize, font = node.font, valid = typedValid,
-          tooltip = "Hex colour (#RRGGBB" .. (node.alpha and " or #RRGGBBAA" or "") .. "); press Enter to apply",
-          onChange = function(typed)
-            typedValid = inside.typedColor(typed, node.alpha) ~= nil
-          end,
-          onSubmit = function(typed)
-            local r, g, b, a = readColor(inside.typedColor(typed, node.alpha))
+        elements.row({ gap = PICKER.gap }, {
+          -- the colour's text, as onChange will get it, which takes a typed colour too: #RRGGBB, #RRGGBBAA or #RGB, with or without #
+          elements.field(text(), { id = "hex", grow = 1, size = textSize, font = node.font, valid = typedValid,
+            tooltip = "Hex colour (#RRGGBB" .. (node.alpha and " or #RRGGBBAA" or "") .. "); press Enter to apply",
+            onChange = function(typed)
+              typedValid = inside.typedColor(typed, node.alpha) ~= nil
+            end,
+            onSubmit = function(typed)
+              local r, g, b, a = readColor(inside.typedColor(typed, node.alpha))
 
-            if not r then
-              return false
-            end
+              if not r then
+                return false
+              end
 
-            hue, saturation, value = rgbToHsv(r / 255, g / 255, b / 255)
-            alpha = node.alpha and a or 255
-            typedValid = true
-            change()
-            popup:redraw()
-            panel:redraw()
-          end }),
+              take(r, g, b, a or 255)
+            end }),
+          elements.button({ elements.icon("eyedropper") }, { id = "screen", size = textSize, font = node.font, tooltip = "Pick a colour from the screen",
+            onClick = pickFromScreen }),
+        }),
       })
     end,
     event = function(event)
