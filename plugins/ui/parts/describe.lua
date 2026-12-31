@@ -180,8 +180,8 @@ local function build(panel, description)
           taken[id .. "\0" .. callback] = { value = value, how = second, between = third }
         elseif elementType == "dropdown" and callback == "onOpen" then
           taken[id .. "\0" .. callback] = { x = value, y = second }
-        elseif elementType == "slider" and value == nil then
-          -- Escape during the drag of a slider that had no value, which is a NAN in C
+        elseif (elementType == "slider" or elementType == "number") and value == nil then
+          -- Escape during the drag of a slider that had no value, or an emptied number that is optional: none, which is a NAN in C
           taken[id .. "\0" .. callback] = { value = 0 / 0 }
         elseif callback == "onChange" then
           taken[id .. "\0" .. callback] = { value = value, dragging = second == true }

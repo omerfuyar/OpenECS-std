@@ -1101,7 +1101,7 @@ end
 -- gets the number at each edit that is a number or a sum, and onSubmit at Return; Up and Down change it by step, or by 1, and give it to
 -- both. A drag sideways gives onChange each number with true second, so a tool can show a value that is dragged and wait for the typed one's
 -- Return. Without a number, nil, the field is empty, as for things whose numbers differ: what is typed is given as ever, and Up, Down and a drag,
--- which need a number to start from, do nothing
+-- which need a number to start from, do nothing. With optional = true the user may take the number away: onSubmit gets nil for an emptied field
 function elements.number(value, props)
   local node = elements.field("", props)
   ecs.check(not node.wrap, "A number holds one line, so it has no wrap.")
@@ -1128,12 +1128,16 @@ function elements.number(value, props)
     local number = readNumber(text)
 
     if number == nil then
-      -- an empty field that is left empty changes nothing
-      return node.value == nil and not text:find("%S")
+      -- an empty field that is left empty changes nothing, and one that is emptied gives no number where it may
+      local empty = not text:find("%S")
+
+      if not empty or node.value == nil or not node.optional then
+        return empty and node.value == nil
+      end
     end
 
     if onSubmit then
-      return onSubmit(snapNumber(node, number))
+      return onSubmit(number and snapNumber(node, number))
     end
   end
 

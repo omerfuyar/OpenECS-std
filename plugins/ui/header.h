@@ -178,6 +178,7 @@ struct UiProps
     f64 min;                       // a slider's or number's least value; min and max count when they differ
     f64 max;                       // a slider's or number's greatest value, or the top of a graph, its highest bar if 0
     f64 step;                      // what a slider's or number's value is rounded to
+    UiFlag optional;               // a number that the user may take away: an emptied field gives NAN
     f64 digits;                    // the most digits after the point that a number shows while it is not typed in, without zeros at the end; UI_ZERO for whole numbers
     UiFlag valid;                  // UI_FALSE marks a field's text as wrong, and keeps Return from giving it
     UiFlag alpha;                  // a colour element whose picker has an alpha bar, and gives "#RRGGBBAA"
@@ -607,7 +608,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"asks", props->asks}, {"smooth", props->smooth}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"dropBeside", props->dropBeside}, {"mixed", props->mixed}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}, {"onHover", props->onHover ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"asks", props->asks}, {"smooth", props->smooth}, {"optional", props->optional}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"dropBeside", props->dropBeside}, {"mixed", props->mixed}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}, {"onHover", props->onHover ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
@@ -1163,8 +1164,9 @@ static inline bool Ui_Toggle(bool *on, const UiProps *props)
 }
 
 /// @brief A slider or a number field: type is "slider" or "number". A number field's value changes at each edit that is a number. A value of NAN is
-/// none, as for things whose numbers differ: an empty field, or a slider without a knob. dragging, when it is not nullptr, gets whether a drag gave
-/// the change: the slider's, or a number field's sideways, so a tool can show a dragged value and wait for a typed one's Return.
+/// none, as for things whose numbers differ: an empty field, or a slider without a knob; a number field with .optional = UI_TRUE gives it when the
+/// user empties it. dragging, when it is not nullptr, gets whether a drag gave the change: the slider's, or a number field's sideways, so a tool can
+/// show a dragged value and wait for a typed one's Return.
 static inline bool Ui_Number(const char *type, f64 *value, bool *dragging, const UiProps *props)
 {
     f64 was = *value;

@@ -381,8 +381,8 @@ local function paintTyped(node, surface, state)
     paintThumb(node, surface, state)
   end
 
-  -- a number field marks a typed text that is not a number, but for none in one that has no number
-  local empty = node.isNumber and node.value == nil and editing and not state.typed:find("%S")
+  -- a number field marks a typed text that is not a number, but for none in one that has no number or needs none
+  local empty = node.isNumber and (node.value == nil or node.optional) and editing and not state.typed:find("%S")
   local valid = node.valid ~= false and not (editing and node.isNumber and not empty and readNumber(state.typed) == nil)
   draw.roundedOutline(surface, box.x, box.y, box.width, box.height, size.radius, 1, not valid and "error" or editing and "accent" or "frame")
 end
