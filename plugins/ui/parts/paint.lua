@@ -442,7 +442,11 @@ local function paintGraph(node, surface, state)
     local x, width = across(i)
     local total, edge = 0, up(0)
 
-    for j, part in ipairs(type(value) == "number" and { value } or value) do
+    local parts = type(value) == "table" and value or nil
+
+    for j = 1, parts and #parts or 1 do
+      local part = parts and parts[j] or value
+
       if part > 0 and edge - pixel >= box.y then
         total += part
         local y = math.min(up(total), edge - pixel)
@@ -454,12 +458,14 @@ local function paintGraph(node, surface, state)
 
   for _, line in ipairs(node.lines) do
     if line.value >= 0 and line.value <= top then
-      local y = up(line.value)
+      -- a line at 0 stands on the graph's bottom, inside it
+      local y = math.min(up(line.value), box.y + box.height - 1)
       draw.fill(surface, box.x, y, box.width, 1, line.color or "textDim")
 
       if line.label then
         -- above the line, or below it where the graph's top leaves no room
-        local font, textSize, label = draw.font("ui"), fontSizeOf(shared.styles.note), tostring(line.label)
+        local font, textSize = draw.font("ui"), fontSizeOf(shared.styles.note)
+        local label = ellipsize(font, tostring(line.label), textSize, math.max(0, box.width - 8))
         local height = lineHeight(font, textSize)
         draw.text(surface, font, label, box.x + box.width - measureText(font, label, textSize) - 4, y - height >= box.y and y - height or y + 1, textSize,
           line.color or "textDim")

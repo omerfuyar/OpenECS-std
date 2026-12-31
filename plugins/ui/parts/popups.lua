@@ -5,13 +5,19 @@ local shared = require("parts.shared")
 local ecs, ffi, draw, size, panelState, fontSizeOf = shared.ecs, shared.ffi, shared.draw, shared.size, shared.panelState, shared.fontSizeOf
 local fontOf, matchesQuery, board, inside, lineHeight = shared.fontOf, shared.matchesQuery, shared.board, shared.inside, shared.lineHeight
 local clamp, shallowCopy, isEnter, element, elements = shared.clamp, shared.shallowCopy, shared.isEnter, shared.element, shared.elements
-local contains, readColor, findById = shared.contains, shared.readColor, shared.findById
+local contains, readColor, findById, context, isOpen = shared.contains, shared.readColor, shared.findById, shared.context, shared.isOpen
 
 -- calls a callback of an element, if it has one
 local function call(callback, ...)
   if callback then
     callback(...)
   end
+end
+
+-- calls a callback of an element from what the element opened, such as a popup, a menu or the screen's colour, as an event of the element's own panel
+-- does: ui.panel gives that panel there, and ui.redraw draws it (DESIGN 5)
+local function callIn(panel, callback, value)
+  context.within(panel, call, callback, value)
 end
 
 -- asks the core for the next key press, before the prefix and the bindings (OpenECS DESIGN 7.4), for a key element that waits for one, or for a drag
@@ -153,7 +159,7 @@ local function openDropdown(panel, state, node)
         checked = index == node.selected or nil,
         onClick = function()
           if index ~= node.selected then
-            call(node.onChange, index)
+            callIn(panel, node.onChange, index)
           end
 
           panel:redraw()
@@ -325,7 +331,7 @@ local function openDropdown(panel, state, node)
     popup:close()
 
     if row.choice ~= node.selected then
-      call(node.onChange, row.choice)
+      callIn(panel, node.onChange, row.choice)
     end
 
     panel:redraw()
@@ -573,7 +579,7 @@ local function openColorPicker(panel, state, node)
   local function change()
     if text() ~= given then
       given = text()
-      call(node.onChange, given)
+      callIn(panel, node.onChange, given)
     end
   end
 
@@ -600,11 +606,10 @@ local function openColorPicker(panel, state, node)
     end
   end
 
-  -- lets the user take a colour from the screen with the next click; the popup, and even the panel, may be closed by then
+  -- lets the user take a colour from the screen with the next click; the picker, and even the panel or the popup of its element, may be closed by then
   local function pickFromScreen()
-    local id = panel.id
     local shown, why = ecs.dialog.pickColor(function(color)
-      if color and ecs.layout.findPanel(id) == panel then
+      if color and isOpen(panel, state) then
         local r, g, b = readColor(color)
         take(r, g, b)
       end

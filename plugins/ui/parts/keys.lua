@@ -203,7 +203,13 @@ local function editField(panel, state, node, event)
     local keeps = node.onSubmit ~= nil and node.onSubmit(state.typed) == false
 
     if not keeps and state.editing == node.id then
+      -- an empty number that is left empty gives nothing, and each edit ends in onSubmit or in onCancel
+      local gaveNothing = node.isNumber and node.value == nil and not state.typed:find("%S")
       stopEditing(panel, state)
+
+      if gaveNothing then
+        call(node.onCancel)
+      end
     end
   elseif node.isSearch and node.results and (key == "Up" or key == "Down") then
     local results = findById(state.root, node.results)

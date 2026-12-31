@@ -757,22 +757,23 @@ function Files:delete(target)
   if ecs.dialog.showMessage(title, body, { "Delete", "Cancel" }) ~= 1 then
     return
   end
-  local deleted, gone, notKept, change = {}, {}, nil, nil
+  local deleted, gone, change = {}, {}, nil
+  -- what went to the trash without a copy, which no undo brings back, and why the first of it has none
+  local lost, lostWhy = {}, nil
   for _, path in ipairs(list) do
     local full = folder .. path
     local copy = keepPath(path:match("[^/]*$"))
-    local copied, copyErr = false, nil
+    local copied, copyErr = false, "The tool has no data folder to keep a copy in."
     if copy then
       copied, copyErr = fs.copy(full, copy)
-      if not copied then
-        notKept = notKept or copyErr
-      end
     end
     local ok, why = fs.trash(full)
     if ok then
       gone[#gone + 1] = full
-      if copy and copied then
+      if copied then
         deleted[#deleted + 1] = { path = full, copy = copy }
+      else
+        lost[#lost + 1], lostWhy = path, lostWhy or copyErr
       end
       if self.chosen then
         self.chosen[path] = nil
@@ -784,7 +785,7 @@ function Files:delete(target)
         self.treeChosen = nil
       end
     else
-      if copy and copied then
+      if copied then
         fs.remove(copy)
       end
       self:say(false, why)
@@ -793,10 +794,13 @@ function Files:delete(target)
   if #gone > 0 and not self.selected then
     self.selected = self:selectedList()[1]
   end
-  if #deleted == #list and #deleted > 0 then
-    change = recordDeleted(#list == 1 and ("Delete " .. list[1]) or ("Delete %d items"):format(#list), deleted)
-  elseif notKept then
-    self:say(false, "It is in the trash, and no undo brings it back: " .. tostring(notKept))
+  -- an undo brings back what was kept, also when others of the chosen could not go or be kept
+  if #deleted > 0 then
+    change = recordDeleted(#deleted == 1 and ("Delete " .. deleted[1].path:sub(#folder + 1)) or ("Delete %d items"):format(#deleted), deleted)
+  end
+  if #lost > 0 then
+    self:say(false, ("%s in the trash, and no undo brings %s back: %s"):format(#list == 1 and "It is" or #lost == 1 and lost[1] .. " is" or #lost .. " items are",
+      #lost == 1 and "it" or "them", tostring(lostWhy)))
   end
   tell(change or nextChange(), gone, {})
   ecs.event.emit("files.changed")
@@ -829,13 +833,12 @@ function Files:make(asking, name)
   local at = deepest(path)
   local before = namesIn(at)
   local ok, why
-  if asking.kind == "folder" then
+  if (asking.kind == "folder" or asking.kind == "file") and fs.info(folder .. path) then
+    self:say(false, path .. " is there already.")
+    return false
+  elseif asking.kind == "folder" then
     ok, why = fs.makeFolder(folder .. path)
   elseif asking.kind == "file" then
-    if fs.info(folder .. path) then
-      self:say(false, path .. " is there already.")
-      return false
-    end
     ok, why = fs.write(folder .. path, "")
   elseif asking.template and templates[asking.kind] then
     ok, why = templates[asking.kind].make(path, asking.template)

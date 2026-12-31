@@ -169,6 +169,10 @@ local function handleEventIn(panel, event)
     leaveField(panel, state)
     -- a click in another panel comes between, so the next click here is a first one, not the second of a double click
     state.lastClick = nil
+
+    if event.type == "hidden" then
+      inside.stopEdge(state)
+    end
   end
 
   return false
@@ -553,6 +557,18 @@ function services.show(panel, surface, root)
   state.pressed = pressed and findById(root, pressed.id) or nil
   local previous = state.root
   state.root = root
+
+  -- what is under a pointer that rests changes with the show too, as when the graph scrolled, or has fewer bars; the drag of another element reads none
+  if state.graphBar then
+    context.within(panel, inside.hoverRested, panel, state)
+  end
+
+  -- a key element that waits for a key and is gone waits no more, so the next key is the tool's again, and its question goes with it
+  local waited = previous and state.editing and not state.ids[state.editing] and findById(previous, state.editing)
+
+  if waited and waited.type == "key" then
+    stopEditing(panel, state)
+  end
 
   -- the keys of an element that is gone stay with the list that held it, as of a field in one of its items once a name was typed there
   if previous and state.keyTarget and not state.ids[state.keyTarget] then

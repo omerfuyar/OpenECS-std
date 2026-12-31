@@ -356,10 +356,12 @@ ecs.service.register({
   end },
   reload = { sig = "void(string path)", doc = "Read a file again in the viewers that show it, or for a folder, each file of it that a viewer shows\n"
     .. "@param path The path of the file, or of the folder, such as one that is gone", fn = function(path)
-    local inside = path:gsub("/*$", "/", 1)
+    if path == "" then
+      return
+    end
     for _, state in pairs(panels) do
       local shown = state.path
-      if shown and (shown == path or shown:sub(1, #inside) == inside) then
+      if shown and (shown == path or fs.isInside(shown, path)) then
         state:load(shown)
       end
     end

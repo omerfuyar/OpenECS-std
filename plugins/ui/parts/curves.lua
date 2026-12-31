@@ -3,7 +3,7 @@
 local shared = require("parts.shared")
 
 local ffi, draw, size, board, inside, clamp = shared.ffi, shared.draw, shared.size, shared.board, shared.inside, shared.clamp
-local readColor, find, findById, call = shared.readColor, shared.find, shared.findById, shared.call
+local readColor, find, findById, call, context = shared.readColor, shared.find, shared.findById, shared.call, shared.context
 
 -- a curve's points, copied, each kept from min to max, in the order of their x from 0 to 1, with the first at 0 and the last at 1, with
 -- their blend and slope when they are valid; a straight line from min to max when there are fewer than two
@@ -412,7 +412,10 @@ function inside.curveMenu(panel, state, x, y)
 
         if changed and changed[index] then
           change(changed[index])
-          inside.curveGive(curve, changed, false, true)
+          -- the menu's choice comes after the event that opened it, and its callback runs as one of the panel's all the same (DESIGN 5)
+          context.within(panel, function()
+            inside.curveGive(curve, changed, false, true)
+          end)
           panel:redraw()
         end
       end,
@@ -447,7 +450,9 @@ function inside.curveMenu(panel, state, x, y)
         local curve = findById(state.root, id)
 
         if curve and curve.type == "curve" then
-          inside.curveRemove(state, curve, index)
+          context.within(panel, function()
+            inside.curveRemove(state, curve, index)
+          end)
           panel:redraw()
         end
       end,
