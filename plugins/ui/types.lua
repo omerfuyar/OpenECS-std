@@ -107,11 +107,12 @@
 ---@field onDrop? fun(item: integer?, where: "before"|"after"|"into"|nil, dataType: string, value: any) Data dropped on an item gives it, and whether it landed on its upper or lower half, or its left or right one with columns, or the place that onDragOver gave; nil and nil beside the items.
 ---@field onDragOver? fun(item: integer?, where: "before"|"after"|nil, dataType: string, value: any): boolean|"before"|"after"|"into"|nil, string? Whether data dragged there may land, asked at each move and at the drop with what onDrop would get: false refuses it, with a text after it that says why by the pointer, nothing or true takes it, and over an item another where gives it that place, which the mark shows and onDrop gets.
 
----A section: a box that folds, its heading an arrow, an icon and a title over its children. Without open, ui keeps whether it is open in
----the panel's saved state.
+---A property: a label and its controls on one row.
 ---@class ui.PropertyProps: ui.Props
 ---@field note? string A line under its row, dimmed, which wraps, such as a setting's description.
 
+---A section: a box that folds, its heading an arrow, an icon and a title over its children. Without open, ui keeps whether it is open in
+---the panel's saved state.
 ---@class ui.SectionProps: ui.Props
 ---@field open? boolean Whether its children show, which the panel keeps; ui keeps it if missing.
 ---@field onChange? fun(open: boolean) A click on the heading gives the new state, when the panel keeps it.
