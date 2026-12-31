@@ -181,7 +181,7 @@ struct UiProps
     f64 step;                      // what a slider's or number's value is rounded to
     UiFlag optional;               // a number that the user may take away: an emptied field gives NAN
     f64 digits;                    // the most digits after the point that a number shows while it is not typed in, without zeros at the end; UI_ZERO for whole numbers
-    UiFlag valid;                  // UI_FALSE marks a field's text as wrong, and keeps Return from giving it
+    UiFlag valid;                  // UI_FALSE marks the text of a field, a number or a path as wrong, and keeps Return from giving it
     UiFlag alpha;                  // a colour element whose picker has an alpha bar, and gives "#RRGGBBAA"
     UiFlag asks;                   // a key element that binds the key: one that runs something already is asked about first, in a line under the element's row
     const char *scope;             // where a key element's key works, for asks, as ECSKey_Set takes it: "prefix", a plugin or a panel type; the whole tool if nullptr
@@ -1671,7 +1671,7 @@ static inline bool Ui__TakeChosen(i32 *selected, bool *chosen, usz count, const 
 
     memset(chosen, 0, count * sizeof(*chosen));
     chosen[item - 1] = true;
-    *selected = between == nullptr ? (i32)item : *selected;
+    i32 first = 0;
 
     for (usz i = 0; i < ECSValue_GetListCount(between); i++)
     {
@@ -1680,9 +1680,12 @@ static inline bool Ui__TakeChosen(i32 *selected, bool *chosen, usz count, const 
         if (other >= 1 && (usz)other <= count)
         {
             chosen[other - 1] = true;
-            *selected = i == 0 ? (i32)other : *selected;
+            first = first == 0 ? (i32)other : first;
         }
     }
+
+    // the first of those between that is there stands for them, and without one the item pressed does
+    *selected = first != 0 ? first : (i32)item;
 
     return !stays || *selected != was || Ui__CountChosen(chosen, count) != wasCount;
 }
@@ -2102,7 +2105,7 @@ static inline bool Ui__TakeChosenNodes(const char **selected, const UiTreeNode *
 
     const usz wasCount = Ui__CountChosenNodes(nodes, true);
     *pressed->chosen = true;
-    *selected = between == nullptr ? pressed->id : *selected;
+    const UiTreeNode *first = nullptr;
 
     for (usz i = 0; i < ECSValue_GetListCount(between); i++)
     {
@@ -2111,10 +2114,12 @@ static inline bool Ui__TakeChosenNodes(const char **selected, const UiTreeNode *
         if (node != nullptr && node->chosen != nullptr)
         {
             *node->chosen = true;
-            *selected = i == 0 ? node->id : *selected;
+            first = first == nullptr ? node : first;
         }
     }
 
+    // the first of those between that may be chosen stands for them, and without one the node pressed does
+    *selected = first != nullptr ? first->id : pressed->id;
     return !stays || was == nullptr || strcmp(was, *selected) != 0 || Ui__CountChosenNodes(nodes, false) != wasCount;
 }
 

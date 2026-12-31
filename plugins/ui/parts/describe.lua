@@ -154,8 +154,8 @@ local function build(panel, description)
     end
   end
 
-  -- a field with valid = false refuses the submit, as a Lua onSubmit that returns false does
-  local refuses = (elementType == "field" or elementType == "path") and props.valid == false
+  -- a field, a number or a path with valid = false refuses the submit, as a Lua onSubmit that returns false does
+  local refuses = (elementType == "field" or elementType == "number" or elementType == "path") and props.valid == false
 
   for _, callback in ipairs(callbacks) do
     local id = props.id

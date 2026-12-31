@@ -10,7 +10,7 @@ local formatNumber, thumb, choiceRects, find = shared.formatNumber, shared.thumb
 local interactive, scrollable, isListItem, isList = shared.interactive, shared.scrollable, shared.isListItem, shared.isList
 local scrollableAcross, scrollSpan, scrollTo, viewHeightOf = shared.scrollableAcross, shared.scrollSpan, shared.scrollTo, shared.viewHeightOf
 local findById, call, leaveField, startEditing = shared.findById, shared.call, shared.leaveField, shared.startEditing
-local activate, positionAt, slide, chooses = shared.activate, shared.positionAt, shared.slide, shared.chooses
+local activate, positionAt, slide, chooses, context = shared.activate, shared.positionAt, shared.slide, shared.chooses, shared.context
 
 -- gives back the pointer that a number's drag held, which shows again where it was
 local function letPointerGo(panel, drag)
@@ -357,7 +357,8 @@ function inside.cursor(panel, state, ...)
 end
 
 -- a graph with onHover is read by pointing at its bars: onHover gets the number of the bar under the pointer, as the pointer comes over another
--- one, and nil once it is over none, also when the graph is gone since. x and y are nil once the pointer left the panel
+-- one, and nil once it is over none, also when the graph is gone since. x and y are nil once the pointer left the panel. A show asks again, as what
+-- is under a pointer that rests may be another bar then, or none (services.show)
 function inside.hoverBar(panel, state, x, y)
   local graph = x and find(state.root, x, y, function(node)
     return node.type == "graph" and node.onHover ~= nil and not node.disabled
@@ -380,6 +381,11 @@ function inside.hoverBar(panel, state, x, y)
     graph.onHover(bar)
     panel:redraw()
   end
+end
+
+-- the same for a pointer that rests where it was last
+function inside.hoverRested(panel, state)
+  inside.hoverBar(panel, state, state.pointerX, state.pointerY)
 end
 
 -- the scroll bar at a place: its element, whether it is the one across, along the bottom, and where along it the place is. The corner between the
@@ -970,8 +976,7 @@ local function followEdge(panel, state, x, y, event)
     return
   end
 
-  state.edgeDrag = { x = x, y = y, event = event }
-  state.edgeTimer = state.edgeTimer or ecs.timer.start(1 / DRAG_STEPS, true, function()
+  local function scroll()
     local drag = state.edgeDrag
     handleDrop(panel, state, drag.x, drag.y, drag.event)
     local node, speed, across = edgeAt(state, drag.x, drag.y)
@@ -981,6 +986,13 @@ local function followEdge(panel, state, x, y, event)
       scrollTo(state, node, (offsets[node.id] or 0) + speed * DRAG_SPEED / DRAG_STEPS, across)
       panel:redraw()
     end
+  end
+
+  state.edgeDrag = { x = x, y = y, event = event }
+  -- each step is as an event of the panel's: at the panel's scale, and with the panel for what onDragOver calls (DESIGN 5)
+  state.edgeTimer = state.edgeTimer or ecs.timer.start(1 / DRAG_STEPS, true, function()
+    vars.surfaceScale = state.scale
+    context.within(panel, scroll)
   end)
 end
 
