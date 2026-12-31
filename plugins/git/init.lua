@@ -2,8 +2,8 @@
 -- what a pull would bring and a push would send, the history and the branches; the conflicts that a pull or a switch stops on; and the
 -- repository's settings, its remotes, identity, branch, submodules and options. It runs the git program with process, so git's own
 -- settings, logins and keys work as in a terminal, and nothing it runs blocks the tool. It knows nothing of the tool that uses it: the
--- tool names the folder and gives handlers that say which of its files are unsaved and save them. It marks the files panel's tiles with
--- each file's change (DESIGN 35).
+-- tool names the folder and gives handlers that say which of its files are unsaved, save them, and merge those that it knows. It marks the
+-- files panel's tiles with each file's change (DESIGN 35).
 
 local ecs = require("ecs")
 local ui = require("ui")
@@ -19,6 +19,7 @@ local TABS = { "Changes", "Remote", "History", "Branches" }
 local TAB_HEIGHT = 130 -- the least height of what a tab shows, in layout units
 local NOTICE_HEIGHT = 60 -- what a merge's notice adds to it
 local CONFLICTS_HEIGHT = 160 -- the most height of the conflicts' rows
+local VALUE_LENGTH = 24 -- the most characters that a button shows of a value that both sides changed
 local isWindows = package.config:sub(1, 1) == "\\"
 
 -- git never asks for a password where no one sees it: its credential helper answers, or the command fails and says why; a refresh
@@ -62,6 +63,8 @@ ecs.event.declare("changed", "The folder's repository was read again, or a comma
 
 local folder = "" -- the folder, ending with a slash, or empty for none
 local handlers = {} -- the tool's unsaved, save and open
+local merger = nil ---@type function? the tool's merger of the files that it knows (setMerger)
+local merges = {} -- what the merger gave of each conflict, by its path: the sides it read, the clashes, and the side chosen of each, picks
 local repo = {} -- what the last read of the repository found (read)
 local unticked = {} -- the changed files that the next commit leaves out, by path
 local message = "" -- the commit's message, as typed
@@ -358,9 +361,9 @@ local function statusOf(out, prefix)
       local name, value = rest:match("^(%S+) (.*)$")
       headers[name or rest] = value
     elseif kind == "u" then
-      -- u XY sub m1 m2 m3 mW h1 h2 h3 path
-      local x, y, path = rest:match("^(.)(.) " .. ("%S+ "):rep(8) .. "(.*)$")
-      conflicts[#conflicts + 1] = { path = inFolder(path, prefix), x = x, y = y }
+      -- u XY sub m1 m2 m3 mW h1 h2 h3 path: the hashes are the files' of the three sides, the base's, git's ours and its theirs
+      local x, y, base, ours, theirs, path = rest:match("^(.)(.) " .. ("%S+ "):rep(5) .. "(%S+) (%S+) (%S+) (.*)$")
+      conflicts[#conflicts + 1] = { path = inFolder(path, prefix), x = x, y = y, base = base, ours = ours, theirs = theirs }
     else
       -- 1 XY sub mH mI mW hH hI path, or ? path
       local x, y, path = rest:match("^(.)(.) " .. ("%S+ "):rep(6) .. "(.*)$")
@@ -480,15 +483,104 @@ end
 
 local follow ---@type fun() watches what a change shows in
 
+-- after the last conflict of a switch, its changes are uncommitted changes again, and its stash goes
+local function finishSwitch(switching)
+  local _, left = git({ "diff", "--name-only", "--diff-filter=U" })
+  if left ~= "" or not switching then
+    return
+  end
+  git({ "reset", "-q" })
+  if switchedFrom() then
+    git({ "stash", "drop", "-q" })
+  end
+end
+
+-- whether a file still holds git's marks of a conflict, so no one has mended it by hand
+local function hasMarks(path)
+  local text = fs.read(taskFolder .. path) or ""
+  return ("\n" .. text):find("\n<<<<<<< ", 1, true) ~= nil
+end
+
+-- What the tool's merger gives of a conflict with the sides chosen so far, asked once for each choice: its merged text and its clashes,
+-- kept in merges, or nil when the tool does not merge the file. A part of read, and of a pick.
+local function askMerger(conflict, switching, picks)
+  local blobs, kept = conflict.base .. conflict.ours .. conflict.theirs, merges[conflict.path]
+  if not kept or kept.blobs ~= blobs then
+    local base, ours, theirs = table.unpack(gits({
+      { "cat-file", "blob", conflict.base }, { "cat-file", "blob", conflict.ours }, { "cat-file", "blob", conflict.theirs },
+    }))
+    -- both sides may have made the file, which has no base then; a switch's stash makes the user's changes git's theirs (sideOf)
+    local mine, other = switching and theirs or ours, switching and ours or theirs
+    kept = { blobs = blobs, base = base.ok and base.out or nil, mine = mine.ok and mine.out, theirs = other.ok and other.out }
+    merges[conflict.path] = kept
+  end
+  if picks or not kept.picks then
+    kept.picks, kept.text, kept.clashes = picks or {}, nil, nil
+    if merger and kept.mine and kept.theirs then
+      local ok, text, clashes = pcall(merger, conflict.path, kept.base, kept.mine, kept.theirs, kept.picks)
+      if ok then
+        kept.text, kept.clashes = text, clashes or {}
+      else
+        say("error", ("%s could not be merged: %s"):format(conflict.path, tostring(text)))
+      end
+    end
+  end
+  return kept.text and kept
+end
+
+-- Merges a conflict with the sides chosen so far, and writes and stages the file when none is left to choose. Gives whether it did. A part of
+-- read, and of a pick.
+local function mergeFile(conflict, switching, picks)
+  local merge = askMerger(conflict, switching, picks)
+  conflict.clashes = merge and merge.clashes or nil
+  if not merge then
+    return false
+  end
+  for _, clash in ipairs(merge.clashes) do
+    if not merge.picks[clash.key] then
+      return false
+    end
+  end
+  local ok, problem = fs.write(taskFolder .. conflict.path, merge.text)
+  local out, err = "", tostring(problem)
+  if ok then
+    ok, out, err = git({ "--literal-pathspecs", "add", "-A", "--", conflict.path })
+  end
+  if not ok then
+    fail(out, err)
+  end
+  return ok
+end
+
+-- Merges the conflicts of the files that the tool knows, as a read finds them, whether a pull of the panel or one in a terminal left them,
+-- and gives each that has clashes left them to choose from. A file that someone mended by hand, which has none of git's marks, is left as it
+-- is. Gives how many are resolved. A part of read.
+local function mergeFiles(found)
+  local merged, there = 0, {}
+  for _, conflict in ipairs(found.conflicts) do
+    there[conflict.path] = true
+    if merger and conflict.x ~= "D" and conflict.y ~= "D" and hasMarks(conflict.path) and mergeFile(conflict, found.switching) then
+      merged += 1
+      say("done", conflict.path .. " was merged: both sides' changes are in it.")
+    end
+  end
+  for path in pairs(merges) do
+    merges[path] = there[path] and merges[path] or nil
+  end
+  return merged
+end
+
 -- Reads the repository of the task's folder: whether git is there, whether the folder is in a repository, its changes and conflicts, its
--- branches and remotes, the commits to pull and to push, the history, and what Settings shows. A task.
+-- branches and remotes, the commits to pull and to push, the history, and what Settings shows; and merges the conflicts that the tool can. A task.
+---@return integer merged how many conflicts it merged by itself
 local function read()
   local at = taskFolder
   local found = {}
   if at == "" then
     repo = {}
     mark()
-    return changed()
+    changed()
+    return 0
   end
   local places, status, branches, remotes = table.unpack(gits({
     { "rev-parse", "--show-prefix", "--show-cdup", "--git-path", "MERGE_HEAD", "--git-path", "MERGE_MSG", "--git-dir", "--git-common-dir" },
@@ -529,7 +621,12 @@ local function read()
   end
   -- another folder was named while the repository was read
   if at ~= folder then
-    return
+    return 0
+  end
+  local merged = #(found.conflicts or {}) > 0 and mergeFiles(found) or 0
+  if merged > 0 then
+    finishSwitch(found.switching)
+    return merged + read()
   end
   repo = found
   local still = {}
@@ -543,6 +640,7 @@ local function read()
   follow()
   mark()
   changed()
+  return 0
 end
 
 local reading = false -- a read of the repository waits among the tasks
@@ -1036,9 +1134,11 @@ local function pull()
   queue(function()
     local ok, out, err = long("Pulling", { "pull", "-q", "--no-rebase", "--no-edit" })
     fetchedAt = os.date("%H:%M")
-    read()
+    local merged = read()
     if #(repo.conflicts or {}) > 0 then
       say("warning", "The pull stopped where both sides changed the same lines. Choose a side for each file in Conflicts, then commit the merge.")
+    elseif merged > 0 then
+      say("done", "Pulled. Both sides changed the same files, which are merged now: commit the merge in Changes.")
     elseif ok then
       say("done", "Pulled.")
     else
@@ -1127,7 +1227,7 @@ local function switch(name)
           read()
           if #(repo.conflicts or {}) > 0 then
             return say("warning", ("Switched to %s, where changes clash with yours. Choose a side for each file in Conflicts."):format(name))
-          elseif not popped then
+          elseif not popped and switchedFrom() then
             return fail(popOut, popErr)
           end
         end
@@ -1205,19 +1305,30 @@ local function sideOf(conflict, mine)
   return ours and "--ours" or "--theirs", ours and conflict.x or conflict.y
 end
 
--- after the last conflict of a switch, its changes are uncommitted changes again, and its stash goes
-local function finishSwitch()
-  local _, left = git({ "diff", "--name-only", "--diff-filter=U" })
-  if left ~= "" or not repo.switching then
-    return
-  end
-  git({ "reset", "-q" })
-  if switchedFrom() then
-    git({ "stash", "drop", "-q" })
-  end
+-- takes one side of a clash of a file that the tool merges, or of each one without a key; the last choice resolves the file
+local function pick(path, key, side)
+  queue(function()
+    for _, conflict in ipairs(repo.conflicts or {}) do
+      if conflict.path == path and conflict.clashes then
+        local picks = {}
+        for _, clash in ipairs(conflict.clashes) do
+          picks[clash.key] = (not key or key == clash.key) and side or merges[path].picks[clash.key]
+        end
+        if mergeFile(conflict, repo.switching, picks) then
+          finishSwitch(repo.switching)
+          say("done", path .. " is resolved.")
+          read()
+        end
+      end
+    end
+    changed()
+  end)
 end
 
 local function resolve(conflict, mine)
+  if conflict.clashes and mine ~= nil then
+    return pick(conflict.path, nil, mine and "mine" or "theirs")
+  end
   queue(function()
     local ok, out, err = true, "", ""
     if mine ~= nil then
@@ -1233,7 +1344,7 @@ local function resolve(conflict, mine)
       ok, out, err = git({ "--literal-pathspecs", "add", "-A", "--", conflict.path })
     end
     if ok then
-      finishSwitch()
+      finishSwitch(repo.switching)
       say("done", conflict.path .. " is resolved.")
     else
       fail(out, err)
@@ -1880,6 +1991,9 @@ end
 
 -- what choosing a side of a conflict does, for its tooltip
 local function sideText(conflict, mine)
+  if conflict.clashes then
+    return mine and "Keep yours of each value below, with the rest of both sides" or "Take theirs of each value below, with the rest of both sides"
+  end
   local _, letter = sideOf(conflict, mine)
   if letter == "D" then
     return mine and "Your side deleted the file: delete it" or "The other side deleted the file: delete it"
@@ -1889,35 +2003,80 @@ local function sideText(conflict, mine)
   return mine and "Keep your branch's version, and drop the pulled one" or "Take the pulled version, and drop your branch's"
 end
 
--- the conflicts that a pull or a switch stopped on, above the tabs; many of them scroll, so what is below them stays near
-function Git:conflicts()
-  local conflicts, rows = repo.conflicts, {}
-  local first, last = ui.range(self.panel, "conflictRows", #conflicts)
-  for i = first, last do
-    local conflict = conflicts[i]
-    -- the buttons wrap below the path in a narrow panel, as a bar's do
-    rows[#rows + 1] = ui.row({ id = "conflict:" .. conflict.path, gap = 6, align = "center", wrap = true }, {
-      ui.text({ letterText("U"), "  ", conflict.path }, { grow = 1 }),
-      ui.button("Keep mine", { id = "mine:" .. conflict.path, tooltip = sideText(conflict, true), onClick = function()
-        resolve(conflict, true)
-      end }),
-      ui.button("Take theirs", { id = "theirs:" .. conflict.path, tooltip = sideText(conflict, false), onClick = function()
-        resolve(conflict, false)
-      end }),
-      ui.button("Open", { id = "open:" .. conflict.path, onClick = function()
-        open(conflict.path)
-      end }),
-      ui.button("Mark resolved", { id = "resolved:" .. conflict.path, tooltip = "Keep the file as it is now, with your edits", onClick = function()
-        resolve(conflict, nil)
-      end }),
-    })
+-- a clash's value as a button shows it: on one line, and no longer than fits beside the other side's
+local function shortValue(text)
+  local short, count = {}, 0
+  for char in text:gsub("%s+", " "):gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    count += 1
+    if count > VALUE_LENGTH then
+      return table.concat(short) .. "…"
+    end
+    short[count] = char
   end
-  return ui.section(("Conflicts: %d"):format(#conflicts), { id = "conflicts", fold = false, icon = "warning" }, {
+  return table.concat(short)
+end
+
+-- a clash of a file that the tool merges: what both sides changed, and both values to choose from
+function Git:clash(conflict, clash)
+  local id = ("clash:%s:%s"):format(conflict.path, clash.key)
+  local side = merges[conflict.path]?.picks[clash.key]
+  local function value(text, whose)
+    return { shortValue(text), { text = "  " .. whose, color = "textDim" } }
+  end
+  return ui.row({ id = id .. ":row", gap = 6, align = "center", wrap = true }, {
+    ui.text("      " .. clash.label, { grow = 1 }),
+    ui.selector(side == "mine" and 1 or side == "theirs" and 2 or 0, { value(clash.mine, "yours"), value(clash.theirs, "theirs") }, {
+      id = id, tooltips = { "Keep yours: " .. clash.mine, "Take theirs: " .. clash.theirs }, onChange = function(choice)
+        pick(conflict.path, clash.key, choice == 1 and "mine" or "theirs")
+      end,
+    }),
+  })
+end
+
+-- a conflict's file, with a button for each way to resolve it; those of one that the tool merges take a side of every clash
+function Git:conflict(conflict)
+  local path, merging = conflict.path, conflict.clashes ~= nil
+  -- the buttons wrap below the path in a narrow panel, as a bar's do
+  return ui.row({ id = "conflict:" .. path, gap = 6, align = "center", wrap = true }, {
+    ui.text({ letterText("U"), "  ", path }, { grow = 1 }),
+    ui.button("Keep mine", { id = "mine:" .. path, tooltip = sideText(conflict, true), onClick = function()
+      resolve(conflict, true)
+    end }),
+    ui.button("Take theirs", { id = "theirs:" .. path, tooltip = sideText(conflict, false), onClick = function()
+      resolve(conflict, false)
+    end }),
+    ui.button("Open", { id = "open:" .. path, onClick = function()
+      open(path)
+    end }),
+    not merging and ui.button("Mark resolved", { id = "resolved:" .. path, tooltip = "Keep the file as it is now, with your edits", onClick = function()
+      resolve(conflict, nil)
+    end }),
+  })
+end
+
+-- the conflicts that a pull or a switch stopped on, above the tabs, each with the clashes that the tool's merger left; many of them scroll, so
+-- what is below them stays near
+function Git:conflicts()
+  local all, whole, parts = {}, false, false
+  for _, conflict in ipairs(repo.conflicts) do
+    all[#all + 1] = { conflict = conflict }
+    whole, parts = whole or not conflict.clashes, parts or conflict.clashes ~= nil
+    for _, clash in ipairs(conflict.clashes or {}) do
+      all[#all + 1] = { conflict = conflict, clash = clash }
+    end
+  end
+  local rows = {}
+  local first, last = ui.range(self.panel, "conflictRows", #all)
+  for i = first, last do
+    rows[#rows + 1] = all[i].clash and self:clash(all[i].conflict, all[i].clash) or self:conflict(all[i].conflict)
+  end
+  return ui.section(("Conflicts: %d"):format(#repo.conflicts), { id = "conflicts", fold = false, icon = "warning" }, {
     ui.button("Abort", { id = "abort", slot = "heading", disabled = not (repo.merging or repo.switching),
       tooltip = "Go back to how everything was before the pull or the switch", onClick = abort }),
-    ui.text("Choose Keep mine or Take theirs, or edit the file and click Mark resolved.",
-      { style = STYLES.note, wrap = true }),
-    ui.list({ id = "conflictRows", maxHeight = CONFLICTS_HEIGHT, gap = 6, count = #conflicts, first = first }, rows),
+    parts and ui.text("Both sides changed these values, and everything else is merged. Click the one to keep of each.", { style = STYLES.note, wrap = true }),
+    whole and ui.text(parts and "For the other files, choose Keep mine or Take theirs, or edit the file and click Mark resolved."
+      or "Choose Keep mine or Take theirs, or edit the file and click Mark resolved.", { style = STYLES.note, wrap = true }),
+    ui.list({ id = "conflictRows", maxHeight = CONFLICTS_HEIGHT, gap = 6, count = #all, first = first }, rows),
   })
 end
 
@@ -2046,12 +2205,15 @@ end
 
 -- what a test reads of the panel, which the session does not keep (OpenECS DESIGN, test.panel)
 function Git:testState()
-  local changes, conflicts, branches, rects = {}, {}, {}, {}
+  local changes, conflicts, clashes, branches, rects = {}, {}, {}, {}, {}
   for _, change in ipairs(repo.changes or {}) do
     changes[#changes + 1] = { path = change.path, letter = change.letter, ticked = isTicked(change) }
   end
   for _, conflict in ipairs(repo.conflicts or {}) do
     conflicts[#conflicts + 1] = conflict.path
+    for _, clash in ipairs(conflict.clashes or {}) do
+      clashes[#clashes + 1] = { path = conflict.path, label = clash.label, mine = clash.mine, theirs = clash.theirs, pick = merges[conflict.path]?.picks[clash.key] }
+    end
   end
   local settings = repo.settings or { config = {}, global = {}, submodules = {} }
   local ids = {}
@@ -2100,6 +2262,11 @@ function Git:testState()
       ids[#ids + 1] = button .. path
     end
   end
+  for _, conflict in ipairs(repo.conflicts or {}) do
+    for _, clash in ipairs(conflict.clashes or {}) do
+      ids[#ids + 1] = ("clash:%s:%s"):format(conflict.path, clash.key)
+    end
+  end
   for _, name in ipairs(repo.branches or {}) do
     ids[#ids + 1] = "switch:" .. name
     branches[#branches + 1] = name
@@ -2122,7 +2289,7 @@ function Git:testState()
     submodules[#submodules + 1] = { name = sub.name, path = sub.path, url = sub.url, commit = sub.commit, state = sub.state.text }
   end
   return {
-    tab = self.tab, found = repo.found, git = repo.git, branch = repo.branch, changes = changes, conflicts = conflicts, branches = branches,
+    tab = self.tab, found = repo.found, git = repo.git, branch = repo.branch, changes = changes, conflicts = conflicts, clashes = clashes, branches = branches,
     history = history, behind = repo.behindCount or 0, ahead = repo.aheadCount or 0, merging = repo.merging == true, switching = repo.switching,
     upstream = repo.upstream, pushTo = repo.pushTo, notice = notice and notice.text, busy = busy, idle = running == nil and #tasks == 0, rects = rects,
     files = self.chosen and commitFiles[self.chosen] or nil, tree = tree, settings = self.settings, config = config, remotes = remotes,
@@ -2160,6 +2327,16 @@ ecs.service.register({
       .. "@param open Opens a file of no kind that a plugin opens, by its path in the folder; nil to open it with the system's program",
     fn = function(unsaved, save, openFile)
       handlers = { unsaved = unsaved, save = save, open = openFile }
+    end,
+  },
+  setMerger = {
+    sig = "void(keep fn<string(string path, string base, string mine, string theirs, value<git.Picks> picks, out value<git.Clash[]> clashes)> merge)",
+    doc = "Say how to merge the files that the tool knows, for the conflicts of a pull or a switch, also one that a terminal left\n"
+      .. "@param merge Gets a file's path in the folder, its text before both sides changed it, nil when each made the file, the user's text, the other side's, and the side chosen of each clash; gives the merged text with every clash, chosen or not, or nil when it does not merge the file. Nil for none",
+    fn = function(merge)
+      merger = merge
+      merges = {}
+      refresh()
     end,
   },
   refresh = { sig = "void()", doc = "Read the folder's repository again, as the panel does after a change of its files", fn = refresh },
