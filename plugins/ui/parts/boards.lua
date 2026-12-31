@@ -1,4 +1,4 @@
--- ui's boards: their view, blocks, pins and wires (DESIGN 5).
+-- ui's boards: their view, blocks, pins and wires (DESIGN 5); arrows.lua has their arrows.
 
 local shared = require("parts.shared")
 
@@ -168,6 +168,12 @@ function board.fitView(node, view, ids)
     end
   end
 
+  -- an arrow's label stands beside the blocks, as a loop's does
+  for _, one in ipairs(not wanted and node.layout.arrows or {}) do
+    left, top = math.min(left, one.x), math.min(top, one.y)
+    right, bottom = math.max(right, one.x + one.width), math.max(bottom, one.y + one.height)
+  end
+
   if left > right then
     return
   end
@@ -219,6 +225,7 @@ function board.arrange(node, state)
     board.adopt(block, node, layout.pins)
   end
 
+  board.arrangeArrows(node)
   local fit = state.fits and state.fits[node.id]
 
   if fit then
@@ -345,6 +352,8 @@ function inside.board()
     end
   end
 
+  board.paintArrows(node, surface, state)
+
   for _, block in ipairs(node.children) do
     local at = block.layout
 
@@ -372,6 +381,7 @@ function inside.board()
     end
   end
 
+  board.paintConnecting(node, surface, state)
   local drag = state.boardDrag
 
   if drag and drag.board == node.id and drag.rect then
@@ -446,10 +456,14 @@ function board.press(panel, state, event, node, x, y)
   leaveField(panel, state)
   state.keyTarget, state.showRing, state.pressed = node.id, false, nil
   local bx, by = board.point(node, x, y)
-  local frame, part = nil, nil
+  local frame, part, arrow = nil, nil, nil
+  -- a press on a block's edge, a little outside it too, chooses the block, and its drag makes an arrow
+  local edged, onEdge = board.edgeAt(node, bx, by)
+  block = onEdge and edged or block
 
   if not block then
     frame, part = board.frameAt(node, bx, by)
+    arrow = not frame and board.arrowAt(node, bx, by) or nil
   end
 
   if frame and part == "corner" then
@@ -480,11 +494,26 @@ function board.press(panel, state, event, node, x, y)
       state.boardDrag = { board = node.id, block = frame.id, ids = ids, x = bx, y = by, fromX = frame.x, fromY = frame.y, dx = 0, dy = 0,
         moved = false, alone = among, clicks = event.clicks or 1, modified = event.ctrl or event.shift }
     end
+  elseif arrow then
+    -- an arrow is chosen and opened as a block, and does not move by itself
+    local among = amongChosen(chosen, arrow.id, how)
+
+    if not among then
+      call(node.onSelect, arrow.id, how, nil)
+    end
+
+    state.boardDrag = { board = node.id, block = arrow.id, still = true, alone = among, clicks = event.clicks or 1, modified = event.ctrl or event.shift }
   elseif block then
     local among = amongChosen(chosen, block.id, how)
 
     if not among then
       call(node.onSelect, block.id, how, nil)
+    end
+
+    if onEdge and not how then
+      state.boardDrag = { board = node.id, block = block.id, connect = true, x = bx, y = by, moved = false, alone = among, clicks = event.clicks or 1 }
+      panel:redraw()
+      return true
     end
 
     if how or not chosen[block.id] then
@@ -542,11 +571,20 @@ function board.drag(panel, state, x, y)
     view.x, view.y = drag.viewX - (x - drag.x) / view.zoom, drag.viewY - (y - drag.y) / view.zoom
   elseif drag.rect then
     drag.toX, drag.toY = board.point(node, x, y)
+  elseif drag.still then
+    return true
   else
     local bx, by = board.point(node, x, y)
     local dx, dy = bx - drag.x, by - drag.y
 
     if not drag.moved and (math.abs(dx) + math.abs(dy)) * view.zoom <= (tonumber(ecs.setting.get("ecs.dragThreshold")) or 8) then
+      return true
+    end
+
+    if drag.connect then
+      local over = board.edgeAt(node, bx, by)
+      drag.moved, drag.toX, drag.toY, drag.over = true, bx, by, over and over.id
+      panel:redraw()
       return true
     end
 
@@ -587,6 +625,12 @@ function board.release(state, drag)
           ids[#ids + 1], seen[block.id] = block.id, true
         end
       end
+
+      for _, one in ipairs(node.layout.arrows) do
+        if node.layout.chosen[one.arrow.id] then
+          ids[#ids + 1] = one.arrow.id
+        end
+      end
     end
 
     for _, block in ipairs(node.children) do
@@ -607,6 +651,15 @@ function board.release(state, drag)
         call(node.onMove, { [frame.id] = { x = frame.x, y = frame.y, width = math.max(board.FRAME_MIN_WIDTH, frame.width + drag.dx),
           height = math.max(board.FRAME_MIN_HEIGHT, frame.height + drag.dy) } })
       end
+    end
+  elseif drag.connect and drag.moved then
+    local view, box = node.layout.view, node.layout
+    -- the pointer left the block where the drag began, whose dots show again once it moves over one
+    state.overEdges, state.onEdge = nil, false
+
+    -- an arrow let go outside the board is given up
+    if drag.toX >= view.x and drag.toY >= view.y and drag.toX <= view.x + box.width / view.zoom and drag.toY <= view.y + box.height / view.zoom then
+      call(node.onConnect, drag.block, drag.over, drag.toX, drag.toY)
     end
   elseif drag.moved then
     local places = {}
@@ -670,6 +723,13 @@ function board.key(node, event)
         return true
       end
     end
+
+    for _, one in ipairs(node.layout.arrows) do
+      if chosen[one.arrow.id] then
+        call(node.onOpen, one.arrow.id)
+        return true
+      end
+    end
   end
 
   return false
@@ -689,6 +749,13 @@ function board.blockAt(node, x, y)
   end
 
   return block and block.id
+end
+
+-- the id of a board's block at a point of the panel, else of its arrow there, for a menu, or nil
+function board.itemAt(node, x, y)
+  local block = board.blockAt(node, x, y)
+  local arrow = not block and board.arrowAt(node, board.point(node, x, y))
+  return block or arrow and arrow.id or nil
 end
 
 -- a pin's drag draws its wire to the pointer, and asks each pin of its board with onDrop, once, whether it takes the dragged data there

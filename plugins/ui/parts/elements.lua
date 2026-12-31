@@ -821,9 +821,10 @@ function elements.color(value, props)
   return node
 end
 
--- A board shows blocks at their places, which its view moves and zooms, and wires between their pins (DESIGN 5). The plugin keeps the
--- places, the wires and which blocks are chosen, and gives them at each show: selected is the chosen block's id or a list of the chosen
--- ones' ids, as a tree's. The board does not move its blocks: a drag gives the new places to onMove at the release
+-- A board shows blocks at their places, which its view moves and zooms, wires between their pins, and arrows between the blocks (DESIGN 5).
+-- The plugin keeps the places, the wires, the arrows and which are chosen, and gives them at each show: selected is the chosen block's or
+-- arrow's id or a list of the chosen ones' ids, as a tree's. The board does not move its blocks: a drag gives the new places to onMove at the
+-- release, and one from a block's edge the two blocks of a new arrow to onConnect
 function elements.board(props, blocks)
   local node = element("board", props, blocks or {})
   ecs.check(node.id, "A board needs an id, which keeps its view.")
@@ -836,10 +837,14 @@ function elements.board(props, blocks)
     ecs.check(block.type == "block" or block.type == "frame", "A board holds blocks and frames, which ui.block and ui.frame make.")
   end
 
+  for _, arrow in ipairs(node.arrows or {}) do
+    ecs.check(arrow.id ~= nil and arrow.from ~= nil and arrow.to ~= nil, "An arrow of a board needs an id, and the ids of its blocks as from and to.")
+  end
+
   return node
 end
 
--- a block of a board: a title bar, and its children below it at x, y of the board
+-- a block of a board: a title bar, and its children below it at x, y of the board; without a title, its children alone
 function elements.block(props, children)
   local node = element("block", props, {})
   ecs.check(node.id and type(node.x) == "number" and type(node.y) == "number", "A block needs an id, and its place on the board as x and y.")
@@ -855,8 +860,11 @@ function elements.block(props, children)
     end
   end
 
-  node.children[1] = elements.row({ id = props.id .. ":title", padding = size.paddingY, gap = size.paddingY, align = "center", background = node.color or "tabRow" }, title)
-  node.children[2] = elements.column({ id = props.id .. ":body", padding = node.padding or styles.item.padding, gap = node.gap or styles.item.padding / 2 }, body)
+  if node.title ~= nil or #title > 1 then
+    node.children[1] = elements.row({ id = props.id .. ":title", padding = size.paddingY, gap = size.paddingY, align = "center", background = node.color or "tabRow" }, title)
+  end
+
+  node.children[#node.children + 1] = elements.column({ id = props.id .. ":body", padding = node.padding or styles.item.padding, gap = node.gap or styles.item.padding / 2 }, body)
   node.padding, node.gap = nil, nil
   return node
 end

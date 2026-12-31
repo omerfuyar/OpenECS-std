@@ -10,7 +10,7 @@ local movedAreas, movedScroll, reportChanged, replay = shared.movedAreas, shared
 local clamp, shallowCopy, spare, elements, measure = shared.clamp, shared.shallowCopy, shared.spare, shared.elements, shared.measure
 local listKept, rowHeight, rowOf, itemSpan, arrange = shared.listKept, shared.rowHeight, shared.rowOf, shared.itemSpan, shared.arrange
 local cursorRect, paint, find, interactive, scrollable = shared.cursorRect, shared.paint, shared.find, shared.interactive, shared.scrollable
-local isList, findById, findAround = shared.isList, shared.findById, shared.findAround
+local isList, findById, findAround, firstWhere = shared.isList, shared.findById, shared.findAround, shared.firstWhere
 local stopEditing, leaveField = shared.stopEditing, shared.leaveField
 local startEditing, revealItem, handleTyping = shared.startEditing, shared.revealItem, shared.handleTyping
 local openDropdown, openColorPicker = shared.openDropdown, shared.openColorPicker
@@ -157,7 +157,9 @@ local function handleEventIn(panel, event)
     state.pointerX, state.pointerY = nil, nil
     inside.hoverBar(panel, state)
 
-    if state.hover or state.overBar then
+    local lit = board.hover(state, nil)
+
+    if state.hover or state.overBar or lit then
       state.hover, state.overBar, state.overAcross = nil, nil, nil
       panel:redraw()
     end
@@ -915,7 +917,18 @@ function services.rect(panel, id)
   local node = root and findById(root, id)
 
   if not node then
-    return nil
+    -- a board's arrow is where its label is
+    local on = root and firstWhere(root, function(candidate)
+      return candidate.type == "board" and candidate.layout.arrows ~= nil and board.arrowBox(candidate, id) ~= nil
+    end)
+    local box = on and board.arrowBox(on, id)
+
+    if not box then
+      return nil
+    end
+
+    local at, view = on.layout, on.layout.view
+    return { x = at.x + (box.x - view.x) * view.zoom, y = at.y + (box.y - view.y) * view.zoom, width = box.width * view.zoom, height = box.height * view.zoom }
   end
 
   local x, y, width, height = board.panelRect(node)

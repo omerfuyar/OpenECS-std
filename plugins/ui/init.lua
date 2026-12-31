@@ -17,6 +17,7 @@ require("parts.asks")
 require("parts.keys")
 require("parts.curves")
 require("parts.pointer")
+require("parts.arrows")
 require("parts.boards")
 require("parts.show")
 require("parts.describe")
@@ -438,7 +439,7 @@ ecs.service.register({
   },
   board = {
     sig = "value<ui.Element>(value<ui.BoardProps> props, value<ui.Element[]?> blocks)",
-    doc = "Blocks at their places, which the view moves and zooms, and wires between their pins; the plugin keeps the places, the wires and the chosen blocks\n"
+    doc = "Blocks at their places, which the view moves and zooms, with wires between their pins and arrows between the blocks; the plugin keeps the places, the wires, the arrows and what is chosen\n"
         .. "@param props The board's properties (ui.BoardProps), which must have an id\n"
         .. "@param blocks The blocks, which ui.block makes, the last on top, and the frames behind them, which ui.frame makes; none if nil\n"
         .. "@return The board",
@@ -446,7 +447,7 @@ ecs.service.register({
   },
   block = {
     sig = "value<ui.Element>(value<ui.BlockProps> props, value<ui.Child[]?> children)",
-    doc = "A block of a board: a title bar over its children, at its place on the board\n"
+    doc = "A block of a board: a title bar over its children, or its children alone without a title, at its place on the board\n"
         .. "@param props The block's properties (ui.BlockProps), which must have an id, x and y\n"
         .. "@param children The elements below the title bar, from the top; one that is false is left out; none if nil\n"
         .. "@return The block",
