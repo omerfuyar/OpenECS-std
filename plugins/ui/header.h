@@ -130,6 +130,7 @@ typedef struct UiGraphLine
     const char *label; // a small text at its right end, in its colour, such as "16.7 ms"; nullptr for none
 } UiGraphLine;
 typedef struct UiSpan UiSpan;
+typedef struct UiArrow UiArrow;
 
 struct UiProps
 {
@@ -223,6 +224,8 @@ struct UiProps
     f64 grid;                      // a board's grid step, which a drag puts moved blocks on and an arrow moves them by; 16 if 0, none for UI_ZERO
     f64 minZoom;                   // a board's least zoom, 0.25 if 0
     f64 maxZoom;                   // a board's greatest zoom, 2 if 0
+    const UiArrow *arrows;         // the arrows between a board's blocks; nullptr for none
+    bool onConnect;                // a board on which a drag from a block's edge makes an arrow; UI_CONNECTED takes its two blocks
     UiArea marquee;                // a rectangle painted over a scroll's content, such as a drag's choice of a grid's items, in layout units; none while its width or height is 0
     void *user;                    // what onDrag, onDragOver, onDrop and onMenu get first
     UiDragFunction onDrag;         // a list's, a table's or a tree's items are dragged, or another element, such as a pin or a section by its heading, with its id as the item
@@ -290,6 +293,19 @@ typedef struct UiWire
     const char *to;    // the pin it reaches, usually an input
     const char *color; // nullptr for the colour of the pin it leaves
 } UiWire;
+
+/// @brief An arrow of a board, from a block to a block, or to itself, by their ids. A list of arrows ends with one whose id is nullptr. chosen points to
+/// whether it is chosen, which UI_BOARD writes from a press, as UI_BLOCK writes a block's.
+struct UiArrow
+{
+    const char *id;
+    const char *from;    // the block it leaves
+    const char *to;      // the block it reaches
+    const char *label;   // the text in its middle; nullptr for none
+    const char *color;   // its colour and its label's; "textDim" and "text" if nullptr
+    const char *tooltip; // nullptr for none
+    bool *chosen;        // nullptr for an arrow that cannot be chosen
+};
 
 /// @brief What UI_SHOW describes into. Ui_Init prepares it.
 typedef struct Ui
@@ -608,7 +624,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         UiFlag flag;
-    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"asks", props->asks}, {"smooth", props->smooth}, {"optional", props->optional}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"dropBeside", props->dropBeside}, {"mixed", props->mixed}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}, {"onHover", props->onHover ? UI_TRUE : UI_UNSET}};
+    } flags[] = {{"stretch", props->stretch}, {"selectable", props->selectable}, {"wrap", props->wrap}, {"vertical", props->vertical}, {"horizontal", props->horizontal}, {"valid", props->valid}, {"alpha", props->alpha}, {"asks", props->asks}, {"smooth", props->smooth}, {"optional", props->optional}, {"fill", props->fill}, {"secret", props->secret}, {"disabled", props->disabled}, {"fills", props->fills}, {"ascending", props->ascending}, {"fold", props->fold}, {"dropBeside", props->dropBeside}, {"mixed", props->mixed}, {"onClick", props->onClick ? UI_TRUE : UI_UNSET}, {"onOpen", props->onOpen ? UI_TRUE : UI_UNSET}, {"onCancel", props->onCancel ? UI_TRUE : UI_UNSET}, {"onSort", props->onSort ? UI_TRUE : UI_UNSET}, {"onHover", props->onHover ? UI_TRUE : UI_UNSET}, {"onConnect", props->onConnect ? UI_TRUE : UI_UNSET}};
 
     for (usz i = 0; i < UI__COUNT(flags); i++)
     {
@@ -2176,7 +2192,71 @@ static inline const char *Ui__BoardKey(char *buffer, usz capacity, const char *c
     return buffer;
 }
 
-/// @brief Opens a board: blocks at their places, which the view moves and zooms, and wires between their pins, until Ui_Close; the next
+/// @brief Whether an id is chosen after what a board kept of a choice: a press chooses it alone, a toggle turns it, and a range chooses those between.
+static inline bool Ui__ChosenAfter(const ECSValue *chose, const char *id, bool was)
+{
+    if (ECSValue_GetType(chose) != ECSValueType_Table)
+    {
+        return was;
+    }
+
+    const char *value = ECSValue_GetString(ECSValue_GetTableField(chose, "value"), nullptr);
+    const char *how = ECSValue_GetString(ECSValue_GetTableField(chose, "how"), "");
+    bool pressed = value != nullptr && id != nullptr && strcmp(value, id) == 0;
+
+    if (strcmp(how, "toggle") == 0)
+    {
+        return pressed ? !was : was;
+    }
+
+    if (strcmp(how, "range") != 0)
+    {
+        return pressed;
+    }
+
+    const ECSValue *between = ECSValue_GetTableField(chose, "between");
+    bool among = false;
+
+    for (usz i = 0; i < ECSValue_GetListCount(between); i++)
+    {
+        const char *other = ECSValue_GetString(ECSValue_GetListItem(between, i), nullptr);
+        among = among || (other != nullptr && id != nullptr && strcmp(other, id) == 0);
+    }
+
+    return among;
+}
+
+/// @brief Describes a board's arrows, and writes whether each is chosen from the choice that the board kept.
+static inline void Ui__AddArrows(ECSValue *description, const UiArrow *arrows, const char *id)
+{
+    ECSValue *list = arrows != nullptr ? Ui_SetTable(description, "arrows") : nullptr;
+    char key[32];
+    const ECSValue *chose = ECSValue_GetTableField(Ui_current->kept, Ui__BoardKey(key, sizeof(key), "onSelect"));
+
+    for (usz i = 0; arrows != nullptr && arrows[i].id != nullptr; i++)
+    {
+        const UiArrow *arrow = &arrows[i];
+
+        if (arrow->chosen != nullptr)
+        {
+            bool now = Ui__ChosenAfter(chose, arrow->id, *arrow->chosen);
+            Ui__Note(Ui_current->changed, id, now != *arrow->chosen);
+            *arrow->chosen = now;
+        }
+
+        ECSValue *item = Ui_AddItem(list);
+        ECSValue_SetTable(item);
+        Ui_SetString(item, "id", arrow->id);
+        Ui_SetString(item, "from", arrow->from);
+        Ui_SetString(item, "to", arrow->to);
+        Ui_SetString(item, "label", arrow->label);
+        Ui_SetString(item, "color", arrow->color);
+        Ui_SetString(item, "tooltip", arrow->tooltip);
+        Ui_SetBool(item, "chosen", arrow->chosen != nullptr && *arrow->chosen);
+    }
+}
+
+/// @brief Opens a board: blocks at their places, which the view moves and zooms, wires between their pins and its props' arrows between the blocks, until Ui_Close; the next
 /// descriptions are its blocks, which Ui_OpenBlock opens, and its frames, which Ui_Frame describes. It takes what the board got, a choice and a move, which its blocks apply to their places
 /// and to whether they are chosen. Its props need an id, which keeps the view.
 static inline void Ui_OpenBoard(const UiWire *wires, const UiProps *props)
@@ -2214,6 +2294,8 @@ static inline void Ui_OpenBoard(const UiWire *wires, const UiProps *props)
     {
         ECSValue_SetNil(stale);
     }
+
+    Ui__AddArrows(description, props->arrows, props->id);
 }
 
 /// @brief What the board that is open got for one of its blocks or frames by its props' id: its new place in x and y, and for a frame its new size in
@@ -2236,33 +2318,7 @@ static inline bool Ui__BoardItem(f64 *x, f64 *y, f64 *width, f64 *height, bool *
         *height = ECSValue_GetNumber(ECSValue_GetTableField(place, "height"), *height);
     }
 
-    if (ECSValue_GetType(chose) == ECSValueType_Table)
-    {
-        const char *id = ECSValue_GetString(ECSValue_GetTableField(chose, "value"), nullptr);
-        const char *how = ECSValue_GetString(ECSValue_GetTableField(chose, "how"), "");
-        bool pressed = id != nullptr && props->id != nullptr && strcmp(id, props->id) == 0;
-
-        // a press chooses its block alone, a toggle turns its block, and a range chooses the blocks between
-        if (strcmp(how, "toggle") == 0)
-        {
-            *chosen = pressed ? !*chosen : *chosen;
-        }
-        else if (strcmp(how, "range") == 0)
-        {
-            const ECSValue *between = ECSValue_GetTableField(chose, "between");
-            *chosen = false;
-
-            for (usz i = 0; i < ECSValue_GetListCount(between); i++)
-            {
-                const char *other = ECSValue_GetString(ECSValue_GetListItem(between, i), nullptr);
-                *chosen = *chosen || (other != nullptr && props->id != nullptr && strcmp(other, props->id) == 0);
-            }
-        }
-        else
-        {
-            *chosen = pressed;
-        }
-    }
+    *chosen = Ui__ChosenAfter(chose, props->id, *chosen);
 
     bool resized = width != nullptr && height != nullptr && (*width != wasWidth || *height != wasHeight);
     bool changed = *x != wasX || *y != wasY || resized || *chosen != was;
@@ -2319,6 +2375,24 @@ static inline void Ui_Pin(const char *id, const UiProps *props)
 static inline const char *Ui_OpenedBlock(const char *id)
 {
     return ECSValue_GetString(ECSValue_GetTableField(Ui__Keep(Ui_Take(id, "onOpen"), "onOpen"), "value"), nullptr);
+}
+
+/// @brief Whether a drag from a block's edge made an arrow on the board with an id since the last draw: the block it left, the one it reached, or nullptr
+/// beside the blocks, and the place of its release in the board's units. The board's props need onConnect = true; the ids are valid until UI_SHOW ends.
+static inline bool Ui_Connected(const char *id, const char **retFrom, const char **retTo, f64 *retX, f64 *retY)
+{
+    const ECSValue *got = Ui__Keep(Ui_Take(id, "onConnect"), "onConnect");
+
+    if (got == nullptr)
+    {
+        return false;
+    }
+
+    *retFrom = ECSValue_GetString(ECSValue_GetTableField(got, "from"), nullptr);
+    *retTo = ECSValue_GetString(ECSValue_GetTableField(got, "to"), nullptr);
+    *retX = ECSValue_GetNumber(ECSValue_GetTableField(got, "x"), 0.0);
+    *retY = ECSValue_GetNumber(ECSValue_GetTableField(got, "y"), 0.0);
+    return true;
 }
 
 #pragma endregion Elements
@@ -2433,6 +2507,10 @@ static inline const char *Ui_OpenedBlock(const char *id)
 
 /// @brief The id of the board's block that was opened with a double click or Return, or nullptr; the board's props need onOpen = true.
 #define UI_OPENED_BLOCK(id) Ui_OpenedBlock(id)
+
+/// @brief Whether a drag from a block's edge made an arrow on the board with an id since the last draw, whose props have onConnect = true: from and to
+/// are the blocks' ids, to is nullptr beside the blocks, and x and y the place of its release on the board.
+#define UI_CONNECTED(id, from, to, x, y) Ui_Connected((id), (from), (to), (x), (y))
 
 /// @brief Whether the element with an id, which its macro described before in this UI_SHOW, was submitted since the last draw: Return in a
 /// field, a number, a path or a search, a file chosen in a path's dialog, or the end of a slider's or a number's drag.

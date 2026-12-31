@@ -133,7 +133,8 @@ end
 -- choice, and a choice's missing or empty text is the element's tooltip; a number that its field has no room for comes first, whole, and how a
 -- field of several lines takes a new one last
 function inside.tooltipOf(node, choice, state)
-  local text = choice and node.tooltips and node.tooltips[choice]
+  local placed = choice and node.type == "board" and node.layout.arrows[choice]
+  local text = placed and placed.arrow.tooltip or choice and node.tooltips and node.tooltips[choice]
   local keys = node.keys
 
   if type(keys) == "table" then
@@ -153,8 +154,13 @@ function inside.tooltipOf(node, choice, state)
   return text, keys
 end
 
--- the number of a selector's choice at x, when its tooltips or keys are lists, one for each choice; nil for another element
-function inside.tooltipChoice(node, x)
+-- the number of a selector's choice at x, when its tooltips or keys are lists, one for each choice, or of a board's arrow at a point; nil for
+-- another element
+function inside.tooltipChoice(node, x, y)
+  if node.type == "board" then
+    return (select(2, board.arrowAt(node, x, y)))
+  end
+
   if node.type ~= "selector" or not (node.tooltips or type(node.keys) == "table") then
     return nil
   end
@@ -203,9 +209,9 @@ end
 local function followTooltip(panel, state, x, y)
   local node = find(state.root, x, y, function(candidate)
     return candidate.tooltip ~= nil or candidate.keys ~= nil or candidate.tooltips ~= nil or takesLines(candidate)
-      or inside.hiddenNumber(candidate, state) ~= nil
+      or inside.hiddenNumber(candidate, state) ~= nil or candidate.type == "board" and candidate.arrows ~= nil and board.blockAt(candidate, x, y) == nil
   end)
-  local choice = node and inside.tooltipChoice(node, (board.into(node, x, y)))
+  local choice = node and inside.tooltipChoice(node, board.into(node, x, y))
 
   if node and node.id == state.tooltip and choice == state.tooltipChoice and state.tooltipShown then
     return
@@ -337,7 +343,9 @@ end
 function inside.cursor(panel, state, ...)
   local over = state.numberDrag and findById(state.root, state.numberDrag.id) or state.sliding and findById(state.root, state.sliding) or state.hover
   local drags = over and ((over.isNumber and over.value ~= nil and state.editing ~= over.id) or over.type == "slider")
-  local wanted = over and over.cursor or drags and "resizeX" or "default"
+  -- a cross on a block's edge, where a drag makes an arrow, and while one does
+  local connects = state.boardDrag and state.boardDrag.connect or state.onEdge and not state.boardDrag
+  local wanted = connects and "crosshair" or over and over.cursor or drags and "resizeX" or "default"
 
   -- a popup of ui's has no shape of its own: the core keeps its panel's
   if state.cursor ~= wanted and not state.popup then
@@ -551,6 +559,14 @@ local function handlePointerMove(panel, state, x, y, moveX, shift)
   local hover = find(root, x, y, interactive)
   local bar, across = barAt(root, x, y)
   local overBar = bar and bar.id or nil
+  local onBoard = find(root, x, y, function(candidate)
+    return candidate.type == "board"
+  end)
+
+  -- a board's arrow under the pointer lights, and a block shows where a drag from it makes one
+  if board.hover(state, onBoard, x, y, hover ~= nil) then
+    panel:redraw()
+  end
 
   -- the bar under the pointer lights, as a button does
   if hover ~= state.hover or (hover and hover.type == "selector") or overBar ~= state.overBar or across ~= state.overAcross then
@@ -803,7 +819,7 @@ local function handleMenuDown(panel, state, x, y)
 
   -- so does a press on a board's block
   if onBoard then
-    local block = board.blockAt(onBoard, x, y)
+    local block = board.itemAt(onBoard, x, y)
 
     if block and not onBoard.layout.chosen[block] then
       call(onBoard.onSelect, block, nil, nil)
@@ -840,8 +856,8 @@ local function handleMenuUp(panel, state, x, y)
   elseif isList(node) then
     node.onMenu(nil, x, y)
   elseif node.type == "board" then
-    -- a board gives the block under the place too, or nil beside its blocks
-    node.onMenu(x, y, board.blockAt(node, x, y))
+    -- a board gives the block or the arrow under the place too, or nil beside them
+    node.onMenu(x, y, board.itemAt(node, x, y))
   else
     node.onMenu(x, y)
   end

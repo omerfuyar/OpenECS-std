@@ -109,7 +109,7 @@ local ASKED = {
   list = { "onClick", "onOpen" },
   table = { "onClick", "onOpen", "onSort" },
   tree = { "onClick", "onOpen" },
-  board = { "onOpen" },
+  board = { "onOpen", "onConnect" },
   dropdown = { "onOpen" },
   field = { "onCancel" },
   number = { "onCancel" },
@@ -168,7 +168,7 @@ local function build(panel, description)
     elseif id then
       -- onToggle gets a node's new state second, onRename its name, onChange whether a drag gave the value, and onMark a mark's id second and
       -- its new state third
-      props[callback] = function(value, second, third)
+      props[callback] = function(value, second, third, fourth)
         local taken = panelState(panel).taken
 
         if callback == "onMark" then
@@ -178,6 +178,8 @@ local function build(panel, description)
         elseif callback == "onSelect" then
           -- a choice: an item's number, or a node's or a block's id, how the press chose it, and those between
           taken[id .. "\0" .. callback] = { value = value, how = second, between = third }
+        elseif callback == "onConnect" then
+          taken[id .. "\0" .. callback] = { from = value, to = second, x = third, y = fourth }
         elseif elementType == "dropdown" and callback == "onOpen" then
           taken[id .. "\0" .. callback] = { x = value, y = second }
         elseif (elementType == "slider" or elementType == "number") and value == nil then
@@ -271,7 +273,14 @@ local function build(panel, description)
     end
 
     if takes == "board" then
-      props.wires, props.selected = description.wires, chosen
+      -- an arrow says whether it is chosen, as a block does
+      for _, arrow in ipairs(description.arrows or {}) do
+        if arrow.chosen then
+          chosen[#chosen + 1] = arrow.id
+        end
+      end
+
+      props.wires, props.arrows, props.selected = description.wires, description.arrows, chosen
     else
       props.x, props.y = description.x, description.y
     end

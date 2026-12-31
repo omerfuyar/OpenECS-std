@@ -201,28 +201,39 @@
 ---@field to any The id of the pin it reaches, usually an input.
 ---@field color? ecs.Color The colour of the pin it leaves if missing.
 
----A board: blocks at their places, which its view moves and zooms, and wires between their pins. The plugin keeps the places, the wires
----and the chosen blocks, and gives them at each show.
+---An arrow of a board, from a block to a block, or to itself: a line from the one's edge to the other's, with a head and a label.
+---@class ui.Arrow
+---@field id any Its id, which a press gives to onSelect, a double click to onOpen and a right click to onMenu, as a block's.
+---@field from any The id of the block it leaves.
+---@field to any The id of the block it reaches.
+---@field label? string The text in its middle; ui.rect gives its rectangle by the arrow's id.
+---@field color? ecs.Color Its colour and its label's; "textDim" and "text" if missing.
+---@field tooltip? string Shows while the pointer rests on it.
+
+---A board: blocks at their places, which its view moves and zooms, wires between their pins, and arrows between the blocks. The plugin keeps
+---the places, the wires, the arrows and what is chosen, and gives them at each show.
 ---@class ui.BoardProps: ui.Props
 ---@field id string Keeps the board's view.
----@field selected? any The chosen block's id, or a list of the chosen ones' ids, each framed in the accent.
+---@field selected? any The chosen block's or arrow's id, or a list of the chosen ones' ids, each in the accent.
+---@field arrows? ui.Arrow[] The arrows between the blocks, drawn under them; those between the same two blocks stand apart.
+---@field onConnect? fun(from: any, to: any?, x: number, y: number) With it, a drag from a block's edge draws an arrow, and its release gives that block, the one under the pointer, the same one for a loop, or nil beside the blocks, and the place in the board's units.
 ---@field wires? ui.Wire[] The wires, drawn under the blocks.
 ---@field grid? number|false The step of the grid's lines, which a drag puts the moved blocks on and an arrow moves them by; 16 if missing, and none for false or 0.
 ---@field minZoom? number The least zoom, 0.25 if missing.
 ---@field maxZoom? number The greatest zoom, 2 if missing.
 ---@field onSelect? fun(id: any, how: "toggle"|"range"|nil, between: any[]?) A press on a block gives its id, with Shift or Ctrl how "toggle"; a rectangle that a drag beside the blocks draws gives the first of its blocks, "range" and all of them, with the chosen ones before them with Shift or Ctrl; a click beside the blocks gives nil, "range" and none.
 ---@field onMove? fun(places: table<any, { x: number, y: number, width: number?, height: number? }>) A drag of blocks, at its release, or an arrow key on the chosen ones, gives their new places by id; a frame's drag gives the blocks inside it too, and a drag of its corner its new width and height.
----@field onOpen? fun(id: any) A double click on a block, or Return on the chosen one, gives its id.
----@field onMenu? fun(x: number, y: number, block: any?) A right click gives the place, in layout units, and the block under it, which a right press chose if it was not, or nil beside the blocks; ui.boardPoint gives the place on the board.
+---@field onOpen? fun(id: any) A double click on a block or an arrow, or Return on the chosen one, gives its id.
+---@field onMenu? fun(x: number, y: number, block: any?) A right click gives the place, in layout units, and the block or the arrow under it, which a right press chose if it was not, or nil beside the blocks; ui.boardPoint gives the place on the board.
 ---@field onDrop? fun(dataType: string, value: any, x: number, y: number, block: any?) Data dropped on the board gives its type, its value, the place in the board's units, and the block under it or nil.
 ---@field onDragOver? fun(dataType: string, value: any, x: number, y: number, block: any?): boolean?, string? As onDrop gets it, whether the data may land there, and why not after false.
 
----A block of a board: a title bar over its children, at its place on the board.
+---A block of a board: a title bar over its children, or without a title its children alone, at its place on the board.
 ---@class ui.BlockProps: ui.Props
 ---@field id string
 ---@field x number Its left on the board, in the board's units.
 ---@field y number Its top on the board.
----@field title? string The title bar's text.
+---@field title? string The title bar's text; no title bar if missing, unless a child stands in it.
 ---@field color? ecs.Color The title bar's colour, "tabRow" if missing. A child with slot = "title", such as a small button, stands at the title bar's end.
 
 ---A frame of a board: a titled box behind the blocks, at its place and of its size on the board. A drag of its title bar moves it with the
