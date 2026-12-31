@@ -93,7 +93,8 @@ static struct
     WebRequest **waking;    // stb_ds array of the connections with messages to send
     bool quit;
     const char *certificates; // the system's file of trusted certificates, or nullptr
-    char *storeCertificates;  // on Windows without such a file, stb_ds array of the certificates of its store as PEM text that ends with a zero, or nullptr
+    char *trusted;            // stb_ds array of the trusted certificates as PEM text that ends with a zero, in place of the file: those of Windows' store, and the
+                              // file's with those that trust added; or nullptr
     WebRequest **all;         // main thread: stb_ds array of every request that is not freed, oldest first
     ECSTimer timer;           // main thread: calls the functions of the requests that are done, while some wait
 } WEB = {0};
@@ -527,12 +528,68 @@ static char *WebReadWindowsCertificates(void)
 }
 #endif
 
+/// @brief Adds the certificates of a PEM file to the trusted ones, as text.
+/// @return false if the file cannot be read or holds none.
+static bool WebAddCertificates(const char *path)
+{
+    usz size = 0;
+    char *text = SDL_LoadFile(path, &size);
+    bool found = text != nullptr && SDL_strstr(text, "-----BEGIN CERTIFICATE-----") != nullptr;
+
+    if (found)
+    {
+        // the zero at the end of what is there gives its place to a new line
+        usz length = arrlenu(WEB.trusted);
+
+        if (length > 0)
+        {
+            WEB.trusted[length - 1] = '\n';
+        }
+
+        SDL_memcpy(arraddnptr(WEB.trusted, size + 1), text, size);
+        WEB.trusted[arrlenu(WEB.trusted) - 1] = '\0';
+    }
+
+    SDL_free(text);
+    return found;
+}
+
+/// @brief Trusts the certificates of a PEM file too, beside the system's, for later requests and connections.
+static bool WebTrust(const char *path, const char **retError)
+{
+    char *fullPath = nullptr;
+    *retError = nullptr;
+
+    if (ECSPath_GetFull(&fullPath, path) != SHUResult_Ok)
+    {
+        ECS_Fail(WEB.plugin, retError, "out of memory");
+        return false;
+    }
+
+    // libcurl takes a file or a text, so the system's file is read at the first call
+    if (WEB.trusted == nullptr && WEB.certificates != nullptr && !WebAddCertificates(WEB.certificates))
+    {
+        ECS_LogWarn(WEB.plugin, "The trusted certificates of '%s' cannot be read", WEB.certificates);
+    }
+
+    bool trusted = WebAddCertificates(fullPath);
+
+    if (!trusted)
+    {
+        ECS_Fail(WEB.plugin, retError, "The certificates of '%s' cannot be read.", fullPath);
+    }
+
+    ECSPath_Free(fullPath);
+    return trusted;
+}
+
 /// @brief Sets the trusted certificates that a request checks its server with.
 static bool WebSetCertificates(CURL *easy)
 {
-    if (WEB.storeCertificates != nullptr)
+    if (WEB.trusted != nullptr)
     {
-        struct curl_blob blob = {.data = WEB.storeCertificates, .len = arrlenu(WEB.storeCertificates), .flags = CURL_BLOB_NOCOPY};
+        // copied, as trust may add to them while the plugin's thread reads a request's
+        struct curl_blob blob = {.data = WEB.trusted, .len = arrlenu(WEB.trusted), .flags = CURL_BLOB_COPY};
         return curl_easy_setopt(easy, CURLOPT_CAINFO_BLOB, &blob) == CURLE_OK;
     }
 
@@ -699,9 +756,11 @@ static void *WebNewRequest(const char *method, const char *url, const ECSValue *
         return nullptr;
     }
 
+    // a request over HTTPS is not sent on without its protection
+    const char *redirects = SDL_strncasecmp(url, "https:", 6) == 0 ? "https" : "http,https";
     CURL *easy = request->easy;
     bool configured = curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L) == CURLE_OK && curl_easy_setopt(easy, CURLOPT_MAXREDIRS, (long)WEB_REDIRECTS) == CURLE_OK &&
-                      curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https") == CURLE_OK && curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, "http,https") == CURLE_OK &&
+                      curl_easy_setopt(easy, CURLOPT_PROTOCOLS_STR, "http,https") == CURLE_OK && curl_easy_setopt(easy, CURLOPT_REDIR_PROTOCOLS_STR, redirects) == CURLE_OK &&
                       WebSetTimeouts(easy) && WebSetMethod(easy, method, body) &&
                       curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "") == CURLE_OK &&
                       (Done == nullptr || WEB.timer != nullptr || ECSTimer_Start(WEB.plugin, &WEB.timer, WEB_DONE_INTERVAL, true, WebCallDone, nullptr) == SHUResult_Ok);
@@ -930,7 +989,7 @@ static void WebFree(void *data)
     arrfree(WEB.added);
     arrfree(WEB.forgotten);
     arrfree(WEB.waking);
-    arrfree(WEB.storeCertificates);
+    arrfree(WEB.trusted);
     SDL_Quit();
     SDL_zero(WEB);
 }
@@ -956,10 +1015,10 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     WEB.certificates = WebFindCertificates();
 
 #if defined(SDL_PLATFORM_WINDOWS)
-    WEB.storeCertificates = WEB.certificates == nullptr ? WebReadWindowsCertificates() : nullptr;
+    WEB.trusted = WEB.certificates == nullptr ? WebReadWindowsCertificates() : nullptr;
 #endif
 
-    if (WEB.certificates == nullptr && WEB.storeCertificates == nullptr)
+    if (WEB.certificates == nullptr && WEB.trusted == nullptr)
     {
         ECS_LogWarn(plugin, "No trusted certificates are found, so HTTPS requests fail; SSL_CERT_FILE can name a file of them");
     }
@@ -1015,6 +1074,11 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"free", (ECSFunction)WebFreeRequest, "void(handle<web.request> request)",
          "Free a request now; one that runs stops\n"
          "@param request The request; its handle must not be used after, and its done is not called"},
+        {"trust", (ECSFunction)WebTrust, "bool(string path, out string error)",
+         "Trust the certificates of a PEM file too, beside the system's, for later requests and connections\n"
+         "@param path The path of the PEM file; a relative path starts at the executable's folder\n"
+         "@param error Why the file cannot be read; nothing if it is\n"
+         "@return True if the certificates are trusted"},
         {"socket", (ECSFunction)WebOpenSocket, "handle<web.socket>(string url, value<string[]?> headers, out string error)",
          "Start a WebSocket connection to a ws:// or wss:// URL, with headers (a list of texts such as \"Origin: http://localhost\")\n"
          "@param url The URL, ws:// or wss://\n"
