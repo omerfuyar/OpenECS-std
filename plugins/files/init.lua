@@ -23,6 +23,8 @@ local handlers = {} ---@type { choose?: fun(path: string, paths: string[]), open
 local drops = {} ---@type table<string, fun(data: any, folder: string): boolean?, string?>
 -- the entries that tools add to the menu of a file or a folder, in the order that they came (setMenuEntry)
 local added = {} ---@type { label: string, tooltip: string, run: fun(path: string, panel: ecs.Panel) }[]
+-- what a new file of a kind may start with, by the kind's name: the templates' labels and the function that makes the file (setTemplates)
+local templates = {} ---@type table<string, { labels: string[], make: fun(path: string, template: string): boolean?, string? }>
 local menu
 local given = nil -- the history that the tool gives (setHistory), or nil for the tool's default one
 
@@ -835,6 +837,8 @@ function Files:make(asking, name)
       return false
     end
     ok, why = fs.write(folder .. path, "")
+  elseif asking.template and templates[asking.kind] then
+    ok, why = templates[asking.kind].make(path, asking.template)
   else
     ok, why = fs.makeFile(asking.kind, path)
   end
@@ -900,17 +904,26 @@ function Files:nameField(asking)
 end
 
 -- the menu of a right click: about the file or folder under it, id, or beside the files about the folder; New's submenu makes a folder, a
--- file of each kind of fs's that a plugin makes, or a file, in the folder into, which ends with a slash or is empty for the top, or in the
+-- file of each kind of fs's that a plugin makes, from one of its templates when it has some, or a file, in the folder into, which ends with a slash or is empty for the top, or in the
 -- kind's own (folderFor); the tools' entries (setMenuEntry) stand between those that show a file and those that change it
 menu = function(state, id, into)
   local made = {
     { label = "Folder", onClick = function() state:ask({ kind = "folder", folder = into, label = "New folder" }) end },
   }
   for _, kind in ipairs(fs.listKinds()) do
-    if kind.makes then
-      made[#made + 1] = { label = kind.label, onClick = function()
-        state:ask({ kind = kind.name, folder = folderFor(kind, into), label = "New " .. kind.label:lower() })
+    local function make(label, template)
+      return { label = label, onClick = function()
+        state:ask({ kind = kind.name, template = template, folder = folderFor(kind, into), label = "New " .. kind.label:lower() })
       end }
+    end
+    if templates[kind.name] then
+      local choices = {}
+      for i, label in ipairs(templates[kind.name].labels) do
+        choices[i] = make(label, label)
+      end
+      made[#made + 1] = { label = kind.label, entries = choices }
+    elseif kind.makes then
+      made[#made + 1] = make(kind.label)
     end
   end
   made[#made + 1] = { label = "File", onClick = function() state:ask({ kind = "file", folder = into, label = "New file" }) end }
@@ -1698,6 +1711,19 @@ local function setMenuEntry(label, tooltip, run)
   end
 end
 
+-- gives a kind's new files templates to start from, in place of those that it had, or takes them away
+local function setTemplates(kind, labels, make)
+  ecs.check(type(kind) == "string" and kind ~= "", "files.setTemplates takes the name of a kind of file, as fs.registerKind does.")
+  ecs.check(labels == nil or type(labels) == "table", "files.setTemplates takes a list of labels.")
+  local list = {}
+  for i, label in ipairs(labels or {}) do
+    ecs.check(type(label) == "string" and label ~= "", "files.setTemplates takes labels that are texts.")
+    list[i] = label
+  end
+  ecs.check(#list == 0 or type(make) == "function", "files.setTemplates takes the function that makes a file from a template.")
+  templates[kind] = #list > 0 and { labels = list, make = make } or nil
+end
+
 ecs.service.register({
   reveal = { sig = "void(string path)", doc = "Show a file in each files panel that is shown and not locked: choose it in the grid, show its folder there and in the tree, and scroll to it\n@param path The file's path in the folder", fn = show },
   lock = { sig = "void(handle<ecs.panel> panel)", doc = "Lock a files panel, so it stays where it is when the tool shows another file, or unlock it\n@param panel The files panel", fn = withPanel(function(state)
@@ -1751,6 +1777,14 @@ ecs.service.register({
       .. "@param tooltip What it does, which shows when the pointer rests on it; an empty text shows none\n"
       .. "@param run Gets the path of the file or folder, in the shown folder, and the files panel, on which it may open a menu; nil takes the entry out",
     fn = setMenuEntry,
+  },
+  setTemplates = {
+    sig = "void(string kind, value<string[]?> labels, keep fn<bool(string path, string template, out string error)> make)",
+    doc = "Give the new files of a kind templates to start from, which New lists under the kind's label, in place of those that it had\n"
+      .. "@param kind The kind's name (fs.registerKind)\n"
+      .. "@param labels The templates by what New calls them, in its order, with the plain one if there is one; nil or none for New to make the kind's files with fs.makeFile\n"
+      .. "@param make Makes the file from the chosen template, at a path in the shown folder, to which it may add the kind's ending, and gives false and why when it cannot; nil with no labels",
+    fn = setTemplates,
   },
   setMarks = {
     sig = "void(string source, value<files.Marks> marks)",
