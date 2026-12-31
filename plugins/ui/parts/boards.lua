@@ -653,7 +653,14 @@ function board.release(state, drag)
       end
     end
   elseif drag.connect and drag.moved then
-    call(node.onConnect, drag.block, drag.over, drag.toX, drag.toY)
+    local view, box = node.layout.view, node.layout
+    -- the pointer left the block where the drag began, whose dots show again once it moves over one
+    state.overEdges, state.onEdge = nil, false
+
+    -- an arrow let go outside the board is given up
+    if drag.toX >= view.x and drag.toY >= view.y and drag.toX <= view.x + box.width / view.zoom and drag.toY <= view.y + box.height / view.zoom then
+      call(node.onConnect, drag.block, drag.over, drag.toX, drag.toY)
+    end
   elseif drag.moved then
     local places = {}
 
