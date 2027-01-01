@@ -168,16 +168,22 @@ end
 
 -- Runs gits at once in the task's folder, as those that only read may, and waits for them all without blocking the tool. Each is a list of
 -- arguments, which may name an input, which that git reads to its end, and an index, the file that it works on in place of the repository's.
--- Gives for each whether it succeeded, its output and its errors.
+-- Gives for each whether it succeeded, its output and its errors, and whether it started. Once one did not start, as on a computer without git,
+-- the others are not tried, since process warns of each.
 local function gits(list)
   calls = {}
+  local started, reason = true, nil
   for i, args in ipairs(list) do
     local command = { "git", "-c", "core.quotePath=false" }
     for _, arg in ipairs(args) do
       command[#command + 1] = arg
     end
     local environment = args.index and { ENVIRONMENT[1], ENVIRONMENT[2], "GIT_INDEX_FILE=" .. args.index } or ENVIRONMENT
-    local program, problem = process.start(command, taskFolder, environment)
+    local program
+    if started then
+      program, reason = process.start(command, taskFolder, environment)
+      started = program ~= nil
+    end
     calls[i] = { program = program, out = {}, err = {} }
     if program then
       if args.input and args.input ~= "" then
@@ -185,14 +191,14 @@ local function gits(list)
       end
       program:closeInput()
     else
-      calls[i].code, calls[i].err[1] = -1, tostring(problem)
+      calls[i].code, calls[i].err[1] = -1, tostring(reason)
     end
   end
   look(SOON)
   coroutine.yield()
   local results = {}
   for i, call in ipairs(calls or {}) do
-    results[i] = { ok = call.code == 0, out = table.concat(call.out), err = table.concat(call.err) }
+    results[i] = { ok = call.code == 0, out = table.concat(call.out), err = table.concat(call.err), started = call.program ~= nil }
   end
   calls = nil
   return results
@@ -589,7 +595,9 @@ local function read()
     { "remote" },
   }))
   found.found, found.git = places.ok, true
-  if not places.ok then
+  if not places.started then
+    found.git = false
+  elseif not places.ok then
     local ok, out = git({ "--version" })
     found.git = ok and out:match("^git version") ~= nil
     -- a folder with a repository of its own that git does not read, such as one that another user of the computer owns
@@ -683,7 +691,8 @@ end
 -- worktree has in a folder of its own, and the settings and the branches, which it shares with its repository.
 function follow()
   local wanted = {} -- whether each watch takes the folders inside too, by its path
-  if folder ~= "" then
+  -- without git, no change of a file brings anything new: Look again does, and watches again
+  if folder ~= "" and repo.git ~= false then
     wanted[folder] = true
   end
   if repo.found then
