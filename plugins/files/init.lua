@@ -1697,6 +1697,16 @@ local function withPanel(fn)
   end
 end
 
+-- takes a type of dropped data besides files, or takes it no more
+local function acceptDrops(dataType, drop)
+  ecs.check(type(dataType) == "string" and dataType ~= "file-list", "files.acceptDrops takes a type of data besides file-list, which the panels take themselves.")
+  ecs.check(drop == nil or type(drop) == "function", "files.acceptDrops takes the function that gets the dropped data.")
+  drops[dataType] = drop
+  for panel in pairs(panels) do
+    panel:acceptDrops(dropTypes())
+  end
+end
+
 -- adds a tool's entry to the menu of a file or a folder, or puts it in the place of the one that its label had, or takes that one out
 local function setMenuEntry(label, tooltip, run)
   ecs.check(type(label) == "string" and label ~= "", "files.setMenuEntry takes the entry's label.")
@@ -1726,6 +1736,27 @@ local function setTemplates(kind, labels, make)
   ecs.check(#list == 0 or type(make) == "function", "files.setTemplates takes the function that makes a file from a template.")
   templates[kind] = #list > 0 and { labels = list, make = make } or nil
 end
+
+-- what the tool gave goes with the plugin that gave it, so the panels do what they do without it, such as the rename of a file
+ecs.event.subscribe("ecs.pluginsChanged", function()
+  local isGone = ecs.service.isGone
+  for name, handler in pairs(handlers) do
+    handlers[name] = not isGone(handler) and handler or nil
+  end
+  for dataType, drop in pairs(drops) do
+    if isGone(drop) then
+      acceptDrops(dataType, nil)
+    end
+  end
+  for i = #added, 1, -1 do
+    if isGone(added[i].run) then
+      table.remove(added, i)
+    end
+  end
+  for kind, given in pairs(templates) do
+    templates[kind] = not isGone(given.make) and given or nil
+  end
+end)
 
 ecs.service.register({
   reveal = { sig = "void(string path)", doc = "Show a file in each files panel that is shown and not locked: choose it in the grid, show its folder there and in the tree, and scroll to it\n@param path The file's path in the folder", fn = show },
@@ -1764,14 +1795,7 @@ ecs.service.register({
       .. "@param dataType The type of the data\n"
       .. "@param drop Gets the data and the folder that it lands in, a path in the shown folder that ends with a slash or is empty, and gives false and why "
       .. "when it cannot, which the panel shows; nil to take the type no more",
-    fn = function(dataType, drop)
-      ecs.check(type(dataType) == "string" and dataType ~= "file-list", "files.acceptDrops takes a type of data besides file-list, which the panels take themselves.")
-      ecs.check(drop == nil or type(drop) == "function", "files.acceptDrops takes the function that gets the dropped data.")
-      drops[dataType] = drop
-      for panel in pairs(panels) do
-        panel:acceptDrops(dropTypes())
-      end
-    end,
+    fn = acceptDrops,
   },
   setMenuEntry = {
     sig = "void(string label, string tooltip, keep fn<void(string path, handle<ecs.panel> panel)> run)",

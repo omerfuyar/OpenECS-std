@@ -33,7 +33,7 @@ ecs.handle.registerType("history")
 ---@class history.Kept
 ---@field name string
 ---@field handle any its handle, which open gives each time
----@field records table[] each { label, merge, tags, undo, redo, undoData, redoData }
+---@field records table[] each { label, merge, tags, undo, redo, undoData, redoData, given }, where given is the function of the plugin that made it
 ---@field position integer
 ---@field mergeOpen boolean whether the last record still takes a record with its merge key
 ---@field mergeTimer any? the timer that closes the last record to merging
@@ -198,7 +198,8 @@ local function step(kept, back)
 end
 
 -- records a change; one with the merge key of the last record, while it still merges, joins it and keeps its undo
-local function record(kept, label, merge, tags, undo, redo, undoData, redoData)
+-- given is the plugin's own function, which tells whether the plugin still runs
+local function record(kept, label, merge, tags, undo, redo, undoData, redoData, given)
   if busy then
     return
   end
@@ -220,7 +221,7 @@ local function record(kept, label, merge, tags, undo, redo, undoData, redoData)
     end
 
     kept.records[#kept.records + 1] = {
-      label = label or "", merge = merge, tags = copied, undo = undo, redo = redo, undoData = undoData, redoData = redoData,
+      label = label or "", merge = merge, tags = copied, undo = undo, redo = redo, undoData = undoData, redoData = redoData, given = given,
     }
     kept.position = #kept.records
     local limit = ecs.setting.get("history.limit")
@@ -246,7 +247,7 @@ end
 function services.push(handle, label, merge, tags, undo, redo, data)
   local kept = historyOf(handle)
   ecs.check(type(undo) == "function" and type(redo) == "function", "history.push takes the record's undo and redo functions.")
-  record(kept, label, merge, tags, undo, redo, data, data)
+  record(kept, label, merge, tags, undo, redo, data, data, undo)
 end
 
 function services.change(handle, label, merge, old, new, apply, data)
@@ -259,22 +260,16 @@ function services.change(handle, label, merge, old, new, apply, data)
   end
 
   set(new)
-  record(kept, label, merge, nil, set, set, old, new)
+  record(kept, label, merge, nil, set, set, old, new, apply)
 end
 
-function services.drop(handle, tag)
-  local kept = historyOf(handle)
+-- takes the records that a test names out of a history
+local function take(kept, isOut)
   stopMerging(kept)
   local records, position = {}, kept.position
 
   for i, record in ipairs(kept.records) do
-    local tagged = false
-
-    for _, own in ipairs(record.tags) do
-      tagged = tagged or own == tag
-    end
-
-    if not tagged then
+    if not isOut(record) then
       records[#records + 1] = record
     elseif i <= kept.position then
       position = position - 1
@@ -284,6 +279,34 @@ function services.drop(handle, tag)
   kept.records, kept.position = records, position
   changed(kept)
 end
+
+function services.drop(handle, tag)
+  take(historyOf(handle), function(record)
+    for _, own in ipairs(record.tags) do
+      if own == tag then
+        return true
+      end
+    end
+
+    return false
+  end)
+end
+
+-- a plugin's records go with it: its functions run nothing any more, so an undo would do nothing and say nothing
+ecs.event.subscribe("ecs.pluginsChanged", function()
+  local function isOut(record)
+    return ecs.service.isGone(record.given)
+  end
+
+  for _, kept in pairs(histories) do
+    for _, record in ipairs(kept.records) do
+      if isOut(record) then
+        take(kept, isOut)
+        break
+      end
+    end
+  end
+end)
 
 function services.clear(handle)
   local kept = historyOf(handle)

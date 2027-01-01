@@ -174,23 +174,20 @@ local function refresh()
   end
 end
 
-local function registerView(plugin, name, load, view, unload, caption)
+-- registers a view, or takes one out, without load and view; one that is there is not replaced, so two plugins that take the same name hear of it
+local function registerView(name, load, view, unload, caption)
   ecs.check(name ~= "", "A view has a name.")
-  ecs.check(load ~= nil and view ~= nil, "A view has load and view.")
+  ecs.check((load ~= nil) == (view ~= nil), "A view has load and view, or neither, which takes it out.")
   local old = views[name]
-  ecs.check(not old or old.plugin == plugin, ("The view '%s' is %s's, not %s's."):format(name, old and old.plugin or "", plugin))
-  views[name] = { plugin = plugin, load = load, view = view, unload = unload, caption = caption }
+  ecs.check(not load or not old or ecs.service.isGone(old.load), ("There is a view '%s' already: its plugin takes it out before it registers another."):format(name))
+  views[name] = load and { load = load, view = view, unload = unload, caption = caption } or nil
   refresh()
 end
 
 -- a view goes when the plugin that registered it stops, and kinds of files come and go with their plugins (DESIGN 10)
 ecs.event.subscribe("ecs.pluginsChanged", function()
-  local running = {}
-  for _, plugin in ipairs(ecs.plugins.list()) do
-    running[plugin.name] = plugin.enabled and not plugin.failed
-  end
   for name, view in pairs(views) do
-    if not running[view.plugin] then
+    if ecs.service.isGone(view.load) then
       views[name] = nil
     end
   end
@@ -214,7 +211,7 @@ end
 -- the last one shows, stretched, until then. A file of few pixels is read at once too, so its picture comes with its header.
 local FEW_PIXELS = 512 * 512
 
-registerView("viewer", "image", function(path)
+registerView("image", function(path)
   local width, height, why = image.size(path)
   if why then
     return nil, why
@@ -271,7 +268,7 @@ end, function(data, surface)
   return scale and ("%d × %d, shown at %d%%"):format(data.width, data.height, math.floor(scale * 100 + 0.5)) or ""
 end)
 
-registerView("viewer", "sound", function(path)
+registerView("sound", function(path)
   local sound, err = audio.load(path)
   if not sound then
     return nil, tostring(err)
@@ -299,7 +296,7 @@ end, function(data)
   end
 end)
 
-registerView("viewer", "text", function(path)
+registerView("text", function(path)
   return textLines(path) or false
 end, function(lines)
   -- each line starts with its number, dim and right-aligned in a column; the rows a long line wraps into show a dim mark in that column
@@ -367,30 +364,26 @@ ecs.service.register({
     end
   end },
   registerView = {
-    sig = "void(string plugin, string name, keep fn<void(string path, handle<ecs.panel> panel, out value data, out string error)> load, "
+    sig = "void(string name, keep fn<void(string path, handle<ecs.panel> panel, out value data, out string error)> load, "
         .. "keep fn<void(value data, handle<ecs.panel> panel, handle<ecs.surface> surface, out value elements)> view, keep fn<void(value data)> unload, "
         .. "keep fn<string(value data, handle<ecs.surface> surface)> caption)",
-    doc = "Register a view, which shows the files of the kinds of fs's whose view names it; the plugin that registered it registers it again to replace it, "
-        .. "and it goes when that plugin stops\n"
-        .. "@param plugin The plugin that registers it, which owns its name\n"
-        .. "@param name Its name, which a kind's view gives, such as image\n"
-        .. "@param load Reads a file for a panel, and gives the data that the other functions get: false for a file that the view does not show, which shows its size, or nil and why it cannot read it\n"
+    doc = "Register a view, which shows the files of the kinds of fs's whose view names it, until the plugin that registered it stops\n"
+        .. "@param name Its name, which a kind's view gives, such as image, and no other view has\n"
+        .. "@param load Reads a file for a panel, and gives the data that the other functions get: false for a file that the view does not show, which shows its size, or nil and why it cannot read it; nil, with view, takes the view out\n"
         .. "@param view Gives the elements that show a file's data below the panel's header: from Lua, a ui element; from C, a description, as UI_DESCRIBE of ui.h gives it\n"
         .. "@param unload Lets a file's data go, when its panel shows another file or closes, or its view is replaced; nil for none\n"
         .. "@param caption Gives a text that the panel's header shows after the file's path and size, such as an image's size; nil for none",
     fn = registerView,
   },
   views = {
-    sig = "value<viewer.ViewInfo[]>()",
-    doc = "List the views that are registered, by name\n@return Each view's name and the plugin that registered it",
+    sig = "value<string[]>()",
+    doc = "List the views that are registered\n@return Their names, sorted",
     fn = function()
       local list = {}
-      for name, view in pairs(views) do
-        list[#list + 1] = { name = name, plugin = view.plugin }
+      for name in pairs(views) do
+        list[#list + 1] = name
       end
-      table.sort(list, function(a, b)
-        return a.name < b.name
-      end)
+      table.sort(list)
       return list
     end,
   },
