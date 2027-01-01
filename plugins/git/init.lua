@@ -2310,6 +2310,23 @@ ecs.panel.registerType(ui.panelType({
   testState = Git.testState,
 }))
 
+-- the tool's merger, or none; what the last one gave of the conflicts goes with it
+local function setMerger(merge)
+  merger = merge
+  merges = {}
+  refresh()
+end
+
+-- what the tool gave goes with the plugin that gave it, so the panel does what it does without it
+ecs.event.subscribe("ecs.pluginsChanged", function()
+  for name, handler in pairs(handlers) do
+    handlers[name] = not ecs.service.isGone(handler) and handler or nil
+  end
+  if merger and ecs.service.isGone(merger) then
+    setMerger(nil)
+  end
+end)
+
 ecs.service.register({
   setFolder = {
     sig = "void(string folder)",
@@ -2333,11 +2350,7 @@ ecs.service.register({
     sig = "void(keep fn<string(string path, string base, string mine, string theirs, value<git.Picks> picks, out value<git.Clash[]> clashes)> merge)",
     doc = "Say how to merge the files that the tool knows, for the conflicts of a pull or a switch, also one that a terminal left\n"
       .. "@param merge Gets a file's path in the folder, its text before both sides changed it, nil when each made the file, the user's text, the other side's, and the side chosen of each clash; gives the merged text with every clash, chosen or not, or nil when it does not merge the file. Nil for none",
-    fn = function(merge)
-      merger = merge
-      merges = {}
-      refresh()
-    end,
+    fn = setMerger,
   },
   refresh = { sig = "void()", doc = "Read the folder's repository again, as the panel does after a change of its files", fn = refresh },
 })

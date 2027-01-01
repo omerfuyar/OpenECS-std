@@ -238,6 +238,16 @@ ecs.event.subscribe("ecs.logged", function(_, line)
   add(line.message, line.level, nil, line.plugin, nil, (line.time:gsub("%.%d+$", "")))
 end)
 
+-- the links that a plugin gave its entries go with it, as a click on one would do nothing
+ecs.event.subscribe("ecs.pluginsChanged", function()
+  for entry, follower in pairs(followers) do
+    if ecs.service.isGone(follower) then
+      entry.links, followers[entry] = linksOf(entry.text), nil
+    end
+  end
+  redraw()
+end)
+
 -- An entry's links in a row.
 local function linkRow(entry)
   if not entry.links then
