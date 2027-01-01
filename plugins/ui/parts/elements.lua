@@ -460,18 +460,18 @@ function elements.tree(nodes, props)
     -- the row's padding makes room for the field's own, so the rows below stay nearly where they are
     local renamed, padding = item.id == props.renaming, 2
 
+    -- with marks, the label takes the room that they leave, so they stand at the row's end, and a label that is too long is cut, and not they
+    local marks = item.marks
+    local marked = marks ~= nil and #marks > 0
+
     local cells = {
       elements.space({ width = depth * size.checkSize + (renamed and padding or 0), grow = 0 }),
       arrow,
-      renamed and nameField(item) or elements.text(item.label or tostring(item.id), { color = item.color }),
+      renamed and nameField(item) or elements.text(item.label or tostring(item.id), { color = item.color, grow = marked and 1 or nil }),
     }
 
     -- the marks are rows with onClick, as the arrow is, so a press on one turns it and does not choose the node, and they light as it does
-    local marks = item.marks
-
-    if marks and #marks > 0 then
-      cells[#cells + 1] = elements.space({ grow = 1 })
-
+    if marks and marked then
       for _, mark in ipairs(marks) do
         local cell = elements.row({
           id = props.id .. ":" .. tostring(item.id) .. ":" .. tostring(mark.id),
