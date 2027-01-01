@@ -1086,7 +1086,7 @@ static bool FsTrashInto(const char *trash, const char *fullPath, const char *rec
             break;
         }
 
-        descriptor = open(info, O_CREAT | O_EXCL | O_WRONLY, 0600);
+        descriptor = open(info, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
 
         if (descriptor < 0 && errno != EEXIST)
         {

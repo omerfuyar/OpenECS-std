@@ -421,8 +421,9 @@ static SDL_PropertiesID ProcessProperties(const char **arguments, const char *fo
 
 #if defined(SDL_PLATFORM_WINDOWS)
 /// @brief Keeps what the tool has open, such as files and connections, from the program that starts next (DESIGN 20). Windows gives a program every
-/// handle that allows it, as those of C's fopen and of sockets do, and the program holds it until it ends; on Linux SDL closes them. The program's
-/// input and output are opened after this. The standard handles stay as they are, for the programs that os.execute runs.
+/// handle that allows it, as those of C's fopen and of sockets do, and the program holds it until it ends; on Linux SDL closes them. The standard
+/// plugins' files never allow it (CommonOpenFile), so this is for the handles that a library or a tool's plugin opened. The program's input and
+/// output are opened after this. The standard handles stay as they are, for the programs that os.execute runs.
 static void ProcessKeepHandles(void)
 {
     const HANDLE standard[] = {GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE)};
