@@ -125,17 +125,22 @@ static inline wchar_t *CommonWidenPath(const char *path)
 }
 #endif
 
-/// @brief Opens a file by a path in UTF-8, as fopen does; Windows' fopen takes its paths in another encoding.
+/// @brief Opens a file by a path in UTF-8, as fopen does; Windows' fopen takes its paths in another encoding. On Windows no program that the tool
+/// starts gets the file, as its fopen would let it (DESIGN 20).
 static inline FILE *CommonOpenFile(const char *path, const char *mode)
 {
 #ifdef _WIN32
     wchar_t *widePath = CommonWidenPath(path);
     wchar_t wideMode[8] = {0};
+    usz length = 0;
 
-    for (usz i = 0; i < COUNT(wideMode) - 1 && mode[i] != '\0'; i++)
+    for (; length < COUNT(wideMode) - 2 && mode[length] != '\0'; length++)
     {
-        wideMode[i] = (wchar_t)mode[i];
+        wideMode[length] = (wchar_t)mode[length];
     }
+
+    // the C library's sign for a file that programs do not inherit
+    wideMode[length] = L'N';
 
     FILE *file = widePath == nullptr ? nullptr : _wfopen(widePath, wideMode);
     free(widePath);
