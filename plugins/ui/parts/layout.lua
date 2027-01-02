@@ -61,6 +61,11 @@ local function stretches(node, row)
     return node.stretch
   end
 
+  -- a slider that stands is as tall as its row, and as wide as it needs in a column
+  if node.type == "slider" and node.vertical then
+    return row
+  end
+
   return CONTAINERS[node.type] or node.type == "board" or node.type == "separator" or (not row and WIDE[node.type])
 end
 
@@ -724,7 +729,12 @@ function measure(node, state, room)
       width = width + size.paddingX + measureText(font, node.label, textSize)
     end
   elseif node.type == "slider" then
-    width, height = size.fieldWidth, math.max(size.checkSize, line)
+    local across = size.checkSize + (node.level and inside.SLIDER.lane or 0)
+    width, height = size.fieldWidth, math.max(across, line)
+
+    if node.vertical then
+      width, height = across, size.fieldWidth
+    end
   elseif node.type == "curve" then
     width, height = size.fieldWidth, inside.CURVE.height
   elseif node.type == "gradient" then

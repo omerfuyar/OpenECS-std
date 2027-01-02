@@ -11,6 +11,7 @@ local interactive, scrollable, isListItem, isList = shared.interactive, shared.s
 local scrollableAcross, scrollSpan, scrollTo, viewHeightOf = shared.scrollableAcross, shared.scrollSpan, shared.scrollTo, shared.viewHeightOf
 local findById, call, leaveField, startEditing = shared.findById, shared.call, shared.leaveField, shared.startEditing
 local activate, positionAt, slide, chooses, context = shared.activate, shared.positionAt, shared.slide, shared.chooses, shared.context
+local setSlider = shared.setSlider
 
 -- gives back the pointer that a number's drag held, which shows again where it was
 local function letPointerGo(panel, drag)
@@ -345,7 +346,7 @@ function inside.cursor(panel, state, ...)
   local drags = over and ((over.isNumber and over.value ~= nil and state.editing ~= over.id) or over.type == "slider")
   -- a cross on a block's edge, where a drag makes an arrow, and while one does
   local connects = state.boardDrag and state.boardDrag.connect or state.onEdge and not state.boardDrag
-  local wanted = connects and "crosshair" or over and over.cursor or drags and "resizeX" or "default"
+  local wanted = connects and "crosshair" or over and over.cursor or drags and (over.vertical and "resizeY" or "resizeX") or "default"
 
   -- a popup of ui's has no shape of its own: the core keeps its panel's
   if state.cursor ~= wanted and not state.popup then
@@ -522,7 +523,7 @@ local function handlePointerMove(panel, state, x, y, moveX, shift)
     local node = findById(root, state.sliding)
 
     if node then
-      slide(state, node, (board.into(node, x, y)))
+      slide(state, node, board.into(node, x, y))
     end
 
     panel:redraw()
@@ -705,8 +706,15 @@ local function handlePointerDown(panel, state, event, x, y)
   elseif node and node.type == "key" then
     startEditing(panel, state, node)
   elseif node and node.type == "slider" then
-    state.sliding, state.slid, state.slideStart = node.id, nil, node.value
-    slide(state, node, (board.into(node, x, y)))
+    -- a double click gives it its reset, and drags nothing
+    if node.reset and (state.pressClicks or 1) >= 2 then
+      setSlider(node, clamp(node.reset, node.min, node.max))
+    else
+      local slideX, slideY = board.into(node, x, y)
+      state.sliding, state.slid, state.slideStart = node.id, nil, node.value
+      state.slideHold = inside.sliderHold(node, slideX, slideY)
+      slide(state, node, slideX, slideY)
+    end
   elseif node and node.type == "curve" then
     local curveX, curveY = board.into(node, x, y)
     inside.curvePress(state, node, curveX, curveY, state.pressClicks or 1)

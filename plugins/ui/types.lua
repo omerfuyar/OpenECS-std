@@ -311,8 +311,11 @@
 ---@field min? number 0 if missing.
 ---@field max? number 1 if missing.
 ---@field step? number Rounds the value.
----@field onChange? fun(value: number, dragging: boolean) Gets each value of a drag, with dragging true, and of Left and Right, with it false.
----@field onSubmit? fun(value: number?) Gets the value that a drag's release ends on, and each of Left and Right; Escape during a drag gives the value it started from, nil for a slider without one.
+---@field vertical? boolean Stands, with min at its bottom, as tall as its row: give it a height, or grow in a column. Up and Down change it.
+---@field level? number A number from min to max that the user does not set, in a bar beside the slider, such as how loud a channel is now; red at max.
+---@field reset? number The value that a double click gives it.
+---@field onChange? fun(value: number, dragging: boolean) Gets each value of a drag, with dragging true, and of its keys and a double click, with it false.
+---@field onSubmit? fun(value: number?) Gets the value that a drag's release ends on, and each of its keys, Left and Right, or Up and Down for one that stands; Escape during a drag gives the value it started from, nil for a slider without one.
 ---@field onCancel? fun() Runs at Escape during a drag, in place of giving onSubmit the value it started from.
 
 ---A point of a curve: x from 0 to 1, and y from the curve's min to its max.

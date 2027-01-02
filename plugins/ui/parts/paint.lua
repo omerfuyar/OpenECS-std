@@ -113,13 +113,69 @@ local function choiceRects(node)
   return rects, scroll, total - scroll - node.layout.width, fade
 end
 
--- the slider's value at a position across it
-local function sliderValue(node, x)
+-- how thick a slider's track and the bar of its level are, and the room across that the bar takes beside the knob, in layout units
+inside.SLIDER = { track = 4, lane = 7 }
+
+-- where a slider's knob is for a value along its track, from the box's edge at min, and how far it goes
+local function sliderAt(node, value)
+  local box, radius, span = node.layout, size.checkSize / 2, node.max - node.min
+  local travel = math.max(0, (node.vertical and box.height or box.width) - 2 * radius)
+  return radius + (span > 0 and clamp((value - node.min) / span, 0, 1) or 0) * travel, travel
+end
+
+-- how far a position is along a slider, from its edge at min: its left, or the bottom of one that stands
+local function sliderAlong(node, x, y)
   local box = node.layout
+  return node.vertical and box.y + box.height - y or x - box.x
+end
+
+-- the slider's value at a position
+local function sliderValue(node, x, y)
   local radius = size.checkSize / 2
-  local travel = box.width - 2 * radius
-  local progress = travel > 0 and clamp((x - box.x - radius) / travel, 0, 1) or 0
+  local _, travel = sliderAt(node, node.min)
+  local progress = travel > 0 and clamp((sliderAlong(node, x, y) - radius) / travel, 0, 1) or 0
   return snapNumber(node, node.min + progress * (node.max - node.min))
+end
+
+-- how far a slider's knob is from a position on it, along the slider, or 0 for one beside the knob: a press on the knob holds it where it is
+function inside.sliderHold(node, x, y)
+  local offset = node.value and sliderAt(node, node.value) - sliderAlong(node, x, y) or math.huge
+  return math.abs(offset) <= size.checkSize / 2 and offset or 0
+end
+
+-- a slider: its track up to the knob, and beside it a bar of its level, if it has one. One without a value is its bar alone
+local function paintSlider(node, surface, state, hover)
+  local box, radius, thick = node.layout, size.checkSize / 2, inside.SLIDER.track
+  local lane = node.level and inside.SLIDER.lane or 0
+  local value = state.sliding == node.id and state.slid or node.value
+  -- the middle of the track across, which leaves the lane beside the knob to the level
+  local middle = (node.vertical and box.x + box.width / 2 or box.y + box.height / 2) - lane / 2
+  local _, travel = sliderAt(node, node.min)
+
+  -- a bar along the slider, from its edge at min
+  local function bar(across, length, color)
+    if node.vertical then
+      draw.rounded(surface, across - thick / 2, box.y + box.height - radius - length, thick, length, 2, color)
+    else
+      draw.rounded(surface, box.x + radius, across - thick / 2, length, thick, 2, color)
+    end
+  end
+
+  bar(middle, travel, "field")
+
+  if node.level then
+    local beside = middle + radius + lane - thick / 2
+    local level = sliderAt(node, node.level) - radius
+    bar(beside, travel, "field")
+    bar(beside, level, node.level >= node.max and "error" or "accent")
+  end
+
+  if value then
+    local at = sliderAt(node, value)
+    local color = (hover or state.sliding == node.id) and "accent" or "text"
+    bar(middle, at - radius, node.level and "textDim" or "accent")
+    draw.circle(surface, node.vertical and middle or box.x + at, node.vertical and box.y + box.height - at or middle, radius, 0, color)
+  end
 end
 
 -- a small triangle that points down, centred on a point
@@ -994,18 +1050,7 @@ function paint(node, surface, state)
   elseif node.type == "gradient" then
     inside.paintGradient(node, surface, state, hover)
   elseif node.type == "slider" then
-    local radius = size.checkSize / 2
-    local centerY = box.y + box.height / 2
-    local span = node.max - node.min
-    local value = state.sliding == node.id and state.slid or node.value
-    draw.rounded(surface, box.x + radius, centerY - 2, box.width - 2 * radius, 4, 2, "field")
-
-    -- one without a value is its bar alone
-    if value then
-      local knobX = box.x + radius + (span > 0 and (value - node.min) / span or 0) * (box.width - 2 * radius)
-      draw.rounded(surface, box.x + radius, centerY - 2, knobX - box.x - radius, 4, 2, "accent")
-      draw.circle(surface, knobX, centerY, radius, 0, (hover or state.sliding == node.id) and "accent" or "text")
-    end
+    paintSlider(node, surface, state, hover)
   elseif TAKES_TYPING[node.type] then
     paintTyped(node, surface, state)
   elseif node.type == "image" and box.picture then
