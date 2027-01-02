@@ -51,7 +51,7 @@ typedef struct MixerVoice
     i32 id;
     MixerSound *sound;
     SDL_AudioStream *stream;
-    u64 position; // the next frame to give the stream; only the audio thread changes it while the voice plays
+    u64 position; // the next frame of the sound to give the stream, or how many a stream's queue gave; the main thread reads and changes it under the lock of the voice's stream
     bool loop;
     SDL_AtomicInt finished; // the stream has been given the whole sound, and its echo has rung out
     bool ended;             // the audio thread has taken the sound's last frame
@@ -108,6 +108,7 @@ static struct
     i32 nextId;
     SDL_AudioDeviceID device; // 0 until the first sound plays
     bool audioStarted;
+    f32 *peaks; // stb_ds array of what peaks gave last
 } MIXER = {0};
 
 #pragma region Sounds
@@ -242,6 +243,38 @@ static f64 MixerLength(void *soundHandle)
     return (f64)sound->frames / (f64)sound->spec.freq;
 }
 
+/// @brief Gives the loudest sample of each of a number of equal parts of a sound, between two times in seconds, such as to draw its wave.
+/// @return A float for each part, from 0 up, of which a part past the sound's ends is 0; they stay until the next call.
+static SHUSlice MixerPeaks(void *soundHandle, f64 from, f64 till, i32 count)
+{
+    MixerSound *sound = soundHandle;
+
+    if (!ECS_Check(MIXER.plugin, sound->queue == nullptr && count >= 0 && from <= till, "A sound that is no stream gives its peaks, from a time to a later one, in 0 parts or more."))
+    {
+        return (SHUSlice){0};
+    }
+
+    arrsetlen(MIXER.peaks, count);
+
+    for (i32 part = 0; part < count; part++)
+    {
+        f64 start = from + (till - from) * part / count;
+        f64 end = from + (till - from) * (part + 1) / count;
+        u64 first = (u64)SDL_clamp(start * sound->spec.freq, 0.0, (f64)sound->frames);
+        u64 last = (u64)SDL_clamp(SDL_ceil(end * sound->spec.freq), 0.0, (f64)sound->frames);
+        f32 loudest = 0.0f;
+
+        for (u64 i = first * (u64)sound->spec.channels; end > 0.0 && i < last * (u64)sound->spec.channels; i++)
+        {
+            loudest = SDL_max(loudest, SDL_fabsf(sound->samples[i]));
+        }
+
+        MIXER.peaks[part] = loudest;
+    }
+
+    return cs(MIXER.peaks, (usz)count * sizeof(f32));
+}
+
 /// @brief Keeps a sound alive for a plugin that uses it after giving its handle away, such as one that feeds a stream, until releaseSound.
 static void MixerKeepSound(void *soundHandle)
 {
@@ -307,6 +340,7 @@ static const f32 *MixerTake(MixerVoice *voice, u64 wanted, u64 *retCount)
         }
 
         *retCount = got > 0 ? (u64)got / frameSize : 0;
+        voice->position += *retCount;
         return *retCount > 0 ? taken : nullptr;
     }
 
@@ -737,6 +771,56 @@ static bool MixerPlaying(i32 id)
     return MixerFindVoice(id) != nullptr;
 }
 
+/// @brief Where a voice is in its sound: what it gave its stream, without what waits there.
+static f64 MixerPosition(i32 id)
+{
+    MixerVoice *voice = MixerFindVoice(id);
+
+    if (voice == nullptr)
+    {
+        return 0.0;
+    }
+
+    SDL_LockAudioStream(voice->stream);
+    u64 waiting = (u64)SDL_max(SDL_GetAudioStreamQueued(voice->stream), 0) / ((usz)voice->channels * sizeof(f32));
+    u64 position = voice->position;
+    u64 frames = voice->loop ? voice->sound->frames : 0;
+    bool rings = voice->ringing != SDL_MAX_UINT64 && voice->echo != nullptr;
+    SDL_UnlockAudioStream(voice->stream);
+
+    // an echo that rings out comes after the sound's end, and a loop's start may wait while its end still plays
+    if (rings)
+    {
+        waiting = 0;
+    }
+    else if (waiting > position)
+    {
+        waiting = frames > 0 ? waiting % frames : position;
+        position += waiting > position ? frames : 0;
+    }
+
+    return (f64)(position - waiting) / (f64)voice->sound->spec.freq;
+}
+
+/// @brief Moves a voice to a time of its sound, where it plays on.
+static void MixerSeek(i32 id, f64 seconds)
+{
+    MixerVoice *voice = MixerFindVoice(id);
+
+    if (voice == nullptr || !ECS_Check(MIXER.plugin, voice->sound->queue == nullptr, "A stream plays its samples as they come, so it has no other place to go to."))
+    {
+        return;
+    }
+
+    SDL_LockAudioStream(voice->stream);
+    SDL_ClearAudioStream(voice->stream);
+    voice->position = (u64)SDL_clamp(seconds * voice->sound->spec.freq, 0.0, (f64)voice->sound->frames);
+    voice->ended = false;
+    voice->ringing = SDL_MAX_UINT64;
+    SDL_SetAtomicInt(&voice->finished, 0);
+    SDL_UnlockAudioStream(voice->stream);
+}
+
 static void MixerSetVolume(i32 id, f32 volume)
 {
     MixerVoice *voice = MixerFindVoice(id);
@@ -1035,6 +1119,7 @@ static void MixerFree(void *data)
 
     SDL_Quit();
     arrfree(MIXER.voices);
+    arrfree(MIXER.peaks);
     SDL_zero(MIXER);
 }
 
@@ -1086,6 +1171,13 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Give a sound's length in seconds; 0 for a stream\n"
          "@param sound The sound\n"
          "@return The length in seconds"},
+        {"peaks", (ECSFunction)MixerPeaks, "buffer(handle<mixer.sound> sound, double from, double till, int count)",
+         "Give the loudest sample of each of a number of equal parts of a sound, such as to draw its wave\n"
+         "@param sound The sound; a stream has none\n"
+         "@param from Where the first part starts, in seconds\n"
+         "@param till Where the last part ends, in seconds\n"
+         "@param count How many parts\n"
+         "@return A 32-bit float for each part: 0 is silent and 1 the loudest that plays as it is; a part outside the sound is 0. In C, they stay until the next call"},
         {"play", (ECSFunction)MixerPlay, "int(handle<mixer.sound> sound, float volume, bool loop, out string error)",
          "Play a sound, and give the number of the voice that plays it; 0 if it cannot play\n"
          "@param sound The sound or stream to play; the voice keeps it while it plays, and a stream plays in one voice at a time\n"
@@ -1101,6 +1193,14 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Tell whether a voice still plays\n"
          "@param voice The voice, as play gives it\n"
          "@return True while it plays, its echo included; false once it has ended"},
+        {"position", (ECSFunction)MixerPosition, "double(int voice)",
+         "Give where a voice is in its sound\n"
+         "@param voice The voice, as play gives it\n"
+         "@return Where it plays, in seconds from the sound's start; 0 once it has ended"},
+        {"seek", (ECSFunction)MixerSeek, "void(int voice, double seconds)",
+         "Move a voice to another time of its sound, where it plays on\n"
+         "@param voice The voice, as play gives it; a voice that has ended is left alone, and a stream's cannot move\n"
+         "@param seconds The time from the sound's start, kept inside its length"},
         {"volume", (ECSFunction)MixerSetVolume, "void(int voice, float volume)",
          "Change a voice's volume; 1 is the sound's own\n"
          "@param voice The voice, as play gives it; a voice that has ended is left alone\n"
