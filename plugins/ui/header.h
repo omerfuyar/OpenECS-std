@@ -170,7 +170,7 @@ struct UiProps
     f64 selectTo;                  // how many bytes of a field's text, from the first, are selected once ui.edit or Tab gives it the keys, such as a file's name without its ending
     const char *renaming;          // the id of a tree's node whose name is typed in its row, in a field that gets the keys at once, until UI_RENAMED gives it; nullptr for none
     const char *gutter;            // what a text shows, dimmed, before its first line, such as its line's number; its lines start after it, and a wrapMark stands at its end
-    UiFlag vertical;               // a separator up a row
+    UiFlag vertical;               // a separator up a row; or a slider that stands, with min at its bottom, which Up and Down change
     const char *label;             // a toggle's label
     const char *placeholder;       // the text an empty field, or a dropdown with nothing chosen, shows, dimmed; it names functions in braces for their keys, as a tooltip does
     const char *look;              // a toggle's look: "check" or "switch"
@@ -179,6 +179,8 @@ struct UiProps
     f64 min;                       // a slider's or number's least value; min and max count when they differ
     f64 max;                       // a slider's or number's greatest value, or the top of a graph, its highest bar if 0
     f64 step;                      // what a slider's or number's value is rounded to
+    const f64 *level;              // a number from min to max that the user does not set, in a bar beside a slider, such as how loud a channel is now; nullptr for none
+    f64 reset;                     // the value that a double click gives a slider, UI_ZERO for 0; none if 0
     UiFlag optional;               // a number that the user may take away: an emptied field gives NAN
     f64 digits;                    // the most digits after the point that a number shows while it is not typed in, without zeros at the end; UI_ZERO for whole numbers
     UiFlag valid;                  // UI_FALSE marks the text of a field, a number or a path as wrong, and keeps Return from giving it
@@ -599,7 +601,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         f64 number;
-    } numbers[] = {{"width", props->width}, {"height", props->height}, {"maxHeight", props->maxHeight}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"textScale", props->textScale}, {"step", props->step}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"selectTo", props->selectTo}, {"columns", props->columns}, {"columnWidth", props->columnWidth}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
+    } numbers[] = {{"width", props->width}, {"height", props->height}, {"maxHeight", props->maxHeight}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"textScale", props->textScale}, {"step", props->step}, {"reset", props->reset}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"selectTo", props->selectTo}, {"columns", props->columns}, {"columnWidth", props->columnWidth}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
 
     for (usz i = 0; i < UI__COUNT(numbers); i++)
     {
@@ -607,6 +609,11 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
         {
             Ui_SetNumber(table, numbers[i].name, numbers[i].number == UI_ZERO ? 0.0 : numbers[i].number);
         }
+    }
+
+    if (props->level != nullptr)
+    {
+        Ui_SetNumber(table, "level", *props->level);
     }
 
     if (props->grow != 0.0)
@@ -1195,7 +1202,7 @@ static inline bool Ui_Number(const char *type, f64 *value, bool *dragging, const
         *dragging = taken != nullptr && ECSValue_GetBool(ECSValue_GetTableField(taken, "dragging"), false);
     }
 
-    // a submit gives the value that the edit ends on, which a slider's drag or Left and Right gave to onChange too
+    // a submit gives the value that the edit ends on, which a slider's drag, its keys or a double click gave to onChange too
     *value = ECSValue_GetNumber(ECSValue_GetTableField(Ui__TakeSubmit(props->id), "value"), *value);
     Ui_SetNumber(Ui_Add(type, props), "value", *value);
     // a NAN is not equal to itself

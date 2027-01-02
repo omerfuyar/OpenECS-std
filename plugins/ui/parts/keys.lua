@@ -413,6 +413,15 @@ function inside.turnTabs(state, node, steps)
   state.tabTurn = { id = node.id, steps = turned }
 end
 
+-- gives a slider a value at once, without a drag
+local function setSlider(node, value)
+  if value ~= node.value then
+    node.value = value
+    call(node.onChange, value, false)
+    call(node.onSubmit, value)
+  end
+end
+
 -- the next value of a slider, one way along it: a step, or a twentieth of its span; one without a value has none to start from
 local function nudgeSlider(node, forward)
   if node.value == nil then
@@ -420,12 +429,7 @@ local function nudgeSlider(node, forward)
   end
 
   local amount = (node.step and node.step > 0) and node.step or (node.max - node.min) / 20
-  local value = clamp(node.value + (forward and amount or -amount), node.min, node.max)
-
-  if value ~= node.value then
-    call(node.onChange, value, false)
-    call(node.onSubmit, value)
-  end
+  setSlider(node, clamp(node.value + (forward and amount or -amount), node.min, node.max))
 end
 
 -- how many items a list shows beside each other: 1, or its columns
@@ -633,8 +637,10 @@ local function handleKeyDown(panel, state, event)
     state.keyLink = clamp((state.keyLink or 1) + (event.key == "Right" and 1 or -1), 1, links)
   elseif node and node.type == "selector" and leftOrRight then
     nudgeSelector(node, event.key == "Right")
-  elseif node and node.type == "slider" and leftOrRight then
+  elseif node and node.type == "slider" and not node.vertical and leftOrRight then
     nudgeSlider(node, event.key == "Right")
+  elseif node and node.type == "slider" and node.vertical and (event.key == "Up" or event.key == "Down") then
+    nudgeSlider(node, event.key == "Up")
   elseif node and node.type == "curve" and (event.key == "Delete" or event.key == "Backspace") and state.curveChosen and state.curveChosen.id == node.id then
     inside.curveRemove(state, node, state.curveChosen.index)
   elseif node and node.type == "gradient" and (event.key == "Delete" or event.key == "Backspace") and node.selected then
@@ -657,8 +663,9 @@ end
 
 -- sets a slider from the pointer, and calls onChange if its value changes, with true second as a drag gave it; the drag keeps the value,
 -- which the slider shows until the release, also when the panel takes it only at onSubmit
-local function slide(state, node, x)
-  local value = sliderValue(node, x)
+local function slide(state, node, x, y)
+  local hold = state.slideHold or 0
+  local value = sliderValue(node, node.vertical and x or x + hold, node.vertical and y - hold or y)
 
   if value ~= (state.slid or node.value) then
     state.slid, node.value = value, value
@@ -675,4 +682,4 @@ inside.CURVE_BLENDS = { smooth = true, linear = true, steps = true }
 
 shared.startEditing, shared.activate = startEditing, activate
 shared.revealItem, shared.handleTyping, shared.scrollIntoView, shared.rowParts = revealItem, handleTyping, scrollIntoView, rowParts
-shared.keyList, shared.handleKeyDown, shared.slide, shared.chooses = keyList, handleKeyDown, slide, chooses
+shared.keyList, shared.handleKeyDown, shared.slide, shared.chooses, shared.setSlider = keyList, handleKeyDown, slide, chooses, setSlider

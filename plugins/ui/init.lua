@@ -528,7 +528,8 @@ ecs.service.register({
   },
   slider = {
     sig = "value<ui.Element>(value<number?> value, value<ui.SliderProps?> props)",
-    doc = "A number from min to max, which a drag changes, rounded to step; onChange gets each value of a drag, with true second, and onSubmit the one its release ends on\n"
+    doc = "A number from min to max, which a drag changes, rounded to step; onChange gets each value of a drag, with true second, and onSubmit the one its release ends on; "
+        .. "vertical makes it stand, and level shows another number beside it, such as how loud a channel is now\n"
         .. "@param value The number it shows, kept from min to max; nil for none, as for things whose numbers differ, which shows no knob until a press gives one\n"
         .. "@param props The slider's properties (ui.SliderProps); min and max are 0 and 1 if missing\n"
         .. "@return The slider",

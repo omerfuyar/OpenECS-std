@@ -986,10 +986,11 @@ end
 
 -- a number between min and max, 0 and 1 if missing, which a drag changes; step rounds it
 -- onChange gets each value of a drag, with true second, and onSubmit the one that its release ends on; Left and Right give theirs to both,
--- with false second
+-- with false second. With vertical it stands, with min at its bottom, and Up and Down change it. level, a number from min to max that the user does
+-- not set, shows in a bar beside it, such as how loud a channel is now. A double click sets it to reset
 function elements.slider(value, props)
   local node = element("slider", props)
-  node.fills = node.fills ~= false
+  node.fills = node.fills ~= false and not node.vertical
   node.min, node.max = node.min or 0, node.max or 1
   -- without a number, nil, it shows no knob, as for things whose numbers differ, until a press gives it one
   local number = numberOf(value)
