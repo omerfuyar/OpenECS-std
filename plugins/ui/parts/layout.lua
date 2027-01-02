@@ -20,7 +20,7 @@ local CONTROLS = { field = true, key = true, dropdown = true, slider = true, sel
 local HEX_DIGITS = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F" }
 
 -- elements that take the whole width of a column when nothing says otherwise
-local WIDE = { field = true, key = true, dropdown = true, selector = true, slider = true, separator = true, graph = true, curve = true, gradient = true }
+local WIDE = { field = true, key = true, dropdown = true, selector = true, slider = true, separator = true, graph = true, curve = true, gradient = true, timeline = true, canvas = true }
 
 -- the scroll elements that are measured again beside their scroll bar, while they are (arrange)
 local besideBar = setmetatable({}, { __mode = "k" })
@@ -784,6 +784,8 @@ function measure(node, state, room)
     width, height = size.checkSize, line
   elseif node.type == "pin" then
     width, height = size.checkSize, size.checkSize
+  elseif node.type == "timeline" or node.type == "canvas" then
+    width, height = 0, GRAPH_HEIGHT
   elseif node.type == "board" then
     -- each block is as large as it needs, at any place; the board shows a part of them, so it needs little room
     for _, block in ipairs(node.children) do
@@ -965,6 +967,8 @@ function arrange(node, x, y, width, height, state)
 
   if node.type == "board" then
     return board.arrange(node, state)
+  elseif inside.rooms.TYPES[node.type] then
+    return inside.rooms.arrange(node, state)
   end
 
   if not CONTAINERS[node.type] then

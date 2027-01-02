@@ -14,8 +14,10 @@ local STYLES = ui.styles()
 local STATE_VERSION = 1
 -- A text of more lines shows its start only.
 local LINES = 2000
--- the height that a header is taken to have before it was shown
-local HEADER_HEIGHT = 26
+-- the id of the image view's canvas, whose view a panel keeps
+local PICTURE = "picture"
+-- the most pixels across that an SVG file is drawn with, however large it shows
+local MOST_PIXELS = 4096
 
 local panels = {} ---@type table<ecs.Panel, table>
 -- the views by name, each with the plugin that registered it and its functions (DESIGN 30)
@@ -69,6 +71,10 @@ end
 
 function Viewer:load(path)
   self:unload()
+  if self.path and path ~= self.path then
+    -- another picture shows whole, and the same one, read again, stays as the user moved and zoomed it
+    ui.fit(self.panel, PICTURE)
+  end
   self.path, self.viewName, self.error, self.size = path, nil, nil, nil
   self.panel.title = path and path:match("[^/\\]*$") or "Viewer"
   self.panel:redraw()
@@ -107,9 +113,11 @@ local function sizeText(bytes)
 end
 
 function Viewer:show(surface)
-  -- a view fits what it shows below the header by the header's height at the last show, a line's before the first (fit)
-  local header = ui.rect(self.panel, "header")
-  self.headerHeight = header and header.height or HEADER_HEIGHT
+  -- a header that took another line keeps its room while the file and the panel's width stay: its caption says how large an image shows, which the room
+  -- below it decides, so it could wrap and not wrap in turn
+  if self.headerOf ~= self.path or self.headerWidth ~= surface.width then
+    self.headerOf, self.headerWidth, self.headerHeight = self.path, surface.width, 0
+  end
   if not self.path then
     return ui.column({ padding = 8, gap = 6 }, { ui.text("No file open.", { style = STYLES.note }) })
   end
@@ -131,15 +139,23 @@ function Viewer:show(surface)
     text = text .. ", " .. caption
   end
   return ui.column({ padding = 8, gap = 6 }, {
-    ui.text(text, { id = "header", style = STYLES.note, wrap = true, tooltip = size and size >= 1024 and ("%d bytes"):format(size) or nil }), shown })
+    ui.row({}, {
+      ui.space({ width = 0, height = self.headerHeight, grow = 0 }),
+      ui.text(text, { id = "header", grow = 1, style = STYLES.note, wrap = true, tooltip = size and size >= 1024 and ("%d bytes"):format(size) or nil }),
+    }),
+    shown,
+  })
 end
 
--- a header taller than the view took it to be, as a long path's that wraps, shows again, so the view fits below it; a shorter one does not, as
--- a caption that changes with the size could make it wrap and not wrap in turn
 function Viewer:afterShow()
   local header = ui.rect(self.panel, "header")
-  if header and header.height > self.headerHeight then
-    self.panel:redraw()
+  self.headerHeight = math.max(self.headerHeight or 0, header and header.height or 0)
+end
+
+-- F shows a picture whole again, as on a canvas of a tool's own
+function Viewer:event(event)
+  if event.type == "keyDown" and event.key == "F" and not (event.ctrl or event.alt or event.shift) then
+    ui.fit(self.panel, PICTURE)
   end
 end
 
@@ -194,22 +210,32 @@ ecs.event.subscribe("ecs.pluginsChanged", function()
   refresh()
 end)
 
--- The standard views (DESIGN 30). An image fills the panel below its header: a big one whole, and a small one by a whole number of times,
--- at most 16. The header's height is the last show's, as a long path wraps (Viewer:show).
-local function fit(data, surface, panel)
-  local w, h = data.width, data.height
-  local state = panels[panel]
-  local roomW = surface.width / surface.scale - 16
-  local roomH = surface.height / surface.scale - 16 - 6 - (state and state.headerHeight or HEADER_HEIGHT)
-  if w > 0 and h > 0 and roomW > 0 and roomH > 0 then
-    local scale = math.min(roomW / w, roomH / h)
-    return scale >= 1 and math.min(16, math.floor(scale)) or scale
-  end
-end
-
--- An image's picture is read in the background, as large as it shows, so a photo does not hold the tool up, and is as clear as its size allows;
--- the last one shows, stretched, until then. A file of few pixels is read at once too, so its picture comes with its header.
+-- The standard views (DESIGN 30). An image shows on a canvas, whole at first, which the user moves and zooms. Its picture is read in the background, as
+-- large as it shows, so a photo does not hold the tool up, and is as clear as its size allows; the last one shows, stretched, until then. A file of few
+-- pixels is read at once too, so its picture comes with its header.
 local FEW_PIXELS = 512 * 512
+
+-- reads an image's picture of a number of pixels across in the background, unless it has it: no more than a file's own, which ui stretches
+local function readPicture(data, panel, across)
+  local side = math.min(across, data.svg and MOST_PIXELS or data.longest)
+  if data.side == side or data.reading or data.error then
+    return
+  end
+  data.side = side
+  data.reading = image.loadThumbnail(data.path, side, function(picture, why)
+    data.reading = nil
+    if picture then
+      -- a photo takes much memory, which Lua's collector knows nothing of, so it does not wait for it
+      if data.picture then
+        data.picture:free()
+      end
+      data.picture = picture
+    else
+      data.error = why
+    end
+    panel:redraw()
+  end)
+end
 
 registerView("image", function(path)
   local width, height, why = image.size(path)
@@ -225,37 +251,18 @@ registerView("image", function(path)
     data.side = data.longest
   end
   return data
-end, function(data, panel, surface)
-  -- the caption, which the header shows after the view is made, says the scale that the view took
-  local scale = fit(data, surface, panel)
-  data.shown = scale
+end, function(data, panel)
   if data.error then
     return ui.text(data.error, { color = "error", wrap = true })
   end
-  -- the longest side of what shows, in whole pixels, so the picture's fall on them; ui stretches a small file's, and an SVG file is drawn so large
-  local across = math.max(1, math.floor(data.longest * (scale or 1) * surface.scale + 0.001))
-  local side = data.svg and across or math.min(across, data.longest)
-  if data.side ~= side and not data.reading then
-    data.side = side
-    data.reading = image.loadThumbnail(data.path, side, function(picture, why)
-      data.reading = nil
-      if picture then
-        -- a photo takes much memory, which Lua's collector knows nothing of, so it does not wait for it
-        if data.picture then
-          data.picture:free()
-        end
-        data.picture = picture
-      else
-        data.error = why
-      end
+  return ui.canvas(data.picture, { id = PICTURE, contentWidth = data.width, contentHeight = data.height, onDraw = function(surface, room)
+    if data.zoom ~= room.zoom then
+      -- the caption, which the header shows above the canvas, says it
+      data.zoom = room.zoom
       panel:redraw()
-    end)
-  end
-  if not data.picture then
-    return ui.column({}, {})
-  end
-  local length = across / surface.scale
-  return ui.image(data.picture, data.width >= data.height and { width = length } or { height = length })
+    end
+    readPicture(data, panel, math.max(1, math.floor(data.longest * room.zoom * surface.scale + 0.001)))
+  end })
 end, function(data)
   if data.reading then
     data.reading:stop()
@@ -263,9 +270,9 @@ end, function(data)
   if data.picture then
     data.picture:free()
   end
-end, function(data, surface)
-  local scale = data.shown or fit(data, surface)
-  return scale and ("%d × %d, shown at %d%%"):format(data.width, data.height, math.floor(scale * 100 + 0.5)) or ""
+end, function(data)
+  local size = ("%d × %d"):format(data.width, data.height)
+  return data.zoom and ("%s, shown at %d%%"):format(size, math.floor(data.zoom * 100 + 0.5)) or size
 end)
 
 registerView("sound", function(path)
@@ -317,6 +324,7 @@ ecs.panel.registerType(ui.panelType({
   create = Viewer.create,
   view = Viewer.show,
   afterShow = Viewer.afterShow,
+  event = Viewer.event,
   saveState = Viewer.saveState,
   destroy = Viewer.destroy,
 }))

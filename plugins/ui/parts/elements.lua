@@ -844,6 +844,39 @@ function elements.board(props, blocks)
   return node
 end
 
+-- A strip of time shows a ruler of seconds over a room that the panel draws with onDraw, with marks in a row between them, and lines of where
+-- something plays (DESIGN 5). Its view scrolls and zooms, and the panel keeps the length, the marks and the places, and gives them at each show
+function elements.timeline(marks, props)
+  local node = element("timeline", props)
+  node.marks = marks
+
+  if node.grow == nil and node.height == nil then
+    node.grow = 1
+  end
+
+  if node.size == nil and node.textScale == nil then
+    node.textScale = styles.note.textScale
+  end
+
+  inside.strip.check(node)
+  return node
+end
+
+-- A canvas shows an image of draw, or what the panel draws with onDraw, in units of its own, such as the image's pixels, which its view moves and
+-- zooms (DESIGN 5)
+function elements.canvas(source, props)
+  local node = element("canvas", props)
+  ecs.check(node.id, "A canvas needs an id, which keeps its view.")
+  ecs.check(source ~= nil or (node.contentWidth and node.contentHeight), "A canvas needs an image, or how large what it shows is, as contentWidth and contentHeight.")
+  node.picture = source
+
+  if node.grow == nil and node.height == nil then
+    node.grow = 1
+  end
+
+  return node
+end
+
 -- a block of a board: a title bar, and its children below it at x, y of the board; without a title, its children alone
 function elements.block(props, children)
   local node = element("block", props, {})

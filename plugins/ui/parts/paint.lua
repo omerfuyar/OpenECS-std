@@ -1089,6 +1089,8 @@ function paint(node, surface, state)
     paintScroll(node, surface, state)
   elseif node.type == "board" then
     board.paint(node, surface, state)
+  elseif inside.rooms.TYPES[node.type] then
+    inside.rooms.paint(node, surface, state)
   elseif node.type == "pin" then
     board.paintPin(node, surface, state, hover)
   end

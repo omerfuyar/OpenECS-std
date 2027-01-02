@@ -31,9 +31,17 @@ local function readSettings()
   end
 end
 
+-- keeps whether a button is held in a panel, also for a press that the panel takes before ui: a strip of time keeps its zoom until the release
+local function hold(state, event)
+  if event.type == "pointerDown" or event.type == "pointerUp" then
+    state.held = event.type == "pointerDown" or nil
+  end
+end
+
 -- handles a panel's event: calls the callbacks of the elements it reaches
 local function handleEventIn(panel, event)
   local state = panelState(panel)
+  hold(state, event)
 
   if not state.root then
     return false
@@ -90,19 +98,24 @@ local function handleEventIn(panel, event)
   elseif event.type == "drop" or event.type == "dragOver" or event.type == "dragLeave" then
     return handleDrop(panel, state, x, y, event)
   elseif event.type == "pointerDown" and event.button == 2 then
-    -- the middle button moves a board's view
+    -- the middle button moves a board's view, a strip of time's and a canvas's
     local node = find(state.root, x, y, function(node)
-      return node.type == "board"
+      return node.type == "board" or inside.rooms.TYPES[node.type] ~= nil
     end)
+
+    if node and node.type ~= "board" then
+      return inside.rooms.pan(panel, state, node, x, y)
+    end
 
     return node ~= nil and board.pan(panel, state, node, x, y)
   elseif event.type == "pointerUp" and event.button == 2 then
-    local panned = state.boardDrag ~= nil
-    state.boardDrag = nil
+    local panned = state.boardDrag ~= nil or state.roomDrag ~= nil
+    state.boardDrag, state.roomDrag = nil, nil
     return panned
   elseif event.type == "wheel" then
     -- the wheel scrolls the innermost scroll element under the pointer, or zooms the board; across, as Shift turns it, it moves a board's
-    -- view sideways, or a scroll element that scrolls sideways, and passes the others by; over tabs, both ways choose another one
+    -- view sideways, or a scroll element that scrolls sideways, and passes the others by; over tabs, both ways choose another one, and over a
+    -- strip of time both move along it; a canvas zooms as a board does
     local across, down = event.scrollX or 0, event.scrollY or 0
     local tabs = find(state.root, x, y, function(node)
       return node.look == "tabs" and interactive(node)
@@ -115,6 +128,11 @@ local function handleEventIn(panel, event)
     end
 
     state.tabTurn = nil
+    local roomy = inside.rooms.at(state.root, x, y)
+
+    if roomy then
+      return inside.rooms.wheel(panel, state, roomy, event, x, y)
+    end
 
     local scroll = down ~= 0 and find(state.root, x, y, function(node)
       return scrollable(node) or node.type == "board"
@@ -154,7 +172,7 @@ local function handleEventIn(panel, event)
     return true
   elseif event.type == "pointerLeave" then
     -- the pointer left the panel: no element is under it, and its tooltip went above
-    state.pointerX, state.pointerY = nil, nil
+    state.pointerX, state.pointerY, state.overMark = nil, nil, nil
     inside.hoverBar(panel, state)
 
     local lit = board.hover(state, nil)
@@ -821,16 +839,17 @@ function services.surfaceType()
   return ecs.setting.get("ui.gpu") and not ecs.app.isHeadless() and onGpu.available() and "gpu" or "pixels"
 end
 
--- ui's part of a panel's saved state: the sections it keeps closed and the components' states that persist, or nil when it has none
+-- ui's part of a panel's saved state: the sections it keeps closed, the components' states that persist, and how the user moved and zoomed its
+-- timelines and canvases, or nil when it has none
 function services.saved(panel)
   local state = panelState(panel)
-  local states = context.saved(state)
+  local states, views = context.saved(state), inside.rooms.saved(state)
 
-  if next(state.folds) == nil and states == nil then
+  if next(state.folds) == nil and states == nil and views == nil then
     return nil
   end
 
-  return { folds = next(state.folds) ~= nil and state.folds or nil, states = states }
+  return { folds = next(state.folds) ~= nil and state.folds or nil, states = states, views = views }
 end
 
 -- gives a panel ui's part of its saved state back, as saved gave it
@@ -839,13 +858,14 @@ function services.restore(panel, saved)
   saved = type(saved) == "table" and saved or {}
   state.folds = type(saved.folds) == "table" and saved.folds or {}
   context.restore(state, saved.states)
+  inside.rooms.restore(state, saved.views)
 end
 
 -- completes a panel type's description with ui's part: its draw shows what view gives, then runs the type's afterShow, its event gives each
 -- event to the type's beforeEvent, then to ui, then to the type's own event, the events that neither took, and its destroy forgets the
 -- panel before the type's own destroy. Each panel's state is the type's own, which its create gives, kept with the panel, so the type's
--- functions get their own state, as C's Ui_PanelType does; its saved state holds ui's part, the closed sections and the components' states
--- that persist, beside the type's own, once there is one (DESIGN 5). The plugin registers what it gives with ecs.panel.registerType, so
+-- functions get their own state, as C's Ui_PanelType does; its saved state holds ui's part, the closed sections, the components' states
+-- that persist and the views of timelines and canvases, beside the type's own, once there is one (DESIGN 5). The plugin registers what it gives with ecs.panel.registerType, so
 -- the type is the plugin's own
 function services.panelType(desc)
   ecs.check(type(desc) == "table" and type(desc.view) == "function", "ui.panelType needs view, a function that gives the panel's elements.")
@@ -886,6 +906,7 @@ function services.panelType(desc)
 
   function completed.event(made, panelEvent)
     local panel = made.panel
+    hold(panelState(panel), panelEvent)
 
     if beforeEvent and context.within(panel, beforeEvent, made.own, panelEvent) then
       return
@@ -939,8 +960,9 @@ function services.rect(panel, id)
     end)
     local box = on and board.arrowBox(on, id)
 
+    -- and a timeline's mark where its flag is
     if not box then
-      return nil
+      return root and inside.strip.flagBox(root, id)
     end
 
     local at, view = on.layout, on.layout.view
@@ -951,7 +973,15 @@ function services.rect(panel, id)
   return { x = x, y = y, width = width, height = height }
 end
 
--- moves and zooms a board's view at its next show so that blocks show whole in it: those of ids, or all of them (DESIGN 5)
+-- the room that a panel draws itself in an element with onDraw, in the last layout, as onDraw gets it, or nil
+function services.room(panel, id)
+  local root = panelState(panel).root
+  local node = root and findById(root, id)
+  return node and inside.rooms.TYPES[node.type] and node.layout.room and inside.rooms.roomOf(node) or nil
+end
+
+-- moves and zooms a board's view at its next show so that blocks show whole in it: those of ids, or all of them (DESIGN 5); a timeline shows
+-- its whole length again, and a canvas everything
 function services.fit(panel, id, ids)
   local state = panelState(panel)
   state.fits = state.fits or {}

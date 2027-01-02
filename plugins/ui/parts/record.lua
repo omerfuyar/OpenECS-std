@@ -333,6 +333,19 @@ function draw.triangles(surface, points, indices, color)
   call.key = pointBytes .. indexBytes .. tostring(color)
 end
 
+-- what a panel draws itself in an element, with a function of the surface and its room there; ui does not know what the function draws, so it
+-- counts as changed at every show
+function draw.own(surface, x, y, width, height, body, room)
+  x, y, width, height = board.rect(x, y, width, height)
+
+  if not vars.recording then
+    return body(surface, room)
+  end
+
+  local call = record("own", x, y, x + width, y + height)
+  call[1], call[2], call.n = body, room, 2
+end
+
 -- What ui's own clips paint: ui pushes the element, the surface and the interaction state on inside.stack, then clips a body, a function of
 -- inside, that reads them from its top, so a show makes no closure for its clips; clips nest as the elements do. A show also records its
 -- clips as it does its calls, in inside.clips, the tables of the show before the last, and counts them in inside.clipped.
@@ -404,7 +417,7 @@ end
 local function sameCall(a, b)
   local n = a.n
 
-  if a.name ~= b.name or n ~= b.n or a.key ~= b.key then
+  if a.name ~= b.name or n ~= b.n or a.key ~= b.key or a.name == "own" then
     return false
   end
 
@@ -848,6 +861,8 @@ local function replayGroup()
         painter.roundedOutline(surface, call[1], call[2], call[3], call[4], call[5], call[6], call[7])
       elseif name == "image" then
         painter.image(surface, call[1], call[2], call[3], call[4], call[5])
+      elseif name == "own" then
+        call[1](surface, call[2])
       else
         painter.triangles(surface, call[1], call[2], call[3])
       end
