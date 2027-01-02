@@ -256,6 +256,12 @@ end, function(data, panel)
     return ui.text(data.error, { color = "error", wrap = true })
   end
   return ui.canvas(data.picture, { id = PICTURE, contentWidth = data.width, contentHeight = data.height, onDraw = function(surface, room)
+    -- from twice its size on, an image's pixels are seen one by one, so they stay sharp
+    local filter = not data.svg and room.zoom * surface.scale >= 2 and "nearest" or "linear"
+    if data.picture and data.picture:filter() ~= filter then
+      data.picture:setFilter(filter)
+      panel:redraw()
+    end
     if data.zoom ~= room.zoom then
       -- the caption, which the header shows above the canvas, says it
       data.zoom = room.zoom
