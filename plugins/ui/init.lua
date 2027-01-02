@@ -16,6 +16,7 @@ require("parts.popups")
 require("parts.asks")
 require("parts.keys")
 require("parts.curves")
+require("parts.rooms")
 require("parts.pointer")
 require("parts.arrows")
 require("parts.boards")
@@ -468,11 +469,37 @@ ecs.service.register({
         .. "@return The pin",
     fn = elements.pin,
   },
+  timeline = {
+    sig = "value<ui.Element>(value<ui.TimeMark[]?> marks, value<ui.TimelineProps> props)",
+    doc = "A strip of time: a ruler of seconds over a room that the panel draws with onDraw, such as a sound's wave, marks that are dragged along it, and lines "
+        .. "where something plays; the wheel moves along it, Ctrl and the wheel zoom around the pointer, and the middle button, or a drag with Alt, moves it\n"
+        .. "@param marks The marks, each { id = , at = , label = , color = }, whose flags stand in a row under the ruler; no row if nil\n"
+        .. "@param props The timeline's properties (ui.TimelineProps); it needs an id and the length in seconds\n"
+        .. "@return The timeline",
+    fn = elements.timeline,
+  },
+  canvas = {
+    sig = "value<ui.Element>(value<any> image, value<ui.CanvasProps> props)",
+    doc = "A picture, or anything that the panel draws with onDraw in units of its own, which the wheel zooms around the pointer and the middle button, or a "
+        .. "drag with Alt, moves; it shows whole until then\n"
+        .. "@param image An image of draw, which the canvas draws; nil for onDraw alone\n"
+        .. "@param props The canvas's properties (ui.CanvasProps); it needs an id\n"
+        .. "@return The canvas",
+    fn = elements.canvas,
+  },
+  room = {
+    sig = "value<ui.Room?>(handle<ecs.panel> panel, string id)",
+    doc = "Give the room of an element that the panel draws with onDraw, in the last layout, such as to find what a press in it is on\n"
+        .. "@param panel The panel that showed the element\n"
+        .. "@param id The element's id, a timeline's or a canvas's\n"
+        .. "@return The room (ui.Room), as onDraw gets it, or nil if no such element was shown",
+    fn = services.room,
+  },
   fit = {
     sig = "void(handle<ecs.panel> panel, string board, value<string[]?> blocks)",
-    doc = "Move and zoom a board's view at its next show so that blocks show whole in it\n"
+    doc = "Move and zoom a board's view at its next show so that blocks show whole in it, or show a timeline's whole length, or a canvas's whole content, again\n"
         .. "@param panel The panel that shows the board\n"
-        .. "@param board The board's id\n"
+        .. "@param board The board's, the timeline's or the canvas's id\n"
         .. "@param blocks The ids of the blocks; all of them if nil",
     fn = services.fit,
   },

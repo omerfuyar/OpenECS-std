@@ -350,6 +350,52 @@
 ---@field onSubmit? fun(stops: ui.GradientStop[]) Gets the stops that an edit ends on: a drag's release, a stop taken away, or Escape during a drag, which gives those it started from.
 ---@field onCancel? fun() Runs at Escape during a drag, in place of giving onSubmit the stops it started from.
 
+---A mark of a timeline: a flag with its label in the row under the ruler, and a line down through the room at its time.
+---@class ui.TimeMark
+---@field id string|integer Tells the marks of one timeline apart; ui.rect takes it after the timeline's id and a colon, as "strip:loop".
+---@field at number Its time, in seconds.
+---@field label? string The flag's text; the id if missing. A long one is cut, and shows whole as the tooltip.
+---@field color? ecs.Color The flag's and the line's colour; "text" if missing.
+---@field tooltip? string Shows while the pointer rests on the flag.
+---@field before? boolean true puts the flag before its time, as the end of a part is.
+---@field fixed? boolean true keeps a drag from moving it.
+
+---The room of an element that the panel draws itself with onDraw, in layout units.
+---@class ui.Room
+---@field x number
+---@field y number
+---@field width number
+---@field height number
+---@field left number What is at its left edge: a timeline's time, in seconds, or a canvas's x. A time, or an x, is at x + (time - left) * zoom.
+---@field top number A canvas's y at its top edge: a y is at y + (a - top) * zoom; 0 for a timeline.
+---@field zoom number Layout units for each second of a timeline, or for each unit of a canvas.
+
+---A strip of time. The panel keeps the length, the marks and where something plays, and gives them at each show; ui keeps the view.
+---@class ui.TimelineProps: ui.Props
+---@field id string Keeps its view.
+---@field length number How long it is, in seconds; it shows whole until the user zooms or moves it, and ui.fit shows it whole again.
+---@field at? number|number[] Where something plays, in seconds: a line, or one for each time.
+---@field onDraw? fun(surface: ecs.Surface, room: ui.Room) Draws the room under the ruler and the marks' row, with gpu on a GPU surface and draw on another, at each show. The marks' lines come over it.
+---@field onSeek? fun(time: number, dragging: boolean) Gets the time of a press on the ruler and of each move of its drag, with dragging true, and once more at the release, with false.
+---@field onSelect? fun(mark: string|integer) Gets the mark whose flag a press is on.
+---@field onChange? fun(mark: string|integer, at: number) Gets a mark and its new time at each move of its drag, which the panel gives back as the mark's at.
+---@field onSubmit? fun(mark: string|integer, at: number) Gets a mark and the time that its drag ends on, or, at Escape without onCancel, the time it started from.
+---@field onCancel? fun(mark: string|integer) Runs at Escape during a mark's drag, in place of giving onSubmit the time it started from.
+---@field onMenu? fun(x: number, y: number, mark: string|integer|nil) A right click gives the place, in layout units, and the mark whose flag is under it, or nil.
+---@field fitZoom? number The greatest zoom at which it shows its whole length, in layout units for each second, so a length of a few frames does not fill a wide panel.
+---@field maxZoom? number The greatest zoom, in layout units for each second; 20000 if missing.
+
+---A canvas: a picture, or what the panel draws, in units of its own, such as the picture's pixels. ui keeps the view, and ui.fit shows everything again.
+---@class ui.CanvasProps: ui.Props
+---@field id string Keeps its view.
+---@field contentWidth? number How wide what it shows is, in its own units; the image's width if missing. An image that is larger or smaller is stretched to it.
+---@field contentHeight? number How high it is; the image's height if missing.
+---@field onDraw? fun(surface: ecs.Surface, room: ui.Room) Draws the canvas, over the image if it has one, with gpu on a GPU surface and draw on another, at each show.
+---@field fit? "width" Shows the whole width at first, and what is too high from its top, as for a long picture that is read down; everything if missing.
+---@field fitZoom? number The greatest zoom at which it shows everything; 16 if missing.
+---@field minZoom? number The least zoom; 1 if missing, or the one at which everything shows, if that is less.
+---@field maxZoom? number The greatest zoom; 32 if missing. Above 1, each zoom is a whole number, so a picture's pixels are all as large.
+
 ---A selector, tabs or a dropdown.
 ---@class ui.ChoiceProps: ui.Props
 ---@field tooltips? string[] A selector's or tabs' tooltips, one for each choice, which shows over that choice; a missing or empty one is tooltip.
@@ -435,7 +481,7 @@
 ---An element as a plugin in C describes it, which ui.showDescription builds with the element function of its type.
 ---@class ui.Description
 ---@field type string The element's type, which names its function, such as "column" or "button".
----@field props? ui.Props The element's props; its callbacks are C functions, onDrag, onDragOver, onDrop and onMenu as tables of caller and token, or none; a column or row with onClick = true is clicked like a button, onClick = true and
+---@field props? ui.Props The element's props; its callbacks are C functions, onDrag, onDragOver, onDrop, onMenu and onDraw as tables of caller and token, or none; a column or row with onClick = true is clicked like a button, onClick = true and
 ---onOpen = true ask a list, table or tree for those callbacks, onOpen = true a dropdown too, onSort = true a table, and a field with valid = false refuses Return.
 ---@field value? boolean|number|string The value its function takes first: a text, a label, a state, a number, a path, a section's title or a colour.
 ---@field choices? ui.Text[] A selector's, tabs' or dropdown's choices: a dropdown's are texts, and a selector's and tabs' labels.
@@ -462,6 +508,7 @@
 ---@field dragging? boolean onChange's second argument: whether a drag gave the value.
 ---@field mark? any onMark's second argument: the mark's id.
 ---@field on? boolean onMark's third argument: whether the mark is on now.
+---@field at? number A timeline's onChange's and onSubmit's second argument: the time of the mark.
 ---@field name? string onRename's second argument: the node's new name, or nil when the user left it as it was.
 ---@field how? "toggle"|"range" A board's onSelect's second argument: how the press chose, or nil for a plain press.
 ---@field between? any[] A board's onSelect's third argument: the blocks a rectangle touched.

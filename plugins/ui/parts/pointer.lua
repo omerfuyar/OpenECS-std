@@ -20,14 +20,20 @@ local function letPointerGo(panel, drag)
   end
 end
 
--- whether a number, a slider, a curve or a gradient is dragged, which Escape ends
+-- whether a number, a slider, a curve, a gradient or a timeline's mark is dragged, which Escape ends
 function inside.dragsValue(state)
-  return (state.numberDrag or state.sliding or state.curveDrag or state.gradientDrag) ~= nil
+  return (state.numberDrag or state.sliding or state.curveDrag or state.gradientDrag or state.roomDrag and state.roomDrag.mark) ~= nil
 end
 
--- Escape while a number, a slider, a curve or a gradient is dragged ends the drag: onCancel runs, or, without it, onSubmit gets the value that the
+-- Escape while a number, a slider, a curve, a gradient or a mark is dragged ends the drag: onCancel runs, or, without it, onSubmit gets the value that the
 -- press started from, so a panel that showed the drag's values shows the old one again; the release then gives nothing. Whether a drag was cancelled
 function inside.cancelDrag(panel, state)
+  if state.roomDrag then
+    inside.strip.cancel(state)
+    panel:redraw()
+    return true
+  end
+
   local drag, sliding, curveDrag, gradientDrag = state.numberDrag, state.sliding, state.curveDrag, state.gradientDrag
   local dragged = drag and findById(state.root, drag.id)
   local slid = sliding and findById(state.root, sliding)
@@ -135,7 +141,8 @@ end
 -- field of several lines takes a new one last
 function inside.tooltipOf(node, choice, state)
   local placed = choice and node.type == "board" and node.layout.arrows[choice]
-  local text = placed and placed.arrow.tooltip or choice and node.tooltips and node.tooltips[choice]
+  local flag = choice and node.type == "timeline" and node.layout.flags[choice]
+  local text = placed and placed.arrow.tooltip or flag and (flag.mark.tooltip or flag.cut) or choice and node.tooltips and node.tooltips[choice]
   local keys = node.keys
 
   if type(keys) == "table" then
@@ -156,9 +163,19 @@ function inside.tooltipOf(node, choice, state)
 end
 
 -- the number of a selector's choice at x, when its tooltips or keys are lists, one for each choice, or of a board's arrow at a point; nil for
--- another element
+-- another element; a timeline's flag too
 function inside.tooltipChoice(node, x, y)
-  if node.type == "board" then
+  if node.type == "timeline" then
+    local over = inside.strip.flagAt(node, board.toPanel(node, x, y))
+
+    for i, flag in ipairs(node.layout.flags) do
+      if flag == over then
+        return i
+      end
+    end
+
+    return nil
+  elseif node.type == "board" then
     return (select(2, board.arrowAt(node, x, y)))
   end
 
@@ -211,6 +228,7 @@ local function followTooltip(panel, state, x, y)
   local node = find(state.root, x, y, function(candidate)
     return candidate.tooltip ~= nil or candidate.keys ~= nil or candidate.tooltips ~= nil or takesLines(candidate)
       or inside.hiddenNumber(candidate, state) ~= nil or candidate.type == "board" and candidate.arrows ~= nil and board.blockAt(candidate, x, y) == nil
+      or candidate.type == "timeline" and inside.strip.flagAt(candidate, x, y) ~= nil
   end)
   local choice = node and inside.tooltipChoice(node, board.into(node, x, y))
 
@@ -346,7 +364,9 @@ function inside.cursor(panel, state, ...)
   local drags = over and ((over.isNumber and over.value ~= nil and state.editing ~= over.id) or over.type == "slider")
   -- a cross on a block's edge, where a drag makes an arrow, and while one does
   local connects = state.boardDrag and state.boardDrag.connect or state.onEdge and not state.boardDrag
-  local wanted = connects and "crosshair" or over and over.cursor or drags and (over.vertical and "resizeY" or "resizeX") or "default"
+  -- a timeline's mark moves along it
+  local marked = state.roomDrag and state.roomDrag.mark or state.overMark and not state.roomDrag
+  local wanted = connects and "crosshair" or marked and "resizeX" or over and over.cursor or drags and (over.vertical and "resizeY" or "resizeX") or "default"
 
   -- a popup of ui's has no shape of its own: the core keeps its panel's
   if state.cursor ~= wanted and not state.popup then
@@ -532,7 +552,13 @@ local function handlePointerMove(panel, state, x, y, moveX, shift)
 
   if state.boardDrag then
     return board.drag(panel, state, x, y)
+  elseif state.roomDrag then
+    return inside.rooms.drag(panel, state, x, y)
   end
+
+  local roomy = inside.rooms.at(root, x, y)
+  local flag = roomy and inside.strip.flagAt(roomy, x, y)
+  state.overMark = flag and inside.strip.moves(roomy, flag.mark) or nil
 
   -- a press on an item of a list with onDrag, or on another element with onDrag, and a move of the drag threshold, drag what onDrag gives as
   -- the core's data; a pin's drag draws its wire to the pointer
@@ -581,7 +607,7 @@ local function handlePointerMove(panel, state, x, y, moveX, shift)
     panel:redraw()
   end
 
-  return hover ~= nil
+  return hover ~= nil or flag ~= nil
 end
 
 -- scrolls an element so that its thumb starts at a place along its height, or along its width across
@@ -639,6 +665,16 @@ local function handlePointerDown(panel, state, event, x, y)
 
   if bar then
     return grabScrollbar(panel, state, bar, at, across)
+  end
+
+  local roomy = inside.rooms.at(root, x, y)
+
+  if roomy and inside.rooms.press(panel, state, event, roomy, x, y) then
+    if inside.dragsValue(state) then
+      inside.waitForKey(panel, state, true)
+    end
+
+    return true
   end
 
   -- a press on a board chooses and moves its blocks, but on an element in a block, which takes it as elsewhere
@@ -736,8 +772,19 @@ end
 
 -- a release of the first button: a click is a press and a release on the same element
 local function handlePointerUp(panel, state, x, y)
-  local boardDrag = state.boardDrag
+  local boardDrag, roomDrag = state.boardDrag, state.roomDrag
   state.boardDrag, state.wire = nil, nil
+
+  if roomDrag then
+    if roomDrag.mark then
+      inside.waitForKey(panel, state, false)
+    end
+
+    state.roomDrag = nil
+    inside.rooms.release(state, roomDrag)
+    panel:redraw()
+    return true
+  end
 
   if boardDrag then
     board.release(state, boardDrag)
@@ -872,6 +919,10 @@ local function handleMenuUp(panel, state, x, y)
   elseif node.type == "board" then
     -- a board gives the block or the arrow under the place too, or nil beside them
     node.onMenu(x, y, board.itemAt(node, x, y))
+  elseif node.type == "timeline" then
+    -- a strip of time gives the mark whose flag is under the place, or nil
+    local flag = inside.strip.flagAt(node, x, y)
+    node.onMenu(x, y, flag and flag.mark.id)
   else
     node.onMenu(x, y)
   end

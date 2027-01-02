@@ -26,7 +26,12 @@ end
 -- element gives the place
 function services.describedFunctions(props, items, board)
   local onDrag, onDragOver, onDrop, onMenu = services.callC(props.onDrag), services.callC(props.onDragOver), services.callC(props.onDrop), services.callC(props.onMenu)
+  local onDraw = services.callC(props.onDraw)
   local id = props.id
+
+  props.onDraw = onDraw and function(surface, room)
+    onDraw({ surface = surface, room = room })
+  end or nil
 
   -- an item's drag gives the item, and another element's its id
   props.onDrag = onDrag and function(item)
@@ -97,6 +102,7 @@ local CALLBACKS = {
   color = { "onChange" },
   curve = { "onChange", "onSubmit" },
   gradient = { "onSelect", "onChange", "onSubmit" },
+  timeline = { "onSelect", "onChange", "onSubmit", "onSeek" },
 }
 
 -- the callbacks that an element keeps only when its props have them as true, since they change how it behaves: a clicked column or row is
@@ -116,6 +122,7 @@ local ASKED = {
   slider = { "onCancel" },
   curve = { "onCancel" },
   gradient = { "onCancel" },
+  timeline = { "onCancel" },
   graph = { "onHover" },
 }
 
@@ -124,6 +131,7 @@ local TAKES = {
   column = "children", row = "children", scroll = "children", list = "children",
   selector = "choices", tabs = "choices", dropdown = "choices",
   table = "table", tree = "tree", section = "section", property = "property", notice = "notice", separator = "none", space = "none", board = "board", block = "block", frame = "block",
+  timeline = "timeline",
 }
 
 -- an element from a description, built with the element functions, as Lua code builds it
@@ -144,7 +152,7 @@ local function build(panel, description)
     props.id = description.value
   end
 
-  services.describedFunctions(props, elementType == "list" or elementType == "table" or elementType == "tree", elementType == "board")
+  services.describedFunctions(props, elementType == "list" or elementType == "table" or elementType == "tree", elementType == "board" or elementType == "timeline")
   -- a list that C gives no place for its chosen item chooses nothing
   local callbacks = shallowCopy(description.chooses ~= false and CALLBACKS[elementType] or {})
 
@@ -175,6 +183,9 @@ local function build(panel, description)
           taken[id .. "\0" .. callback] = { value = value, mark = second, on = third }
         elseif callback == "onRename" then
           taken[id .. "\0" .. callback] = { value = value, name = second }
+        elseif elementType == "timeline" and callback ~= "onSeek" then
+          -- a mark's id, and its time
+          taken[id .. "\0" .. callback] = { value = value, at = second }
         elseif callback == "onSelect" then
           -- a choice: an item's number, or a node's or a block's id, how the press chose it, and those between
           taken[id .. "\0" .. callback] = { value = value, how = second, between = third }
@@ -185,7 +196,7 @@ local function build(panel, description)
         elseif (elementType == "slider" or elementType == "number") and value == nil then
           -- Escape during the drag of a slider that had no value, or an emptied number that is optional: none, which is a NAN in C
           taken[id .. "\0" .. callback] = { value = 0 / 0 }
-        elseif callback == "onChange" then
+        elseif callback == "onChange" or callback == "onSeek" then
           taken[id .. "\0" .. callback] = { value = value, dragging = second == true }
         else
           taken[id .. "\0" .. callback] = { value = value, open = second }
@@ -260,6 +271,11 @@ local function build(panel, description)
     return make(description.value, props, children)
   elseif takes == "none" then
     return make(props)
+  elseif takes == "timeline" then
+    -- a strip that C gives no place for where it plays takes no time from its ruler
+    props.onSeek = props.at ~= nil and props.onSeek or nil
+    props.length = props.length or 0
+    return make(description.marks, props)
   elseif takes == "board" or takes == "block" then
     -- a block's place is in its description, and a board's chosen blocks are those whose descriptions say so
     local children, chosen = {}, {}

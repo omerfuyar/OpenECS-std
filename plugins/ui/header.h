@@ -110,6 +110,26 @@ typedef void (*UiMenuFunction)(void *user, const ECSValue *item, f64 x, f64 y);
 /// @return Nothing.
 typedef void (*UiClickFunction)(void *user);
 
+/// @brief The room of an element that the plugin draws itself with onDraw, in layout units, as ui.Room in Lua: a timeline's time, or a canvas's x, is at
+/// x + (time - left) * zoom, and a canvas's y at y + (a - top) * zoom.
+typedef struct UiRoom
+{
+    f64 x;
+    f64 y;
+    f64 width;
+    f64 height;
+    f64 left; // what is at its left edge: a timeline's time, in seconds, or a canvas's x
+    f64 top;  // a canvas's y at its top edge
+    f64 zoom; // layout units for each second of a timeline, or for each unit of a canvas
+} UiRoom;
+
+/// @brief Draws an element's room at each show, as onDraw in Lua: with gpu on a GPU surface, and with draw on another.
+/// @param user The props' user.
+/// @param surface The surface of the panel or popup.
+/// @param room The room, which clips what it draws.
+/// @return Nothing.
+typedef void (*UiDrawFunction)(void *user, ECSSurface *surface, const UiRoom *room);
+
 /// @brief The props of an element, in the manner of ui.Props. A number left 0, a flag left unset or a text left nullptr is left to ui. Each element uses the ones it knows.
 typedef struct UiProps UiProps;
 
@@ -212,8 +232,8 @@ struct UiProps
                                    // Return; UI_OPENED, UI_OPENED_NODE and UI_OPENED_BLOCK take it; or a panel's dropdown that opens a menu of the
                                    // tool's own in place of its choices, with a click or Return; UI_OPENED_DROPDOWN takes it
     bool onCancel;                 // a field or a number whose every edit ends: UI_SUBMITTED takes a changed text, also when the user leaves it, and
-                                   // UI_CANCELLED the end without one, as it takes Escape during the drag of a number, a slider, a curve or a gradient,
-                                   // whose value the plugin then puts back
+                                   // UI_CANCELLED the end without one, as it takes Escape during the drag of a number, a slider, a curve, a gradient or a
+                                   // timeline's mark, whose value the plugin then puts back
     bool onSort;                   // a table whose titles are clicked to sort; UI_SORTED takes the column
     bool onHover;                  // a graph that is read by pointing at its bars, which lights the bar under the pointer; UI_HOVERED takes its number
     const char *dialog;            // a path's file dialog: "openFile", "saveFile" or "openFolder"
@@ -224,12 +244,19 @@ struct UiProps
     const char *side;              // a pin's side, which its wires leave it to: "out", to the right, or "in", to the left
     const char *shape;             // a pin's shape: "dot" or "triangle"
     f64 grid;                      // a board's grid step, which a drag puts moved blocks on and an arrow moves them by; 16 if 0, none for UI_ZERO
-    f64 minZoom;                   // a board's least zoom, 0.25 if 0
-    f64 maxZoom;                   // a board's greatest zoom, 2 if 0
+    f64 minZoom;                   // a board's least zoom, 0.25 if 0; or a canvas's, 1 if 0, or the one at which everything shows, if that is less
+    f64 maxZoom;                   // a board's greatest zoom, 2 if 0; a timeline's, in layout units for each second, 20000 if 0; or a canvas's, 32 if 0
+    f64 fitZoom;                   // the greatest zoom at which a timeline shows its whole length, so a length of a few frames does not fill a wide panel, none if 0; or a canvas everything, 16 if 0
+    f64 contentWidth;              // how wide what a canvas shows is, in its own units; its image's width if 0
+    f64 contentHeight;             // how high it is; its image's height if 0
+    const char *fit;               // "width" for a canvas that shows its whole width at first, and what is too high from its top; everything if nullptr
+    f64 length;                    // how long a timeline is, in seconds
+    const f64 *at;                 // where something plays on a timeline, in seconds, NAN for nowhere; UI_TIMELINE sets it
+    UiDrawFunction onDraw;         // draws a timeline's room, under its ruler and its marks, or a canvas, over its image
     const UiArrow *arrows;         // the arrows between a board's blocks; nullptr for none
     bool onConnect;                // a board on which a drag from a block's edge makes an arrow; UI_CONNECTED takes its two blocks
     UiArea marquee;                // a rectangle painted over a scroll's content, such as a drag's choice of a grid's items, in layout units; none while its width or height is 0
-    void *user;                    // what onDrag, onDragOver, onDrop and onMenu get first
+    void *user;                    // what onDrag, onDragOver, onDrop, onMenu and onDraw get first
     UiDragFunction onDrag;         // a list's, a table's or a tree's items are dragged, or another element, such as a pin or a section by its heading, with its id as the item
     UiDragOverFunction onDragOver; // says where dropped data may land; it needs onDrop
     UiDropFunction onDrop;         // data of a type that the panel accepts is dropped on it
@@ -308,6 +335,19 @@ struct UiArrow
     const char *tooltip; // nullptr for none
     bool *chosen;        // nullptr for an arrow that cannot be chosen
 };
+
+/// @brief A mark of a timeline: a flag with its label under the ruler, and a line down through the room at its time. A list of marks ends with one whose
+/// id is nullptr. UI_TIMELINE writes where a drag puts a mark into its at.
+typedef struct UiTimeMark
+{
+    const char *id;
+    f64 at;              // its time, in seconds
+    const char *label;   // the id if nullptr
+    const char *color;   // "text" if nullptr
+    const char *tooltip; // nullptr for none
+    bool before;         // its flag stands before its time, as the end of a part's
+    bool fixed;          // a drag does not move it
+} UiTimeMark;
 
 /// @brief What UI_SHOW describes into. Ui_Init prepares it.
 typedef struct Ui
@@ -482,6 +522,7 @@ typedef enum UiCallbackKind
     UI__DROP,
     UI__MENU,
     UI__CLICK,
+    UI__DRAW,
 } UiCallbackKind;
 
 /// @brief What a description gives ui for a C function: ui gives it back to the plugin's Ui__Call, which calls the function with its user.
@@ -561,6 +602,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetString(table, "icon", props->icon);
     Ui_SetString(table, "unit", props->unit);
     Ui_SetString(table, "note", props->note);
+    Ui_SetString(table, "fit", props->fit);
 
     ECSValue *colors = props->colors != nullptr ? Ui_SetTable(table, "colors") : nullptr;
 
@@ -601,7 +643,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     {
         const char *name;
         f64 number;
-    } numbers[] = {{"width", props->width}, {"height", props->height}, {"maxHeight", props->maxHeight}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"textScale", props->textScale}, {"step", props->step}, {"reset", props->reset}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"selectTo", props->selectTo}, {"columns", props->columns}, {"columnWidth", props->columnWidth}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}};
+    } numbers[] = {{"width", props->width}, {"height", props->height}, {"maxHeight", props->maxHeight}, {"padding", props->padding}, {"gap", props->gap}, {"size", props->size}, {"textScale", props->textScale}, {"step", props->step}, {"reset", props->reset}, {"digits", props->digits}, {"selected", props->selected}, {"count", props->count}, {"first", props->first}, {"maxLines", props->maxLines}, {"selectTo", props->selectTo}, {"columns", props->columns}, {"columnWidth", props->columnWidth}, {"rows", props->rows}, {"grid", props->grid}, {"minZoom", props->minZoom}, {"maxZoom", props->maxZoom}, {"fitZoom", props->fitZoom}, {"length", props->length}, {"contentWidth", props->contentWidth}, {"contentHeight", props->contentHeight}};
 
     for (usz i = 0; i < UI__COUNT(numbers); i++)
     {
@@ -614,6 +656,11 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     if (props->level != nullptr)
     {
         Ui_SetNumber(table, "level", *props->level);
+    }
+
+    if (props->at != nullptr)
+    {
+        Ui_SetNumber(table, "at", *props->at);
     }
 
     if (props->grow != 0.0)
@@ -645,6 +692,7 @@ static inline void Ui_WriteProps(ECSValue *table, const UiProps *props, usz dept
     Ui_SetCallback(table, "onDragOver", UI__DRAG_OVER, (void (*)(void))props->onDragOver, props->user);
     Ui_SetCallback(table, "onDrop", UI__DROP, (void (*)(void))props->onDrop, props->user);
     Ui_SetCallback(table, "onMenu", UI__MENU, (void (*)(void))props->onMenu, props->user);
+    Ui_SetCallback(table, "onDraw", UI__DRAW, (void (*)(void))props->onDraw, props->user);
 }
 
 /// @brief Writes an element's props into its description, its style's among them.
@@ -713,8 +761,24 @@ static inline UiDrop Ui__Drop(const ECSValue *args)
     return drop;
 }
 
+/// @brief Reads a room that ui gives, as onDraw gets it: the value of ui's room, such as to find what a press in it is on; all 0 for nil, when no such
+/// element was shown.
+static inline UiRoom Ui_RoomOf(const ECSValue *room)
+{
+    return (UiRoom){
+        .x = ECSValue_GetNumber(ECSValue_GetTableField(room, "x"), 0.0),
+        .y = ECSValue_GetNumber(ECSValue_GetTableField(room, "y"), 0.0),
+        .width = ECSValue_GetNumber(ECSValue_GetTableField(room, "width"), 0.0),
+        .height = ECSValue_GetNumber(ECSValue_GetTableField(room, "height"), 0.0),
+        .left = ECSValue_GetNumber(ECSValue_GetTableField(room, "left"), 0.0),
+        .top = ECSValue_GetNumber(ECSValue_GetTableField(room, "top"), 0.0),
+        .zoom = ECSValue_GetNumber(ECSValue_GetTableField(room, "zoom"), 1.0),
+    };
+}
+
 /// @brief Calls the C function of a token that a description gave ui, with the props' user and what ui gives, and fills what ui gets back: onDrag's
-/// type and value, onDragOver's false, a table of why or a new where, and nil for the others. ui.dispatcher keeps it, and ui calls it during the panel's events.
+/// type and value, onDragOver's false, a table of why or a new where, and nil for the others. ui.dispatcher keeps it, and ui calls it during the panel's events,
+/// and onDraw's while it shows the elements.
 static inline void Ui__Call(SHUSlice bytes, const ECSValue *args, ECSValue *retResult)
 {
     UiToken token;
@@ -783,6 +847,18 @@ static inline void Ui__Call(SHUSlice bytes, const ECSValue *args, ECSValue *retR
     case UI__CLICK:
         ((UiClickFunction)token.function)(token.user);
         break;
+    case UI__DRAW:
+    {
+        ECSSurface *surface = ECSValue_GetHandle(ECSValue_GetTableField(args, "surface"), "ecs.surface");
+        UiRoom room = Ui_RoomOf(ECSValue_GetTableField(args, "room"));
+
+        if (surface != nullptr)
+        {
+            ((UiDrawFunction)token.function)(token.user, surface, &room);
+        }
+
+        break;
+    }
     default:
         break;
     }
@@ -1392,6 +1468,74 @@ static inline bool Ui_Gradient(UiStop *stops, i32 *count, i32 capacity, i32 *sel
     return Ui__Note(Ui_current->changed, props->id, changed);
 }
 
+/// @brief Writes the time that a timeline's onChange or onSubmit got into the mark that it names; gives whether the mark moved.
+static inline bool Ui__MoveMark(UiTimeMark *marks, const ECSValue *taken)
+{
+    const char *id = ECSValue_GetString(ECSValue_GetTableField(taken, "value"), nullptr);
+
+    for (usz i = 0; id != nullptr && marks != nullptr && marks[i].id != nullptr; i++)
+    {
+        if (strcmp(marks[i].id, id) == 0)
+        {
+            f64 was = marks[i].at;
+            marks[i].at = ECSValue_GetNumber(ECSValue_GetTableField(taken, "at"), was);
+            return marks[i].at != was;
+        }
+    }
+
+    return false;
+}
+
+/// @brief A strip of time, as long as the props' length: marks that a drag moves, which it writes into their list, and where something plays, which a
+/// press on the ruler and its drag write into at; nullptr for a ruler that gives nothing, and NAN in it for nowhere. Gives whether the user gave it a time,
+/// and dragging, when it is not nullptr, gets whether the ruler is still held, so a tool can wait for the release to go on from there;
+/// UI_CHANGED gives whether a mark moved, UI_SUBMITTED the end of its drag, UI_SELECTED_MARK the mark that was pressed, and ui's fit, with the timeline's id, shows the whole length again.
+static inline bool Ui_Timeline(UiTimeMark *marks, f64 *at, bool *dragging, const UiProps *props)
+{
+    Ui__Note(Ui_current->cancelled, props->id, Ui_Take(props->id, "onCancel") != nullptr);
+    const ECSValue *sought = Ui_Take(props->id, "onSeek");
+    bool seeks = sought != nullptr && at != nullptr;
+
+    if (seeks)
+    {
+        *at = ECSValue_GetNumber(ECSValue_GetTableField(sought, "value"), *at);
+    }
+
+    if (dragging != nullptr)
+    {
+        *dragging = seeks && ECSValue_GetBool(ECSValue_GetTableField(sought, "dragging"), false);
+    }
+
+    // a submit gives the time that the drag ends on, which onChange gave too, or, after Escape, the one it started from
+    bool moved = Ui__MoveMark(marks, Ui_Take(props->id, "onChange"));
+    moved = Ui__MoveMark(marks, Ui__TakeSubmit(props->id)) || moved;
+    Ui__Note(Ui_current->changed, props->id, moved);
+
+    UiProps shown = *props;
+    shown.at = at;
+    ECSValue *description = Ui_Add("timeline", &shown);
+    ECSValue *list = marks != nullptr ? Ui_SetTable(description, "marks") : nullptr;
+
+    for (usz i = 0; list != nullptr && marks[i].id != nullptr; i++)
+    {
+        ECSValue *mark = Ui_AddItem(list);
+
+        if (mark != nullptr)
+        {
+            ECSValue_SetTable(mark);
+            Ui_SetString(mark, "id", marks[i].id);
+            Ui_SetNumber(mark, "at", marks[i].at);
+            Ui_SetString(mark, "label", marks[i].label);
+            Ui_SetString(mark, "color", marks[i].color);
+            Ui_SetString(mark, "tooltip", marks[i].tooltip);
+            Ui_SetBool(mark, "before", marks[i].before);
+            Ui_SetBool(mark, "fixed", marks[i].fixed);
+        }
+    }
+
+    return seeks;
+}
+
 /// @brief Bars of numbers, such as times, the oldest on the left, which fill its width. values holds the numbers of count bars, bar after bar: one for
 /// each of the props' colors, which stack in the bar, or one alone without them.
 static inline void Ui_Graph(const f64 *values, usz count, const UiProps *props)
@@ -1438,7 +1582,7 @@ static inline bool Ui_Submitted(const char *id)
 }
 
 /// @brief Whether an edit of the element with an id, which its macro took before in this UI_SHOW, ended without a value since the last draw: a field
-/// or a number left with Escape, or elsewhere with an unchanged text, or Escape during the drag of a number, a slider, a curve or a gradient. The
+/// or a number left with Escape, or elsewhere with an unchanged text, or Escape during the drag of a number, a slider, a curve, a gradient or a mark. The
 /// element's props need onCancel = true.
 static inline bool Ui_Cancelled(const char *id)
 {
@@ -2389,6 +2533,12 @@ static inline const char *Ui_OpenedBlock(const char *id)
     return ECSValue_GetString(ECSValue_GetTableField(Ui__Keep(Ui_Take(id, "onOpen"), "onOpen"), "value"), nullptr);
 }
 
+/// @brief The id of the mark of the timeline with an id whose flag was pressed since the last draw, or nullptr; valid until UI_SHOW ends.
+static inline const char *Ui_SelectedMark(const char *id)
+{
+    return ECSValue_GetString(ECSValue_GetTableField(Ui__Keep(Ui_Take(id, "onSelect"), "onSelect"), "value"), nullptr);
+}
+
 /// @brief Whether a drag from a block's edge made an arrow on the board with an id since the last draw: the block it left, the one it reached, or nullptr
 /// beside the blocks, and the place of its release in the board's units. The board's props need onConnect = true; the ids are valid until UI_SHOW ends.
 static inline bool Ui_Connected(const char *id, const char **retFrom, const char **retTo, f64 *retX, f64 *retY)
@@ -2460,6 +2610,8 @@ static inline bool Ui_Connected(const char *id, const char **retFrom, const char
 #define UI_CURVE_DRAG(points, count, capacity, dragging, ...) Ui_Curve((points), (count), (capacity), (dragging), &(UiProps){__VA_ARGS__})
 #define UI_GRADIENT(stops, count, capacity, selected, ...) Ui_Gradient((stops), (count), (capacity), (selected), nullptr, &(UiProps){__VA_ARGS__})
 #define UI_GRADIENT_DRAG(stops, count, capacity, selected, dragging, ...) Ui_Gradient((stops), (count), (capacity), (selected), (dragging), &(UiProps){__VA_ARGS__})
+#define UI_TIMELINE(marks, at, ...) Ui_Timeline((marks), (at), nullptr, &(UiProps){__VA_ARGS__})
+#define UI_TIMELINE_DRAG(marks, at, dragging, ...) Ui_Timeline((marks), (at), (dragging), &(UiProps){__VA_ARGS__})
 #define UI_NUMBER(value, ...) Ui_Number("number", (value), nullptr, &(UiProps){__VA_ARGS__})
 #define UI_SLIDER_DRAG(value, dragging, ...) Ui_Number("slider", (value), (dragging), &(UiProps){__VA_ARGS__})
 #define UI_NUMBER_DRAG(value, dragging, ...) Ui_Number("number", (value), (dragging), &(UiProps){__VA_ARGS__})
@@ -2486,6 +2638,10 @@ static inline bool Ui_Connected(const char *id, const char **retFrom, const char
 // image, so the plugin keeps it, and frees it with draw.freeImage once it shows it no more
 #define UI_PICTURE(image, ...) Ui_LendHandle(Ui_Add("image", &(UiProps){__VA_ARGS__}), "value", "draw.image", (image))
 #define UI_LABEL(...) ((const UiSpan[]){__VA_ARGS__, {0}})
+
+/// @brief A canvas: an image of draw that the plugin keeps, or nullptr for what onDraw alone draws, in units of its own, which the wheel zooms and the middle
+/// button moves; it shows everything until then, and again after ui's fit with its id.
+#define UI_CANVAS(image, ...) Ui_LendHandle(Ui_Add("canvas", &(UiProps){__VA_ARGS__}), "value", "draw.image", (image))
 #define UI_PIN(id, ...) Ui_Pin((id), &(UiProps){__VA_ARGS__})
 #define UI_FRAME(x, y, width, height, chosen, ...) Ui_Frame((x), (y), (width), (height), (chosen), &(UiProps){__VA_ARGS__})
 #define UI_ICON(name, ...) Ui_SetString(Ui_Add("icon", &(UiProps){__VA_ARGS__}), "value", (name))
@@ -2520,6 +2676,9 @@ static inline bool Ui_Connected(const char *id, const char **retFrom, const char
 /// @brief The id of the board's block that was opened with a double click or Return, or nullptr; the board's props need onOpen = true.
 #define UI_OPENED_BLOCK(id) Ui_OpenedBlock(id)
 
+/// @brief The id of the mark whose flag was pressed on the timeline with an id since the last draw, or nullptr.
+#define UI_SELECTED_MARK(id) Ui_SelectedMark(id)
+
 /// @brief Whether a drag from a block's edge made an arrow on the board with an id since the last draw, whose props have onConnect = true: from and to
 /// are the blocks' ids, to is nullptr beside the blocks, and x and y the place of its release on the board.
 #define UI_CONNECTED(id, from, to, x, y) Ui_Connected((id), (from), (to), (x), (y))
@@ -2529,7 +2688,7 @@ static inline bool Ui_Connected(const char *id, const char **retFrom, const char
 #define UI_SUBMITTED(id) Ui_Submitted(id)
 
 /// @brief Whether an edit of the element with an id, which its macro described before in this UI_SHOW, ended without a value since the last draw: a
-/// field or a number left with Escape, or elsewhere with an unchanged text, or Escape during the drag of a number, a slider, a curve or a gradient.
+/// field or a number left with Escape, or elsewhere with an unchanged text, or Escape during the drag of a number, a slider, a curve, a gradient or a mark.
 /// The element's props need onCancel = true, and then every edit ends in it or in UI_SUBMITTED. The macro wrote each value of a drag, so the plugin
 /// puts the old one back.
 #define UI_CANCELLED(id) Ui_Cancelled(id)
