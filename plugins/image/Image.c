@@ -1,7 +1,10 @@
 // The image standard plugin: reads image files into images of the draw plugin, which draws them, and writes those images to files (DESIGN 6).
 // stb_image reads PNG, JPG, GIF, BMP, TGA, PSD, HDR and PNM files, and the frames of animated GIF files; nanosvg reads SVG files, which are drawn sharp at the scale they are read at.
+// Aseprite.c reads Aseprite files.
 // stb_image_resize2 makes a picture smaller, and stb_image_write writes PNG, JPG, BMP and TGA files.
 // A thumbnail, a small picture of a file, is read in the background, so a panel of many files does not wait for them.
+
+#include "Aseprite.h"
 
 #include "OpenECS.h"
 
@@ -175,6 +178,21 @@ static NSVGimage *ImageParseSvg(SHUSlice bytes)
     return svg;
 }
 
+/// @brief Reads the pixels of an image file that is not SVG, red, green, blue and alpha: of a file with frames, the first.
+/// @return The pixels, to free with SDL_free, or nullptr if the bytes are not an image.
+static u8 *ImageReadPixels(SHUSlice bytes, int *retWidth, int *retHeight)
+{
+    if (Aseprite_Is(bytes))
+    {
+        i32 count = 0;
+        Aseprite_GetSize(bytes, retWidth, retHeight);
+        return Aseprite_Read(bytes, 1, &count, nullptr);
+    }
+
+    int channels = 0;
+    return stbi_load_from_memory(bytes.data, (int)bytes.size, retWidth, retHeight, &channels, 4);
+}
+
 /// @brief Reads the bytes of an image file. Any thread may read.
 /// @param scale The scale of the image's own size, when side is 0.
 /// @param side The longest side of the picture, in pixels, in place of a scale: an SVG image is drawn so large, and another that is smaller keeps its size; or 0.
@@ -189,11 +207,10 @@ static SDL_Surface *ImageReadBytes(SHUSlice bytes, f32 scale, i32 side)
 
     int width = 0;
     int height = 0;
-    int channels = 0;
-    stbi_uc *pixels = stbi_load_from_memory(bytes.data, (int)bytes.size, &width, &height, &channels, 4);
+    u8 *pixels = ImageReadPixels(bytes, &width, &height);
     scale = side == 0 ? scale : SDL_min(1.0f, ImageScaleTo(side, (f32)width, (f32)height));
     SDL_Surface *surface = pixels == nullptr ? nullptr : ImageFromRgbaPixels(pixels, width, height, scale);
-    stbi_image_free(pixels);
+    SDL_free(pixels);
     return surface;
 }
 
@@ -223,12 +240,18 @@ static void *ImageMake(SDL_Surface *surface, const char **retError)
     return image;
 }
 
-/// @brief Tells why an image that this thread just read cannot be: stb_image's reason, or for an SVG file, of which nanosvg gives none, that it is not one.
-static const char *ImageFailure(bool svg)
+/// @brief Tells why an image that this thread just read from its file's bytes cannot be: stb_image's reason, or for an SVG file, of which nanosvg gives none,
+/// that it is not one.
+static const char *ImageFailure(SHUSlice bytes)
 {
-    if (svg)
+    if (ImageIsSvg(bytes))
     {
         return "not an SVG image";
+    }
+
+    if (Aseprite_Is(bytes))
+    {
+        return "a damaged Aseprite file, or one that is not written to its end";
     }
 
     return stbi_failure_reason() != nullptr ? stbi_failure_reason() : "not an image";
@@ -274,7 +297,7 @@ static void *ImageLoad(const char *path, f32 scale, const char **retError)
 
     if (surface == nullptr)
     {
-        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure(ImageIsSvg(file)));
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure(file));
     }
 
     SDL_free(file.data);
@@ -295,6 +318,10 @@ static void ImageFileSize(const char *path, i32 *retWidth, i32 *retHeight, const
         height = svg == nullptr ? 0 : (int)SDL_ceilf(svg->height);
         nsvgDelete(svg);
     }
+    else if (file.data != nullptr && Aseprite_Is(file))
+    {
+        Aseprite_GetSize(file, &width, &height);
+    }
     else if (file.data != nullptr)
     {
         int channels = 0;
@@ -307,7 +334,7 @@ static void ImageFileSize(const char *path, i32 *retWidth, i32 *retHeight, const
 
     if (file.data != nullptr && !known)
     {
-        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure(ImageIsSvg(file)));
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure(file));
     }
 
     SDL_free(file.data);
@@ -326,7 +353,7 @@ static void *ImageDecode(SHUSlice bytes, f32 scale, const char **retError)
 
     if (surface == nullptr)
     {
-        ECS_Fail(IMAGE.plugin, retError, "Cannot read an image from bytes: %s", ImageFailure(ImageIsSvg(bytes)));
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read an image from bytes: %s", ImageFailure(bytes));
         return nullptr;
     }
 
@@ -350,7 +377,7 @@ static void ImageReadThumbnailFile(ImageThumbnail *thumbnail)
 
     if (thumbnail->surface == nullptr)
     {
-        SDL_strlcpy(thumbnail->reason, ImageFailure(ImageIsSvg(cs(file, size))), sizeof(thumbnail->reason));
+        SDL_strlcpy(thumbnail->reason, ImageFailure(cs(file, size)), sizeof(thumbnail->reason));
     }
 
     SDL_free(file);
@@ -508,30 +535,35 @@ static void ImageGifAvoidPrevious(u8 *data, usz size)
     }
 }
 
-/// @brief Reads the frames of an animated GIF file into new images of draw, each with the seconds it shows for; any other image file gives one frame of 0 seconds.
-/// The frames are a list; a file that cannot be read gives nil, and why in retError.
+/// @brief Adds an image file that is no animation to a list of frames, as one frame of 0 seconds.
+static void ImageLoadOneFrame(const char *path, f32 scale, ECSValue *retFrames, const char **retError)
+{
+    void *image = ImageLoad(path, scale, retError);
+
+    if (image == nullptr)
+    {
+        return;
+    }
+
+    ECSValue_SetTable(retFrames);
+
+    if (ImageAddFrame(retFrames, image, 0.0) != SHUResult_Ok)
+    {
+        ECSValue_SetNil(retFrames);
+        ECS_Fail(IMAGE.plugin, retError, "out of memory");
+    }
+}
+
+/// @brief Reads the frames of an animated GIF or an Aseprite file into new images of draw, each with the seconds it shows for; any other image file gives one
+/// frame of 0 seconds. The frames are a list; a file that cannot be read gives nil, and why in retError.
 static void ImageLoadFrames(const char *path, f32 scale, ECSValue *retFrames, const char **retError)
 {
     ECSValue_SetNil(retFrames);
     *retError = nullptr;
 
-    if (!ImageEndsWith(path, ".gif"))
+    if (!ImageEndsWith(path, ".gif") && !ImageEndsWith(path, ".aseprite") && !ImageEndsWith(path, ".ase"))
     {
-        void *image = ImageLoad(path, scale, retError);
-
-        if (image == nullptr)
-        {
-            return;
-        }
-
-        ECSValue_SetTable(retFrames);
-
-        if (ImageAddFrame(retFrames, image, 0.0) != SHUResult_Ok)
-        {
-            ECSValue_SetNil(retFrames);
-            ECS_Fail(IMAGE.plugin, retError, "out of memory");
-        }
-
+        ImageLoadOneFrame(path, scale, retFrames, retError);
         return;
     }
 
@@ -546,16 +578,28 @@ static void ImageLoadFrames(const char *path, f32 scale, ECSValue *retFrames, co
     int width = 0;
     int height = 0;
     int count = 0;
-    int channels = 0;
-    ImageGifAvoidPrevious(file.data, file.size);
-    stbi_uc *pixels = stbi_load_gif_from_memory(file.data, (int)file.size, &delays, &width, &height, &count, &channels, 4);
-    SDL_free(file.data);
+    u8 *pixels = nullptr;
+
+    if (Aseprite_Is(file))
+    {
+        Aseprite_GetSize(file, &width, &height);
+        pixels = Aseprite_Read(file, SDL_MAX_SINT32, &count, &delays);
+    }
+    else
+    {
+        int channels = 0;
+        ImageGifAvoidPrevious(file.data, file.size);
+        pixels = stbi_load_gif_from_memory(file.data, (int)file.size, &delays, &width, &height, &count, &channels, 4);
+    }
 
     if (pixels == nullptr)
     {
-        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure(false));
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure(file));
+        SDL_free(file.data);
         return;
     }
+
+    SDL_free(file.data);
 
     // the frames lie one after another, each with its delay in milliseconds; a frame that cannot be made fails them all
     ECSValue_SetTable(retFrames);
@@ -573,8 +617,8 @@ static void ImageLoadFrames(const char *path, f32 scale, ECSValue *retFrames, co
         }
     }
 
-    stbi_image_free(delays);
-    stbi_image_free(pixels);
+    SDL_free(delays);
+    SDL_free(pixels);
 }
 
 /// @brief The file formats image writes.
@@ -763,7 +807,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
     IMAGE.plugin = plugin;
 
     const char *const kind[][2] = {{"name", "image"}, {"label", "Image"}, {"icon", "fileImage"}, {"view", "image"}};
-    const char *const extensions[] = {"png", "jpg", "jpeg", "gif", "bmp", "tga", "psd", "hdr", "pnm", "pgm", "ppm", "svg"};
+    const char *const extensions[] = {"png", "jpg", "jpeg", "gif", "bmp", "tga", "psd", "hdr", "pnm", "pgm", "ppm", "svg", "aseprite", "ase"};
     SHU_ReturnResult(ImageRegisterKind(plugin, kind, SDL_arraysize(kind), extensions, SDL_arraysize(extensions)));
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&IMAGE.NewImage, "draw.newImage", "handle<draw.image>(int width, int height, buffer pixels, out string error)"));
     SHU_ReturnResult(ECSService_GetFunction(plugin, (ECSFunction *)&IMAGE.ImageSize, "draw.imageSize", "void(handle<draw.image> image, out int width, out int height)"));
@@ -774,7 +818,7 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
 
     SHU_ReturnResult(ECSService_RegisterFunction(plugin, "load", (ECSFunction)ImageLoad, "handle<draw.image>(string path, float scale, out string error)",
                                                  "Read an image file into an image of draw, at a scale of its own size; an SVG file is drawn sharp at that scale\n"
-                                                 "@param path The file's path, PNG, JPG, GIF, BMP, TGA, PSD, HDR, PNM or SVG; a relative path starts at the executable's folder\n"
+                                                 "@param path The file's path, PNG, JPG, GIF, BMP, TGA, PSD, HDR, PNM, SVG or Aseprite, of which, as of a GIF, the first frame is read; a relative path starts at the executable's folder\n"
                                                  "@param scale The scale of the file's own size, above 0; 1 keeps its size, and an SVG file's size is its own at 96 dots per inch\n"
                                                  "@param error Why the file cannot be read; nothing if it was\n"
                                                  "@return A new image; nothing if the file cannot be read"));
@@ -808,10 +852,10 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
                                                  "@return A new image; nothing if the bytes cannot be read"));
 
     SHU_ReturnResult(ECSService_RegisterFunction(plugin, "loadFrames", (ECSFunction)ImageLoadFrames, "void(string path, float scale, out value<image.Frame[]?> frames, out string error)",
-                                                 "Read the frames of an animated GIF file into images of draw, each a table of its image and the seconds it shows for; another image file gives one frame\n"
+                                                 "Read the frames of an animated GIF or an Aseprite file into images of draw, each a table of its image and the seconds it shows for; another image file gives one frame\n"
                                                  "@param path The file's path, as load takes it\n"
                                                  "@param scale The scale of each frame's own size, above 0, as load takes it\n"
-                                                 "@param frames Set to the list of frames in order, each with its new image and the seconds it shows for, 0 for a file that is not a GIF; nothing if the file cannot be read\n"
+                                                 "@param frames Set to the list of frames in order, each with its new image and the seconds it shows for, 0 for a file of another kind; nothing if the file cannot be read\n"
                                                  "@param error Why the file cannot be read; nothing if it was"));
 
     SHU_ReturnResult(ECSService_RegisterFunction(plugin, "encode", (ECSFunction)ImageEncode, "buffer(handle<draw.image> image, string format, out string error)",
