@@ -60,6 +60,32 @@ typedef struct ImageThumbnail
     ImageDoneFunction Done; // or nullptr once the thumbnail is stopped, or its function runs
 } ImageThumbnail;
 
+/// @brief The most pixels that all the frames of an animation read in the background may have together, 32 Mi: 128 MiB of memory.
+#define IMAGE_MOST_FRAMES_PIXELS 33554432
+
+/// @brief The frames of an animated file, as they are read: their pixels one after another, red, green, blue and alpha, and each one's milliseconds.
+typedef struct ImageFrames
+{
+    u8 *pixels;      // or nullptr if the file cannot be read
+    const char *why; // why it is not read when it is no fault of the file's, or nullptr
+    int *delays;
+    int width;
+    int height;
+    int count;
+} ImageFrames;
+
+/// @brief The function that gets an animation: void(value<image.Frame[]?> frames, string error). It is a kept callback (OpenECS DESIGN 10.4).
+typedef void (*ImageAnimatedFunction)(const ECSValue *frames, const char *error);
+
+/// @brief An animation that is being read. The worker thread that reads it has it alone meanwhile, but for its function, which only the main thread reads.
+typedef struct ImageAnimation
+{
+    char *path; // the file's whole path
+    ImageFrames frames;
+    char reason[IMAGE_REASON_SIZE];
+    ImageAnimatedFunction Done;
+} ImageAnimation;
+
 /// @brief draw.newImage, which makes an image of the draw plugin from pixels.
 typedef void *(*ImageNewFunction)(i32 width, i32 height, SHUSlice pixels, const char **retError);
 
@@ -498,12 +524,15 @@ static usz ImageGifSkipBlocks(const u8 *data, usz size, usz offset)
 /// @brief Makes every frame of a GIF that restores the frame before it restore the background instead, in place.
 /// stb_image reads the frame two back from before its buffer for that disposal, so a file could make it read memory it does not own;
 /// for stb, restoring the background means restoring what showed before the frame, which is the same.
-static void ImageGifAvoidPrevious(u8 *data, usz size)
+/// @return How many frames the GIF has.
+static int ImageGifAvoidPrevious(u8 *data, usz size)
 {
+    int count = 0;
+
     // the header, then the logical screen, with the global colour table if its flag is set
     if (size < 13 || SDL_memcmp(data, "GIF", 3) != 0)
     {
-        return;
+        return 0;
     }
 
     usz offset = 13 + (((unsigned)data[10] & 0x80U) != 0 ? 3 * ((usz)2U << ((unsigned)data[10] & 0x07U)) : 0);
@@ -523,6 +552,7 @@ static void ImageGifAvoidPrevious(u8 *data, usz size)
         else if (data[offset] == 0x2C && offset + 10 < size)
         {
             // an image: its descriptor, its local colour table if its flag is set, the size of its codes, then its data
+            count++;
             unsigned flags = data[offset + 9];
             offset += 10 + ((flags & 0x80U) != 0 ? 3 * ((usz)2U << (flags & 0x07U)) : 0) + 1;
             offset = ImageGifSkipBlocks(data, size, offset);
@@ -530,9 +560,71 @@ static void ImageGifAvoidPrevious(u8 *data, usz size)
         else
         {
             // the trailer, or data that stb stops at too
-            return;
+            break;
         }
     }
+
+    return count;
+}
+
+/// @brief Tells whether a file may hold several frames, by its name.
+static bool ImageHasFrames(const char *path)
+{
+    return ImageEndsWith(path, ".gif") || ImageEndsWith(path, ".aseprite") || ImageEndsWith(path, ".ase");
+}
+
+/// @brief Reads the frames of an animated GIF's or an Aseprite file's bytes, which it may change. Any thread may read.
+/// @param most The most pixels that all frames may have together, or 0 for no limit.
+/// @return The frames, whose pixels are nullptr if the bytes cannot be read; free both lists with SDL_free.
+static ImageFrames ImageReadFrames(SHUSlice file, i64 most)
+{
+    ImageFrames frames = {0};
+    int channels = 0;
+    const bool aseprite = Aseprite_Is(file);
+    const int count = aseprite ? Aseprite_CountFrames(file) : ImageGifAvoidPrevious(file.data, file.size);
+
+    if (aseprite)
+    {
+        Aseprite_GetSize(file, &frames.width, &frames.height);
+    }
+    else if (most > 0 && !stbi_info_from_memory(file.data, (int)file.size, &frames.width, &frames.height, &channels))
+    {
+        return frames;
+    }
+
+    if (most > 0 && (i64)frames.width * frames.height * count > most)
+    {
+        frames.why = "its frames are too large to be read in the background";
+        return frames;
+    }
+
+    frames.pixels = aseprite ? Aseprite_Read(file, SDL_MAX_SINT32, &frames.count, &frames.delays)
+                             : stbi_load_gif_from_memory(file.data, (int)file.size, &frames.delays, &frames.width, &frames.height, &frames.count, &channels, 4);
+    return frames;
+}
+
+/// @brief Makes images of draw of the frames that were read, and frees them.
+/// @param retFrames Set to the list of frames, or to nil if one cannot be made, which fails them all.
+static void ImageMakeFrames(ImageFrames *frames, const char *path, f32 scale, ECSValue *retFrames, const char **retError)
+{
+    ECSValue_SetTable(retFrames);
+
+    for (int i = 0; i < frames->count; i++)
+    {
+        SDL_Surface *surface = ImageFromRgbaPixels(frames->pixels + (usz)i * (usz)frames->width * (usz)frames->height * 4, frames->width, frames->height, scale);
+        void *image = surface == nullptr ? nullptr : ImageMake(surface, retError);
+
+        if (image == nullptr || ImageAddFrame(retFrames, image, frames->delays == nullptr ? 0.0 : (f64)frames->delays[i] / 1000.0) != SHUResult_Ok)
+        {
+            ECSValue_SetNil(retFrames);
+            ECS_Fail(IMAGE.plugin, retError, "Cannot make frame %d of the image '%s': %s", i + 1, path, *retError != nullptr ? *retError : "out of memory");
+            break;
+        }
+    }
+
+    SDL_free(frames->delays);
+    SDL_free(frames->pixels);
+    *frames = (ImageFrames){0};
 }
 
 /// @brief Adds an image file that is no animation to a list of frames, as one frame of 0 seconds.
@@ -561,7 +653,7 @@ static void ImageLoadFrames(const char *path, f32 scale, ECSValue *retFrames, co
     ECSValue_SetNil(retFrames);
     *retError = nullptr;
 
-    if (!ImageEndsWith(path, ".gif") && !ImageEndsWith(path, ".aseprite") && !ImageEndsWith(path, ".ase"))
+    if (!ImageHasFrames(path))
     {
         ImageLoadOneFrame(path, scale, retFrames, retError);
         return;
@@ -574,51 +666,108 @@ static void ImageLoadFrames(const char *path, f32 scale, ECSValue *retFrames, co
         return;
     }
 
-    int *delays = nullptr;
-    int width = 0;
-    int height = 0;
-    int count = 0;
-    u8 *pixels = nullptr;
+    ImageFrames frames = ImageReadFrames(file, 0);
 
-    if (Aseprite_Is(file))
+    if (frames.pixels == nullptr)
     {
-        Aseprite_GetSize(file, &width, &height);
-        pixels = Aseprite_Read(file, SDL_MAX_SINT32, &count, &delays);
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure(file));
+        SDL_free(frames.delays);
     }
     else
     {
-        int channels = 0;
-        ImageGifAvoidPrevious(file.data, file.size);
-        pixels = stbi_load_gif_from_memory(file.data, (int)file.size, &delays, &width, &height, &count, &channels, 4);
-    }
-
-    if (pixels == nullptr)
-    {
-        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': %s", path, ImageFailure(file));
-        SDL_free(file.data);
-        return;
+        ImageMakeFrames(&frames, path, scale, retFrames, retError);
     }
 
     SDL_free(file.data);
+}
 
-    // the frames lie one after another, each with its delay in milliseconds; a frame that cannot be made fails them all
-    ECSValue_SetTable(retFrames);
+/// @brief Reads an animation's file into its frames, or why it cannot, on one of the core's worker threads, where this plugin's SDL keeps its last error,
+/// which nothing else would free there.
+static void ImageReadAnimation(void *data)
+{
+    ImageAnimation *animation = data;
+    usz size = 0;
+    void *file = SDL_LoadFile(animation->path, &size);
 
-    for (int i = 0; i < count; i++)
+    if (file == nullptr || size > (usz)SDL_MAX_SINT32)
     {
-        SDL_Surface *surface = ImageFromRgbaPixels(pixels + (usz)i * (usz)width * (usz)height * 4, width, height, scale);
-        void *image = surface == nullptr ? nullptr : ImageMake(surface, retError);
+        SDL_strlcpy(animation->reason, file == nullptr ? SDL_GetError() : "the file is too large", sizeof(animation->reason));
+    }
+    else
+    {
+        animation->frames = ImageReadFrames(cs(file, size), IMAGE_MOST_FRAMES_PIXELS);
 
-        if (image == nullptr || ImageAddFrame(retFrames, image, delays == nullptr ? 0.0 : (f64)delays[i] / 1000.0) != SHUResult_Ok)
+        if (animation->frames.pixels == nullptr)
         {
-            ECSValue_SetNil(retFrames);
-            ECS_Fail(IMAGE.plugin, retError, "Cannot make frame %d of the image '%s': %s", i + 1, path, *retError != nullptr ? *retError : "out of memory");
-            break;
+            SDL_strlcpy(animation->reason, animation->frames.why != nullptr ? animation->frames.why : ImageFailure(cs(file, size)), sizeof(animation->reason));
         }
     }
 
-    SDL_free(delays);
-    SDL_free(pixels);
+    SDL_free(file);
+    SDL_CleanupTLS();
+}
+
+/// @brief Gives an animation that was read to its function, on the main thread, and frees it.
+/// @param dropped Whether it was not read, because the plugin stops.
+static void ImageGiveAnimation(void *data, bool dropped)
+{
+    ImageAnimation *animation = data;
+    ECSValue *frames = nullptr;
+
+    if (!dropped && !ECSValue_Create(&frames))
+    {
+        const char *error = nullptr;
+
+        if (animation->frames.pixels == nullptr)
+        {
+            ECS_Fail(IMAGE.plugin, &error, "Cannot read the image '%s': %s", animation->path, animation->reason);
+        }
+        else
+        {
+            ImageMakeFrames(&animation->frames, animation->path, 1.0f, frames, &error);
+        }
+
+        animation->Done(frames, error);
+        ECSValue_Destroy(&frames);
+    }
+
+    ECSService_ReleaseCallback((ECSFunction)animation->Done);
+    SDL_free(animation->frames.delays);
+    SDL_free(animation->frames.pixels);
+    ECSPath_Free(animation->path);
+    SDL_free(animation);
+}
+
+static bool ImageLoadAnimation(const char *path, ImageAnimatedFunction Done, const char **retError)
+{
+    *retError = nullptr;
+
+    if (!ECS_Check(IMAGE.plugin, Done != nullptr, "An animation needs a function that gets it.") || !ImageHasFrames(path))
+    {
+        ECSService_ReleaseCallback((ECSFunction)Done);
+        return false;
+    }
+
+    ImageAnimation *animation = SDL_calloc(1, sizeof(ImageAnimation));
+
+    if (animation == nullptr || ECSPath_GetFull(&animation->path, path))
+    {
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': out of memory", path);
+        ECSService_ReleaseCallback((ECSFunction)Done);
+        SDL_free(animation);
+        return false;
+    }
+
+    animation->Done = Done;
+
+    if (ECS_RunInBackground(IMAGE.plugin, ImageReadAnimation, ImageGiveAnimation, animation))
+    {
+        ECS_Fail(IMAGE.plugin, retError, "Cannot read the image '%s': no thread takes the work", path);
+        ImageGiveAnimation(animation, true);
+        return false;
+    }
+
+    return true;
 }
 
 /// @brief The file formats image writes.
@@ -857,6 +1006,14 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
                                                  "@param scale The scale of each frame's own size, above 0, as load takes it\n"
                                                  "@param frames Set to the list of frames in order, each with its new image and the seconds it shows for, 0 for a file of another kind; nothing if the file cannot be read\n"
                                                  "@param error Why the file cannot be read; nothing if it was"));
+
+    SHU_ReturnResult(ECSService_RegisterFunction(plugin, "loadAnimation", (ECSFunction)ImageLoadAnimation,
+                                                 "bool(string path, keep fn<void(value<image.Frame[]?> frames, string error)> done, out string error)",
+                                                 "Read the frames of an animated GIF or an Aseprite file in the background, as loadFrames does, such as to play a file that a user picks\n"
+                                                 "@param path The file's path, as load takes it\n"
+                                                 "@param done Called once, on the main thread, when the file is read or cannot be: its frames are the list, each of the file's own size, or nothing, and its error why there are none, such as frames of more than 32 million pixels together\n"
+                                                 "@param error Why the file is not being read, such as memory that runs out; nothing if it is, or if it is another kind of file\n"
+                                                 "@return Whether it is being read; false for another kind of image file, which has one picture, and done is never called"));
 
     SHU_ReturnResult(ECSService_RegisterFunction(plugin, "encode", (ECSFunction)ImageEncode, "buffer(handle<draw.image> image, string format, out string error)",
                                                  "Write an image of draw as the bytes of a file, which decode reads, such as to send it to another program\n"

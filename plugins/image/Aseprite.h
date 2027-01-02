@@ -11,6 +11,10 @@ bool Aseprite_Is(SHUSlice bytes);
 /// @param bytes The file's, which Aseprite_Is knows.
 void Aseprite_GetSize(SHUSlice bytes, i32 *retWidth, i32 *retHeight);
 
+/// @brief Gives how many frames an Aseprite file says it has.
+/// @param bytes The file's, which Aseprite_Is knows.
+i32 Aseprite_CountFrames(SHUSlice bytes);
+
 /// @brief Reads the frames of an Aseprite file, each drawn from its layers that show. Any thread may read.
 /// @param bytes The file's, which Aseprite_Is knows.
 /// @param most How many frames to read at most, more than 0.
