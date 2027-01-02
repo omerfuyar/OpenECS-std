@@ -249,7 +249,8 @@ end)
 
 -- The standard views (DESIGN 30). An image shows on a canvas, whole at first, which the user moves and zooms. Its picture is read in the background, as
 -- large as it shows, so a photo does not hold the tool up, and is as clear as its size allows; the last one shows, stretched, until then. A file of few
--- pixels is read at once too, so its picture comes with its header.
+-- pixels is read at once too, so its picture comes with its header. An animated GIF or an Aseprite file plays, once its frames are read in the
+-- background.
 local FEW_PIXELS = 512 * 512
 
 -- reads an image's picture of a number of pixels across in the background, unless it has it: no more than a file's own, which ui stretches
@@ -274,6 +275,52 @@ local function readPicture(data, panel, across)
   end)
 end
 
+-- plays a file's frames, from the one that shows; the panel's own draws go on, so one that nobody sees stands still
+local function playFrames(data, panel)
+  if data.frames and data.playing and not data.timer then
+    -- a GIF may give a frame no time, and browsers show such a one for a tenth of a second
+    local seconds = data.frames[data.at].seconds
+    data.timer = ecs.timer.start(seconds > 0.01 and seconds or 0.1, false, function()
+      data.timer = nil
+      data.at = data.at % #data.frames + 1
+      panel:redraw()
+    end)
+  end
+end
+
+-- asks for the frames of a file that may have several
+local function readFrames(data, panel)
+  data.asked = true
+  image.loadAnimation(data.path, function(frames)
+    -- without them, as of one whose frames are too large together, the first one shows
+    for _, frame in ipairs(frames and (data.gone or #frames < 2) and frames or {}) do
+      frame.image:free()
+    end
+    if frames and not data.gone and #frames > 1 then
+      data.frames, data.at, data.playing, data.length = frames, 1, true, 0
+      for _, frame in ipairs(frames) do
+        data.length = data.length + frame.seconds
+      end
+      panel:redraw()
+    end
+  end)
+end
+
+-- the row over an animation: a button that holds it, and which of its frames shows
+local function framesRow(data, panel)
+  return ui.row({ gap = 8, align = "center" }, {
+    ui.button(data.playing and "Pause" or "Play", { id = "play", onClick = function()
+      data.playing = not data.playing
+      if data.timer then
+        data.timer:stop()
+        data.timer = nil
+      end
+      panel:redraw()
+    end }),
+    ui.text(("Frame %d of %d, %.2f seconds"):format(data.at, #data.frames, data.length), {}),
+  })
+end
+
 registerView("image", function(path)
   local width, height, why = image.size(path)
   if why then
@@ -292,11 +339,19 @@ end, function(data, panel)
   if data.error then
     return ui.text(data.error, { color = "error", wrap = true })
   end
-  return ui.canvas(data.picture, { id = PICTURE, contentWidth = data.width, contentHeight = data.height, onDraw = function(surface, room)
+  if not data.asked then
+    readFrames(data, panel)
+  end
+  playFrames(data, panel)
+  local shown = data.frames and data.frames[data.at].image or data.picture
+  local canvas = ui.canvas(shown, { id = PICTURE, grow = 1, contentWidth = data.width, contentHeight = data.height, onDraw = function(surface, room)
     -- from twice its size on, an image's pixels are seen one by one, so they stay sharp
     local filter = not data.svg and room.zoom * surface.scale >= 2 and "nearest" or "linear"
-    if data.picture and data.picture:filter() ~= filter then
-      data.picture:setFilter(filter)
+    if shown and shown:filter() ~= filter then
+      shown:setFilter(filter)
+      for _, frame in ipairs(data.frames or {}) do
+        frame.image:setFilter(filter)
+      end
       panel:redraw()
     end
     if data.zoom ~= room.zoom then
@@ -304,9 +359,19 @@ end, function(data, panel)
       data.zoom = room.zoom
       panel:redraw()
     end
-    readPicture(data, panel, math.max(1, math.floor(data.longest * room.zoom * surface.scale + 0.001)))
+    if not data.frames then
+      readPicture(data, panel, math.max(1, math.floor(data.longest * room.zoom * surface.scale + 0.001)))
+    end
   end })
+  return data.frames and ui.column({ grow = 1, gap = 6 }, { framesRow(data, panel), canvas }) or canvas
 end, function(data)
+  data.gone = true
+  if data.timer then
+    data.timer:stop()
+  end
+  for _, frame in ipairs(data.frames or {}) do
+    frame.image:free()
+  end
   if data.reading then
     data.reading:stop()
   end

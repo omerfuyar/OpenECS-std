@@ -885,6 +885,14 @@ void Aseprite_GetSize(SHUSlice bytes, i32 *retWidth, i32 *retHeight)
     *retHeight = file.height;
 }
 
+i32 Aseprite_CountFrames(SHUSlice bytes)
+{
+    i32 count = 0;
+    AsepriteReader reader = {.data = bytes.data, .size = bytes.size};
+    AsepriteReadHeader(&reader, &count);
+    return count;
+}
+
 u8 *Aseprite_Read(SHUSlice bytes, i32 most, i32 *retCount, i32 **retDelays)
 {
     AsepriteReader reader = {.data = bytes.data, .size = bytes.size};
