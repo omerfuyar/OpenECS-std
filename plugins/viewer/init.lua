@@ -5,6 +5,9 @@
 local ecs = require("ecs")
 local ui = require("ui")
 local fs = require("fs")
+local ffi = require("ffi")
+local gpu = require("gpu")
+local draw = require("draw")
 local audio = require("audio")
 local image = require("image")
 local mixer = require("mixer")
@@ -16,6 +19,8 @@ local STATE_VERSION = 1
 local LINES = 2000
 -- the id of the image view's canvas, whose view a panel keeps
 local PICTURE = "picture"
+-- the id of the sound view's strip of time, and the units from one bar of its wave to the next
+local WAVE, WAVE_STEP = "wave", 3
 -- the most pixels across that an SVG file is drawn with, however large it shows
 local MOST_PIXELS = 4096
 
@@ -56,6 +61,24 @@ local function textLines(path)
   return lines
 end
 
+-- plays a sound of the view from a time, or moves the voice that plays it there; while it plays, the panel shows where
+local function playFrom(data, panel, seconds)
+  if data.voice and mixer.playing(data.voice) then
+    mixer.seek(data.voice, seconds)
+  else
+    data.voice, data.why = data.sound:play(1, false)
+    mixer.seek(data.voice, seconds)
+  end
+  data.timer = data.timer or ecs.timer.start(1 / 30, true, function()
+    if not mixer.playing(data.voice) then
+      data.timer:stop()
+      data.timer, data.voice = nil, nil
+    end
+    panel:redraw()
+  end)
+  panel:redraw()
+end
+
 -- each panel's state is an object of Viewer, whose functions are methods
 local Viewer = {}
 Viewer.__index = Viewer
@@ -72,8 +95,9 @@ end
 function Viewer:load(path)
   self:unload()
   if self.path and path ~= self.path then
-    -- another picture shows whole, and the same one, read again, stays as the user moved and zoomed it
+    -- another picture or sound shows whole, and the same one, read again, stays as the user moved and zoomed it
     ui.fit(self.panel, PICTURE)
+    ui.fit(self.panel, WAVE)
   end
   self.path, self.viewName, self.error, self.size = path, nil, nil, nil
   self.panel.title = path and path:match("[^/\\]*$") or "Viewer"
@@ -113,6 +137,7 @@ local function sizeText(bytes)
 end
 
 function Viewer:show(surface)
+  self.scale = surface.scale
   -- a header that took another line keeps its room while the file and the panel's width stay: its caption says how large an image shows, which the room
   -- below it decides, so it could wrap and not wrap in turn
   if self.headerOf ~= self.path or self.headerWidth ~= surface.width then
@@ -152,10 +177,17 @@ function Viewer:afterShow()
   self.headerHeight = math.max(self.headerHeight or 0, header and header.height or 0)
 end
 
--- F shows a picture whole again, as on a canvas of a tool's own
+-- F shows a picture or a sound whole again, as on a canvas of a tool's own, and a press on a sound's wave plays from there, as on its ruler
 function Viewer:event(event)
-  if event.type == "keyDown" and event.key == "F" and not (event.ctrl or event.alt or event.shift) then
+  local room = event.type == "pointerDown" and event.button == 1 and self.data and ui.room(self.panel, WAVE)
+  if room then
+    local x, y = event.x / self.scale, event.y / self.scale
+    if x >= room.x and x < room.x + room.width and y >= room.y and y < room.y + room.height then
+      playFrom(self.data, self.panel, math.max(0, math.min(room.left + (x - room.x) / room.zoom, self.data.length)))
+    end
+  elseif event.type == "keyDown" and event.key == "F" and not (event.ctrl or event.alt or event.shift) then
     ui.fit(self.panel, PICTURE)
+    ui.fit(self.panel, WAVE)
   end
 end
 
@@ -170,6 +202,11 @@ end
 
 function Viewer:saveState()
   return { path = self.path }
+end
+
+-- what a test reads, which no session keeps (OpenECS DESIGN 4.1): where a sound's buttons and its wave are, in the panel
+function Viewer:testState()
+  return { rects = { play = ui.rect(self.panel, "play"), stop = ui.rect(self.panel, "stop"), wave = ui.room(self.panel, WAVE) } }
 end
 
 function Viewer:destroy()
@@ -256,6 +293,12 @@ end, function(data, panel)
     return ui.text(data.error, { color = "error", wrap = true })
   end
   return ui.canvas(data.picture, { id = PICTURE, contentWidth = data.width, contentHeight = data.height, onDraw = function(surface, room)
+    -- from twice its size on, an image's pixels are seen one by one, so they stay sharp
+    local filter = not data.svg and room.zoom * surface.scale >= 2 and "nearest" or "linear"
+    if data.picture and data.picture:filter() ~= filter then
+      data.picture:setFilter(filter)
+      panel:redraw()
+    end
     if data.zoom ~= room.zoom then
       -- the caption, which the header shows above the canvas, says it
       data.zoom = room.zoom
@@ -275,33 +318,61 @@ end, function(data)
   return data.zoom and ("%s, shown at %d%%"):format(size, math.floor(data.zoom * 100 + 0.5)) or size
 end)
 
+local function stopPlaying(data)
+  if data.timer then
+    data.timer:stop()
+  end
+  if data.voice then
+    mixer.stop(data.voice)
+  end
+  data.timer, data.voice = nil, nil
+end
+
+-- draws a sound's wave in its strip of time: a bar for each few units, as high as the loudest sample there, each at its own time, so the bars stay on
+-- the sound as the view moves. The peaks are kept while the view stays, as it does while the sound plays
+local function drawWave(data, surface, room)
+  local painter = surface.type == "gpu" and gpu or draw
+  local every = WAVE_STEP / room.zoom
+  local first, last = math.max(0, math.floor(room.left / every)), math.ceil(math.min(data.length, room.left + room.width / room.zoom) / every)
+  if data.every ~= every or data.first ~= first or data.last ~= last then
+    data.every, data.first, data.last = every, first, last
+    data.peaks = last > first and mixer.peaks(data.sound, first * every, last * every, last - first) or ""
+  end
+  local peaks = ffi.cast("const float *", data.peaks)
+  for i = first, last - 1 do
+    local height = math.max(1, math.min(peaks[i - first], 1) * (room.height - 8))
+    painter.fill(surface, room.x + (i * every - room.left) * room.zoom, room.y + (room.height - height) / 2, WAVE_STEP - 1, height, "accent")
+  end
+end
+
+-- A sound shows its wave on a strip of time, with Play and Stop over it; a click on the wave or its ruler plays from there.
 registerView("sound", function(path)
   local sound, err = audio.load(path)
   if not sound then
     return nil, tostring(err)
   end
-  return { sound = sound }
-end, function(data)
-  return ui.row({ gap = 8, align = "center" }, {
-    ui.button("Play", { id = "play", onClick = function()
-      if data.voice then
-        mixer.stop(data.voice)
-      end
-      data.voice = data.sound:play(1, false)
+  return { sound = sound, length = sound:length() }
+end, function(data, panel)
+  local playing = data.voice ~= nil
+  return ui.column({ grow = 1, gap = 6 }, {
+    ui.row({ gap = 8, align = "center" }, {
+      ui.button("Play", { id = "play", onClick = function()
+        playFrom(data, panel, 0)
+      end }),
+      ui.button("Stop", { id = "stop", disabled = not playing, onClick = function()
+        stopPlaying(data)
+        panel:redraw()
+      end }),
+      ui.text(("%.2f seconds"):format(data.length), {}),
+      data.why and ui.text(data.why, { color = "error", wrap = true, grow = 1 }) or false,
+    }),
+    ui.timeline(nil, { id = WAVE, grow = 1, length = data.length, at = playing and mixer.position(data.voice) or nil, onSeek = function(at)
+      playFrom(data, panel, at)
+    end, onDraw = function(surface, room)
+      drawWave(data, surface, room)
     end }),
-    ui.button("Stop", { id = "stop", onClick = function()
-      if data.voice then
-        mixer.stop(data.voice)
-        data.voice = nil
-      end
-    end }),
-    ui.text(("%.2f seconds"):format(data.sound:length()), {}),
   })
-end, function(data)
-  if data.voice then
-    mixer.stop(data.voice)
-  end
-end)
+end, stopPlaying)
 
 registerView("text", function(path)
   return textLines(path) or false
@@ -326,6 +397,7 @@ ecs.panel.registerType(ui.panelType({
   afterShow = Viewer.afterShow,
   event = Viewer.event,
   saveState = Viewer.saveState,
+  testState = Viewer.testState,
   destroy = Viewer.destroy,
 }))
 

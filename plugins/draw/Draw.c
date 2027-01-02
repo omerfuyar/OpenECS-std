@@ -55,7 +55,8 @@ typedef struct DrawFont
 typedef struct DrawImage
 {
     SDL_Surface *surface;
-    i32 version; // grows with each change of its pixels, so a plugin that keeps a copy of them, such as a texture, knows when to copy them again
+    i32 version;  // grows with each change of its pixels, so a plugin that keeps a copy of them, such as a texture, knows when to copy them again
+    bool nearest; // stretched, it takes the nearest pixel, sharp, in place of blending the four nearest
 } DrawImage;
 
 /// @brief The clip rectangle of a surface, in pixels.
@@ -716,7 +717,10 @@ static void DrawImageTransformed(ECSSurface *surface, void *imageHandle, f32 x, 
 
             if (coverage > 0.0f)
             {
-                ECSColor sample = DrawSample(image->surface, inX / pixelWidth * (f32)image->surface->w - 0.5f, inY / pixelHeight * (f32)image->surface->h - 0.5f);
+                f32 imageX = inX / pixelWidth * (f32)image->surface->w - 0.5f;
+                f32 imageY = inY / pixelHeight * (f32)image->surface->h - 0.5f;
+                // at a pixel's centre, no other pixel is blended in
+                ECSColor sample = DrawSample(image->surface, image->nearest ? SDL_roundf(imageX) : imageX, image->nearest ? SDL_roundf(imageY) : imageY);
                 DrawCover(surface, bounds, column, row, DrawMultiply(sample, color), coverage);
             }
         }
@@ -789,6 +793,23 @@ static i32 DrawImageVersion(void *imageHandle)
     return image->version;
 }
 
+static void DrawSetImageFilter(void *imageHandle, const char *filter)
+{
+    DrawImage *image = imageHandle;
+    bool nearest = SDL_strcmp(filter, "nearest") == 0;
+
+    if (ECS_Check(DRAW.plugin, nearest || SDL_strcmp(filter, "linear") == 0, "An image's filter is \"linear\" or \"nearest\", not \"%s\".", filter))
+    {
+        image->nearest = nearest;
+    }
+}
+
+static const char *DrawImageFilter(void *imageHandle)
+{
+    const DrawImage *image = imageHandle;
+    return image->nearest ? "nearest" : "linear";
+}
+
 static void DrawImageSize(void *imageHandle, i32 *retWidth, i32 *retHeight)
 {
     DrawImage *image = imageHandle;
@@ -850,7 +871,7 @@ static void DrawDrawImage(ECSSurface *surface, void *imageHandle, f32 x, f32 y, 
     }
 
     SDL_Rect rect = DrawToPixels(surface->scale, x, y, width, height);
-    SDL_BlitSurfaceScaled(image->surface, nullptr, target, &rect, SDL_SCALEMODE_LINEAR);
+    SDL_BlitSurfaceScaled(image->surface, nullptr, target, &rect, image->nearest ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
     SDL_DestroySurface(target);
 }
 
@@ -1840,6 +1861,14 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
          "Give an image's version, which setImagePixels changes, so a plugin that keeps a copy of its pixels, such as a texture, knows when to copy them again\n"
          "@param image The image\n"
          "@return The version: 0 for a new image, and one more after each setImagePixels"},
+        {"setImageFilter", (ECSFunction)DrawSetImageFilter, "void(handle<draw.image> image, string filter)",
+         "Choose how an image is drawn larger or smaller than its pixels: \"linear\" blends the nearest pixels, smooth, and \"nearest\" takes the nearest one, sharp, as pixel art wants; an image is \"linear\" when made\n"
+         "@param image The image\n"
+         "@param filter \"linear\" or \"nearest\""},
+        {"imageFilter", (ECSFunction)DrawImageFilter, "string(handle<draw.image> image)",
+         "Give how an image is drawn larger or smaller than its pixels\n"
+         "@param image The image\n"
+         "@return \"linear\" or \"nearest\""},
         {"imageSize", (ECSFunction)DrawImageSize, "void(handle<draw.image> image, out int width, out int height)",
          "Give an image's size in pixels\n"
          "@param image The image\n"
@@ -1946,6 +1975,8 @@ SHUResult ECSPlugin_Init(ECSPlugin plugin)
         {"image", "pixel", "imagePixel"},
         {"image", "pixels", "imagePixels"},
         {"image", "version", "imageVersion"},
+        {"image", "setFilter", "setImageFilter"},
+        {"image", "filter", "imageFilter"},
         {"image", "free", "freeImage"},
     };
 

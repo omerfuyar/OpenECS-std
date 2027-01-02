@@ -130,6 +130,7 @@ do
     end
 
     if kept.texture then
+      gpu.setTextureFilter(kept.texture, drawn.imageFilter(picture))
       gpu.image(surface, kept.texture, x, y, width, height)
     end
   end
@@ -263,9 +264,9 @@ function draw.image(surface, picture, x, y, width, height)
     return onGpu.painterOf(surface).image(surface, picture, x, y, width, height)
   end
 
-  -- the image's version is compared too, so an image whose pixels changed is drawn again
+  -- the image's version and its filter are compared too, so an image whose pixels or filter changed is drawn again
   local call = record("image", x, y, x + width, y + height)
-  call[1], call[2], call[3], call[4], call[5], call[6], call.n = picture, x, y, width, height, drawn.imageVersion(picture), 6
+  call[1], call[2], call[3], call[4], call[5], call[6], call[7], call.n = picture, x, y, width, height, drawn.imageVersion(picture), drawn.imageFilter(picture), 7
 end
 
 function draw.text(surface, font, text, x, y, textSize, color)
